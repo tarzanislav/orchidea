@@ -219,13 +219,15 @@ pub struct PrudZvuku {
     zasobnik: u32,
     zapisanych: u64,
     podteceni: u32,
+    /// od posledného [`Self::zahod`] sa má hrať
+    rozbehnuty: bool,
     bezi: bool,
     pauza: bool,
     priechod: bool,
 }
 
 impl PrudZvuku {
-    /// Otvorí výstup podľa nastavenia z jadra prehrávania. Zvuk sa spustí prvým zápisom.
+    /// Otvorí výstup podľa nastavenia z jadra prehrávania. Zvuk sa spustí cez [`Self::rozbehni`].
     pub fn otvor(v: &VystupZvuku, n: &NastavenieHdmi) -> Vysledok<Self> {
         let (nadoba, platnych) = match n.format {
             FormatVzoriekHdmi::S16Le => (16, 16),
@@ -263,6 +265,7 @@ impl PrudZvuku {
                 klient,
                 zapisanych: 0,
                 podteceni: 0,
+                rozbehnuty: false,
                 bezi: false,
                 pauza: false,
                 priechod: n.priechod.is_some(),
@@ -317,7 +320,6 @@ impl PrudZvuku {
             self.zapisovac.ReleaseBuffer(n as u32, 0)?;
         }
         self.zapisanych += n as u64;
-        self.spusti_ak_treba()?;
         Ok(n)
     }
 
@@ -329,8 +331,14 @@ impl PrudZvuku {
         self.zapis(&z.data[od..po])
     }
 
+    /// Začne hrať, čo je v zásobníku; počas pauzy až po nej.
+    pub fn rozbehni(&mut self) -> Vysledok<()> {
+        self.rozbehnuty = true;
+        self.spusti_ak_treba()
+    }
+
     fn spusti_ak_treba(&mut self) -> Vysledok<()> {
-        if !self.bezi && !self.pauza && self.zapisanych > 0 {
+        if !self.bezi && !self.pauza && self.rozbehnuty {
             // SAFETY: platný klient, zastavený prúd
             unsafe { self.klient.Start()? };
             self.bezi = true;
@@ -359,7 +367,7 @@ impl PrudZvuku {
             }
             self.klient.Reset()?;
         }
-        self.zapisanych = 0;
+        (self.zapisanych, self.rozbehnuty) = (0, false);
         Ok(())
     }
 
@@ -402,6 +410,9 @@ impl PrudZvuku {
 impl Prud for PrudZvuku {
     fn zapis_hdmi(&mut self, z: &ZvukHdmi, od_ramca: usize) -> Vysledok<usize> {
         Self::zapis_hdmi(self, z, od_ramca)
+    }
+    fn rozbehni(&mut self) -> Vysledok<()> {
+        Self::rozbehni(self)
     }
     fn cakanie(&self) -> Vysledok<Duration> {
         Self::cakanie(self)

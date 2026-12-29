@@ -68,9 +68,9 @@ fn prehra_subor() {
     let zlyha = std::env::var("ORCHIDEA_ZLYHA").ok().and_then(|x| x.parse().ok()).unwrap_or(0);
     let _com = Com::zapni().unwrap();
     let mut s: Slucka<VlaknoDekodera<SnimkaPamate>, Pocita> = Slucka::nova(
-        Box::new(move || {
+        Box::new(move |_| {
             let z = orchidea_media::zdroj::SuborovyZdroj::otvor(&cesta).map_err(|e| e.to_string())?;
-            orchidea_media::kontajner::otvor(z, Limity::default()).map_err(|e| e.to_string())
+            Ok(orchidea_media::kontajner::otvor(z, Limity::default()).map_err(|e| e.to_string())?)
         }),
         Box::new(ZvukovkaWindows::nova(Rezim::Zdielany)),
         Box::new(move |_, _| Ok(dekoder(zlyha))),

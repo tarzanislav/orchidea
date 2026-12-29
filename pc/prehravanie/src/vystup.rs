@@ -37,6 +37,8 @@ impl std::error::Error for ChybaZvuku {}
 pub trait Prud {
     /// Zapíše čo najviac rámcov od `od_ramca`; vráti ich počet (0 = zásobník je plný).
     fn zapis_hdmi(&mut self, z: &ZvukHdmi, od_ramca: usize) -> Result<usize, ChybaZvuku>;
+    /// Začne hrať, čo je v zásobníku. Zápis sám hranie nespustí, aby sa zvuk nerozbehol s príliš malou zásobou.
+    fn rozbehni(&mut self) -> Result<(), ChybaZvuku>;
     /// Ako dlho môže vlákno spať, kým treba zvuk doplniť.
     fn cakanie(&self) -> Result<Duration, ChybaZvuku>;
     fn meranie(&self) -> Result<MeranieZvuku, ChybaZvuku>;

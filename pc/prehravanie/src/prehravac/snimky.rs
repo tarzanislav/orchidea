@@ -259,7 +259,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         {
             b.trvanie_snimky = Some(z - a);
         }
-        b.ukazana_ns = pts;
+        (b.ukazana_ns, b.ukazana_o) = (pts, Some(t));
         b.druhe_pole_ns = match (ukazane, pts, b.trvanie_snimky) {
             (Ukazane::PrvePole, Some(p), Some(t)) => Some(p + t / 2),
             _ => None,

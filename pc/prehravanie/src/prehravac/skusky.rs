@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Slučka prehrávača s vlastným časom: umelý súbor, zvuková karta s vlastným kryštálom a obrazovka 60 Hz.
-#![allow(clippy::unwrap_used)]
+// const tam je; kontrola ho pri preklade pre Windows na Linuxe nevidí
+#![allow(clippy::unwrap_used, clippy::missing_const_for_thread_local)]
 
 use super::zdrzania::Dovod;
 use super::*;
@@ -187,11 +188,15 @@ impl Prud for Zariadenie {
         let n = ((z.ramcov - od) as i64).min(volne).max(0);
         k.podteceni += u32::from(k.bezi && k.zapisanych == k.zahranych as i64);
         k.zapisanych += n;
+        Ok(n as usize)
+    }
+    fn rozbehni(&mut self) -> Result<(), ChybaZvuku> {
+        let mut k = self.0.borrow_mut();
         if !k.bezi {
             k.bezi = true;
             k.naposledy = k.teraz.get() + 12 * MS;
         }
-        Ok(n as usize)
+        Ok(())
     }
     fn cakanie(&self) -> Result<Duration, ChybaZvuku> {
         let mut k = self.0.borrow_mut();
@@ -391,7 +396,7 @@ impl Pokus {
         let ponahla = Rc::new(Cell::new(false));
         let (pd, td) = (ponahla.clone(), teraz.clone());
         let mut s = Slucka::nova(
-            Box::new(move || Ok(Box::new(subor()) as Box<dyn Kontajner>)),
+            Box::new(move |_| Ok(Box::new(subor()) as Box<dyn Kontajner>)),
             Box::new(Vystupy { karty: zoznam, teraz: None }),
             Box::new(move |_, zlyhalo| {
                 pd.set(true);
@@ -818,7 +823,7 @@ fn obraz_ktory_nevieme_necha_hrat_zvuk() {
     let karta = Rc::new(RefCell::new(Karta { teraz: teraz.clone(), ..Karta::default() }));
     let vystup = Some(karta.clone());
     let mut s: Slucka<Hned, Zapis> = Slucka::nova(
-        Box::new(|| Ok(Box::new(film()) as Box<dyn Kontajner>)),
+        Box::new(|_| Ok(Box::new(film()) as Box<dyn Kontajner>)),
         Box::new(Vystupy { karty: VecDeque::from([vystup.clone(), vystup]), teraz: None }),
         Box::new(|_, _| Err("tento obraz nevieme".into())),
         Zapis::default(),
@@ -902,7 +907,7 @@ fn film_zo_siete_sa_neotvara_dvakrat() {
     let otvoreni = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let mut x = Pokus::novy(s_titulkami, vec![true], None);
     let o = otvoreni.clone();
-    x.s.zdroj = Box::new(move || {
+    x.s.zdroj = Box::new(move |_| {
         o.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(Box::new(Subor { zoznam: true, ..s_titulkami() }))
     });
@@ -913,4 +918,93 @@ fn film_zo_siete_sa_neotvara_dvakrat() {
         x.s.posun_titulkov(-2 * S, x.teraz.get());
         assert_eq!(otvoreni.load(std::sync::atomic::Ordering::Relaxed), kolko, "{povod:?}");
     }
+}
+
+thread_local! {
+    /// Hodiny skúšky pre súbor, ktorého čítanie trvá.
+    static POMALE_CITANIE: RefCell<Option<Rc<Cell<i64>>>> = const { RefCell::new(None) };
+}
+
+/// Zvuk je v súbore až o pol sekundy za obrazom a prvé pakety po otvorení sa čítajú pomalšie, než hrajú (disk sa
+/// roztáča, sieť sa rozbieha).
+#[derive(Debug)]
+struct Pomaly {
+    s: Subor,
+    precitanych: u32,
+    zvuk: VecDeque<Paket>,
+    obraz_ns: i64,
+}
+
+impl Pomaly {
+    fn novy() -> Self {
+        Self { s: film(), precitanych: 0, zvuk: VecDeque::new(), obraz_ns: 0 }
+    }
+}
+
+impl Kontajner for Pomaly {
+    fn format(&self) -> FormatKontajnera {
+        self.s.format()
+    }
+    fn stopy(&self) -> &[Stopa] {
+        self.s.stopy()
+    }
+    fn trvanie_ns(&self) -> Option<i64> {
+        self.s.trvanie_ns()
+    }
+    fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
+        self.precitanych += 1;
+        if self.precitanych <= 130 {
+            POMALE_CITANIE.with_borrow(|h| h.iter().for_each(|h| h.set(h.get() + 25 * MS)));
+        }
+        loop {
+            if let Some(z) = self.zvuk.pop_front_if(|z| z.pts.unwrap() + S / 2 <= self.obraz_ns) {
+                return Ok(Some(z));
+            }
+            match self.s.dalsi_paket()? {
+                Some(p) if p.stopa == 1 => self.zvuk.push_back(p),
+                Some(p) => {
+                    self.obraz_ns = p.pts.unwrap();
+                    return Ok(Some(p));
+                }
+                None => return Ok(self.zvuk.pop_front()),
+            }
+        }
+    }
+    fn posun(&mut self, ciel: i64, s: Posun) -> Vysledok<i64> {
+        (self.precitanych, self.obraz_ns) = (0, 0);
+        self.zvuk.clear();
+        self.s.posun(ciel, s)
+    }
+}
+
+/// Po zmene jazyka alebo posune sa zvuk nesmie rozbehnúť s jediným blokom v zásobníku: kým by prišiel druhý, stíchol by.
+#[test]
+fn zvuk_zacne_az_so_zasobou() {
+    let mut x = Pokus::novy(film, vec![true, true, true], None);
+    POMALE_CITANIE.set(Some(x.teraz.clone()));
+    x.s.zdroj = Box::new(|_| Ok(Box::new(Pomaly::novy())));
+    x.bez(S);
+    x.s.vyber_zvuk(1, x.teraz.get());
+    x.bez(2 * S);
+    x.s.posun(5 * S, x.teraz.get());
+    // samotné čítanie trvá vyše troch sekúnd
+    x.bez(6 * S);
+    let s = x.s.stav(x.teraz.get());
+    assert_eq!((s.faza, s.pocty.podteceni, s.pocty.skokov_hodin), (Faza::Hra, 0, 0), "{:?}", s.prerusenia);
+    assert!(x.meskanie_ms().abs() < 60, "{}", x.meskanie_ms());
+}
+
+/// Prerušenie zvuku sa započíta aj po zmene stopy a je pri ňom miesto a dôvod.
+#[test]
+fn prerusenie_zvuku_ma_miesto_a_dovod() {
+    let mut x = Pokus::novy(film, vec![true, true, true], None);
+    x.bez(5 * S);
+    // čítanie súboru zastane na 700 ms, zásoba je na pol sekundy
+    x.teraz.set(x.teraz.get() + 700 * MS);
+    x.bez(S);
+    x.s.vyber_zvuk(1, x.teraz.get());
+    x.bez(S);
+    let s = x.s.stav(x.teraz.get());
+    let v: Vec<_> = s.prerusenia.iter().map(|p| (p.poloha_ns / S, p.dovod)).collect();
+    assert_eq!((s.pocty.podteceni, v), (1, vec![(5, Dovod::Pocitac)]));
 }

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Živá stanica: umelá sieť s výpadkami v čase skúšky.
 
-// const tam je; kontrola ho pri preklade pre Windows na Linuxe nevidí
-#![allow(clippy::missing_const_for_thread_local)]
-
 use super::*;
 
 thread_local! {
@@ -70,7 +67,7 @@ fn stanica(vypadok: Option<Vypadok>) -> Pokus {
     let mut x = Pokus::novy(film, vec![true; 12], None);
     TERAZ.set(x.teraz.get());
     VYPADOK.set(vypadok);
-    x.s.zdroj = Box::new(|| {
+    x.s.zdroj = Box::new(|_| {
         OTVORENI.with_borrow_mut(|o| o.push(TERAZ.get()));
         if super::zive::vypadok(TERAZ.get()).is_some() {
             return Err("server neodpovedá".into());
@@ -127,6 +124,17 @@ fn po_vypadku_sa_pripoji_znova() {
     x.bez(12 * S);
     assert_eq!((stav(&x).faza, stav(&x).pokus), (Faza::Hra, 1), "po pokoji sa ráta odznova");
     assert_eq!(otvoreni().len(), 4);
+}
+
+/// Kým server mlčí a niet čo ukázať, človek má vidieť, že sa načítava, nie zamrznutý obraz.
+#[test]
+fn bez_udajov_sa_nacitava() {
+    let mut x = stanica(o(5 * S, 9 * S, true));
+    x.bez(5_200 * MS);
+    assert_eq!(stav(&x).faza, Faza::Hra, "dohráva sa, čo už prišlo");
+    x.bez(2 * S);
+    let s = stav(&x);
+    assert_eq!((s.faza, s.pokus, otvoreni().len()), (Faza::Nacitava, 1, 1), "to isté spojenie");
 }
 
 #[test]

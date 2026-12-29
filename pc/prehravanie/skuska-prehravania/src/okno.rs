@@ -11,6 +11,7 @@ use orchidea_prehravanie::citanie::Dopredu;
 use orchidea_prehravanie::karta_vie::KartaVie;
 use orchidea_prehravanie::meranie::zatazenie;
 use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou, popis};
+use orchidea_prehravanie::prehravac::zdrzania::Vynechanie;
 use orchidea_prehravanie::prehravac::{Faza, Povod, Stav, zisk};
 use orchidea_prehravanie::umiestnenie::{Obdlznik, Tvar};
 use orchidea_prehravanie::windows::HWND;
@@ -108,9 +109,9 @@ impl Program {
         plocha.nastav_oblast(oblast((v.width, v.height), false))?;
         plocha.ukaz(true)?;
         let n = Nastavenie {
-            zdroj: Box::new(move || {
+            zdroj: Box::new(move |_| {
                 let z = SuborovyZdroj::otvor(&cesta).map_err(|e| e.to_string())?;
-                kontajner::otvor(Dopredu::novy(z), Limity::default()).map_err(|e| e.to_string())
+                Ok(kontajner::otvor(Dopredu::novy(z), Limity::default()).map_err(|e| e.to_string())?)
             }),
             od_ns: 0,
             povod: Povod::Subor,
@@ -158,6 +159,19 @@ impl Program {
             let _ = f.plocha.presun_do(o, PRESUN_MS);
         }
     }
+}
+
+/// Miesta, kde obraz niečo vynechal alebo stíchol zvuk, od najnovšieho.
+fn miesta(v: &[Vynechanie]) -> Value {
+    let miesto = |v: &Vynechanie| {
+        json!({
+            "poloha_ms": v.poloha_ns / 1_000_000,
+            "snimok": v.snimok,
+            "dovod": v.dovod.text(),
+            "medzera_ms": v.medzera_ms,
+        })
+    };
+    v.iter().rev().map(miesto).collect()
 }
 
 fn pre_stranku(s: &Stav) -> Value {
@@ -214,12 +228,8 @@ fn pre_stranku(s: &Stav) -> Value {
         "kreslenie_ms": s.pocty.kreslenie_us as f64 / 1000.0,
         "dekoduje_karta": s.dekoduje_karta,
         "karta_zlyhala": s.karta_zlyhala,
-        "vynechania": s.vynechania.iter().rev().map(|v| json!({
-            "poloha_ms": v.poloha_ns / 1_000_000,
-            "snimok": v.snimok,
-            "dovod": v.dovod.text(),
-            "medzera_ms": v.medzera_ms,
-        })).collect::<Vec<_>>(),
+        "vynechania": miesta(&s.vynechania),
+        "prerusenia": miesta(&s.prerusenia),
     })
 }
 

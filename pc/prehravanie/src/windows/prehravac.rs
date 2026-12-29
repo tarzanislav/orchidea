@@ -20,6 +20,7 @@ use crate::softver::SoftverH264;
 use orchidea_media::prehravanie::VolbyPrehravania;
 use orchidea_media::r5::{Obnova, TokVidea};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -30,6 +31,8 @@ use windows::core::w;
 
 /// O koľko po obnove obrazovky sa vlákno zobudí; na nakreslenie ďalšej snímky má potom takmer celú obnovu.
 const PO_OBNOVE_NS: i64 = 500_000;
+/// Počas hrania sa stav ohlási aspoň raz za tento čas, aby si program zapamätal miesto.
+const OHLASIT_NS: i64 = 60_000_000_000;
 /// Ako často si overiť rytmus obrazovky.
 const RYTMUS_NS: i64 = 250_000_000;
 
@@ -77,6 +80,7 @@ pub struct Nastavenie {
 pub struct Prehravac {
     prikazy: Sender<Prikaz>,
     zvonec: Zvonec,
+    poloha: Arc<AtomicI64>,
     vlakno: Option<JoinHandle<()>>,
 }
 
@@ -87,8 +91,15 @@ impl Prehravac {
         let budik = Budik::novy(zvonec.clone())?;
         let (prikazy, prijem) = channel();
         let z = zvonec.clone();
-        let vlakno = thread::spawn(move || hraj(n, &prijem, &budik, &z, &hlas));
-        Ok(Self { prikazy, zvonec, vlakno: Some(vlakno) })
+        let poloha = Arc::new(AtomicI64::new(n.od_ns));
+        let p = poloha.clone();
+        let vlakno = thread::spawn(move || hraj(n, &prijem, &budik, &z, &p, &hlas));
+        Ok(Self { prikazy, zvonec, poloha, vlakno: Some(vlakno) })
+    }
+
+    /// Kde sa práve hrá, od začiatku diela.
+    pub fn poloha_ns(&self) -> i64 {
+        self.poloha.load(Ordering::Relaxed)
     }
 
     pub fn prikaz(&self, p: Prikaz) {
@@ -205,6 +216,7 @@ fn hraj(
     prikazy: &Receiver<Prikaz>,
     budik: &Budik,
     zvonec: &Zvonec,
+    poloha: &AtomicI64,
     hlas: &(dyn Fn(Stav) + Send),
 ) {
     let zlyhanie = |e: String| hlas(Stav { faza: Faza::Chyba(e), ..Stav::default() });
@@ -229,6 +241,7 @@ fn hraj(
     let mut obnovy = Obnovy::nove(cas::teraz_ns());
     let mut overit_o = 0;
     let mut naposledy = Stav::default();
+    let mut ohlasit_o = 0;
     let mut svieti = false;
     // kedy sa má slučka pozrieť na ďalšiu obnovu obrazovky
     let mut tik: Option<i64> = None;
@@ -273,7 +286,12 @@ fn hraj(
         });
         let c = s.krok(t, obnova);
         let stav = s.stav(t);
-        if oznam || ine(&naposledy, &stav) {
+        // kým sa zdroj otvára, platí miesto, od ktorého sa má hrať
+        if !stav.stopy.is_empty() {
+            poloha.store(stav.poloha_ns, Ordering::Relaxed);
+        }
+        if oznam || ine(&naposledy, &stav) || stav.faza == Faza::Hra && t >= ohlasit_o {
+            ohlasit_o = t + OHLASIT_NS;
             let mut hlaseny = stav.clone();
             hlaseny.praca.vlakno_ns = cas_vlakna_ns();
             hlas(hlaseny);

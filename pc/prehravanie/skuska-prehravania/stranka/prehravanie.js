@@ -64,11 +64,11 @@ function stav(novy) {
   $('u-kreslenie').textContent = ms(s.kreslenie_ms)
   const zaloha = s.karta_zlyhala ? ` (karta zlyhala: ${s.karta_zlyhala})` : ''
   $('u-dekoduje').textContent = !s.obraz ? '–' : s.dekoduje_karta ? 'grafická karta' : `procesor${zaloha}`
-  const v = s.vynechania ?? []
+  const v = [...(s.vynechania ?? []), ...(s.prerusenia ?? []).map((x) => ({ ...x, zvuk: true }))]
   $('u-vynechania').hidden = !v.length
   $('u-vynechania').replaceChildren(...v.map((x) => {
     const li = document.createElement('li')
-    li.textContent = `${cas(x.poloha_ms)} · ${x.snimok}× · ${x.dovod} (${x.medzera_ms} ms)`
+    li.textContent = `${cas(x.poloha_ms)} · ${x.zvuk ? 'zvuk stíchol' : ''} ${x.snimok}× · ${x.dovod} (${x.medzera_ms} ms)`
     return li
   }))
   kresli()

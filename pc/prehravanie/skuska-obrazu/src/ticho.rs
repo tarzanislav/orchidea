@@ -52,6 +52,7 @@ fn hraj(stoj: &AtomicBool) -> Result<String, ChybaZvuku> {
     let mut budeni = 0u32;
     while !stoj.load(Ordering::Relaxed) {
         while p.zapis(&ticho)? > 0 {}
+        p.rozbehni()?;
         let m = p.meranie()?;
         let zaznelo = m.odovzdanych_ramcov.saturating_sub(m.oneskorenie_ramcov);
         budeni += 1;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! **Prečo sa snímka nestihla ukázať.** Vlákno prehrávača si meria, čím sa zdržalo, a ku každej vynechanej snímke
-//! zapíše miesto vo filme a príčinu. Bez toho sa z jednej vynechanej snímky za hodinu nedá nič zistiť.
+//! **Prečo sa snímka nestihla ukázať alebo zvuk stíchol.** Vlákno prehrávača si meria, čím sa zdržalo, a ku každej
+//! vynechanej snímke a prerušeniu zvuku zapíše miesto vo filme a príčinu. Bez toho sa z jednej vynechanej snímky za hodinu nedá nič zistiť.
 
 use super::MS;
 use std::time::Instant;
@@ -22,6 +22,8 @@ pub enum Dovod {
     Dekoder,
     /// čakalo sa na súbor
     Subor,
+    /// server neposlal údaje načas
+    Siet,
     /// čakalo sa na zvukový systém
     Zvuk,
     /// kreslenie trvalo pridlho
@@ -42,6 +44,7 @@ impl Dovod {
             Self::Rozbeh => "rozbeh po začiatku alebo posune",
             Self::Dekoder => "dekodér nestihol",
             Self::Subor => "čakanie na súbor",
+            Self::Siet => "údaje zo siete neprišli načas",
             Self::Zvuk => "čakanie na zvuk Windows",
             Self::Kreslenie => "pomalé kreslenie",
             Self::Obrazovka => "obrazovka neprevzala snímku",
@@ -52,12 +55,13 @@ impl Dovod {
     }
 }
 
-/// Jedno miesto, kde obraz niečo vynechal.
+/// Jedno miesto, kde obraz niečo vynechal alebo kde sa prerušil zvuk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Vynechanie {
     /// od začiatku diela
     pub poloha_ns: i64,
     pub dovod: Dovod,
+    /// vynechaných snímok, pri zvuku prerušení
     pub snimok: u32,
     /// ako dlho pred tým nebolo novej snímky
     pub medzera_ms: u32,
@@ -97,6 +101,7 @@ pub(super) struct Zdrzania {
     ukazana_ns: Option<i64>,
     rozbeh_ns: i64,
     zoznam: Vec<Vynechanie>,
+    zvuk: Vec<Vynechanie>,
 }
 
 impl Zdrzania {
@@ -148,31 +153,55 @@ impl Zdrzania {
     }
 
     pub fn vynechane(&mut self, snimok: u32, dovod: Option<Dovod>, (t, skokov): (i64, u64), poloha_ns: i64) {
-        let dovod = dovod.unwrap_or_else(|| self.pricina(t, skokov));
-        let medzera = (t - self.ukazana_ns.unwrap_or(self.rozbeh_ns)) / MS;
-        let medzera_ms = u32::try_from(medzera).unwrap_or(0);
-        if let Some(v) = self.zoznam.last_mut()
-            && v.dovod == dovod
-            && (0..SPOLU_NS).contains(&(poloha_ns - v.poloha_ns))
-        {
-            v.snimok += snimok;
-            v.medzera_ms = v.medzera_ms.max(medzera_ms);
-            return;
-        }
-        if self.zoznam.len() >= PAMATA {
-            self.zoznam.remove(0);
-        }
-        self.zoznam.push(Vynechanie { poloha_ns, dovod, snimok, medzera_ms });
+        let v = self.miesto(snimok, dovod, (t, skokov), poloha_ns);
+        zapis(&mut self.zoznam, v);
     }
 
+    /// Zvuk na chvíľu stíchol, lebo ďalší neprišiel načas.
+    pub fn prerusenie(&mut self, kolko: u32, dovod: Option<Dovod>, kedy: (i64, u64), poloha_ns: i64) {
+        let v = self.miesto(kolko, dovod, kedy, poloha_ns);
+        zapis(&mut self.zvuk, v);
+    }
+
+    fn miesto(
+        &self,
+        snimok: u32,
+        dovod: Option<Dovod>,
+        (t, skokov): (i64, u64),
+        poloha_ns: i64,
+    ) -> Vynechanie {
+        let dovod = dovod.unwrap_or_else(|| self.pricina(t, skokov));
+        let medzera = (t - self.ukazana_ns.unwrap_or(self.rozbeh_ns)) / MS;
+        Vynechanie { poloha_ns, dovod, snimok, medzera_ms: u32::try_from(medzera).unwrap_or(0) }
+    }
     pub fn zoznam(&self) -> &[Vynechanie] {
         &self.zoznam
+    }
+
+    pub fn zvuk(&self) -> &[Vynechanie] {
+        &self.zvuk
     }
 
     pub fn praca(&self) -> Praca {
         let [subor_ns, zvuk_ns, kreslenie_ns] = self.spolu;
         Praca { subor_ns, zvuk_ns, kreslenie_ns, krokov: self.krokov, vlakno_ns: 0 }
     }
+}
+
+/// Pridá miesto do zoznamu; čo patrí k poslednému, sa s ním spojí.
+fn zapis(kam: &mut Vec<Vynechanie>, v: Vynechanie) {
+    if let Some(p) = kam.last_mut()
+        && p.dovod == v.dovod
+        && (0..SPOLU_NS).contains(&(v.poloha_ns - p.poloha_ns))
+    {
+        p.snimok += v.snimok;
+        p.medzera_ms = p.medzera_ms.max(v.medzera_ms);
+        return;
+    }
+    if kam.len() >= PAMATA {
+        kam.remove(0);
+    }
+    kam.push(v);
 }
 
 #[cfg(test)]
