@@ -4,6 +4,7 @@
 //! Čísla K_R a K_B sú z noriem ITU-R BT.601, BT.709 a BT.2020, rozsahy a kódy matíc z prílohy E noriem H.264 a HEVC.
 
 use orchidea_hevc::PopisObrazu;
+use orchidea_media::stopa::FarbaVidea;
 
 /// Koľko bitov má vzorka videa a ako je uložená v textúre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,9 +15,27 @@ pub enum Hlbka {
     Desat,
 }
 
+/// Kód prenosovej charakteristiky HLG (ITU-R BT.2100).
+pub const HLG: u8 = 18;
+
 /// Prenosová charakteristika PQ (SMPTE ST 2084, kód 16): obraz je HDR10.
 pub fn je_hdr10(p: &PopisObrazu) -> bool {
     p.farby.is_some_and(|f| f.1 == 16)
+}
+
+/// Popis obrazu doplnený o to, čo o farbách hovorí súbor. Rovnako ako na krabičkách má súbor prednosť: jeho údaje sa
+/// dajú opraviť bez nového kódovania filmu. Plný rozsah z neho platí, len keď o farbách mlčí samotný obraz.
+pub fn s_udajmi_suboru(p: PopisObrazu, f: &FarbaVidea) -> PopisObrazu {
+    // 0 a 3 sú vyhradené, 2 = neurčené
+    let znama = |k: &u8| !matches!(k, 0 | 2 | 3);
+    let ma = [f.zakladne, f.prenos, f.matica];
+    let plny_rozsah = f.plny_rozsah.filter(|_| p.farby.is_none()).unwrap_or(p.plny_rozsah);
+    if !ma.iter().any(znama) {
+        return PopisObrazu { plny_rozsah, ..p };
+    }
+    let (z, r, m) = p.farby.unwrap_or((2, 2, 2));
+    let [z, r, m] = std::array::from_fn(|i| if znama(&ma[i]) { ma[i] } else { [z, r, m][i] });
+    PopisObrazu { farby: Some((z, r, m)), plny_rozsah, ..p }
 }
 
 /// Váhy červenej a modrej v jase.
@@ -105,6 +124,26 @@ mod skusky {
         assert_eq!(Matica::vyber(&popis(None), 1080), Matica::Bt709);
         assert_eq!(Matica::vyber(&popis(None), 576), Matica::Bt601);
         assert_eq!(Matica::vyber(&popis(Some(2)), 576), Matica::Bt601, "2 = neurčené");
+    }
+
+    #[test]
+    fn farby_zo_suboru() {
+        let obraz = |farby, plny| PopisObrazu::nove(farby, plny, Some((4, 3)));
+        let subor =
+            |zakladne, prenos, matica, plny_rozsah| FarbaVidea { zakladne, prenos, matica, plny_rozsah };
+        let hdr = subor(9, 16, 9, Some(false));
+        // obraz o farbách mlčí
+        assert_eq!(s_udajmi_suboru(obraz(None, false), &hdr), obraz(Some((9, 16, 9)), false));
+        assert!(je_hdr10(&s_udajmi_suboru(obraz(Some((2, 2, 2)), false), &hdr)));
+        // súbor mlčí
+        let p = obraz(Some((9, 16, 9)), false);
+        assert_eq!(s_udajmi_suboru(p, &FarbaVidea::default()), p);
+        // súbor vie len časť
+        assert_eq!(s_udajmi_suboru(p, &subor(2, 18, 0, Some(true))), obraz(Some((9, 18, 9)), false));
+        // rozsah zo súboru len vtedy, keď ho nemôže povedať obraz
+        let plny = subor(2, 2, 2, Some(true));
+        assert_eq!(s_udajmi_suboru(obraz(None, false), &plny), obraz(None, true));
+        assert_eq!(s_udajmi_suboru(p, &plny), p);
     }
 
     #[test]

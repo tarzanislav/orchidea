@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! **Skúška dekódovania grafickou kartou:** ukážky dekóduje karta, snímky sa prečítajú späť a porovnajú s odtlačkami.
+//! Z každého druhu obrazu sa jedna snímka aj nakreslí, pri 10 bitoch ako HDR10.
 //! Výsledok neobsahuje názov karty ani počítača.
 
 use super::grafika::Grafika;
 use super::h264::DekoderH264;
 use super::hevc::DekoderHevc;
 use super::karta::SnimkaKarty;
+use super::obraz::spat::rozdiel_kreslenia;
 use crate::dekodovanie::Ktorykolvek;
 use crate::karta_vie::{KartaVie, Skuska, Zapis};
 use crate::ukazky::{Odtlacok, Rovina, UKAZKY, Ukazka, Vysledok, porovnaj, zhrn};
@@ -26,6 +28,9 @@ pub struct Riadok {
     /// trvanie jednej snímky spolu s čítaním späť; prehrávanie je rýchlejšie
     pub ms: f64,
 }
+
+/// Rozdiel z 255, ktorý môže vzniknúť zaokrúhlením. Zámena rovín alebo zlý krok riadkov dá desiatky.
+const ROZDIEL_KRESLENIA: u8 = 3;
 
 /// Po toľkých nedokončených skúškach sa karta považuje za nespoľahlivú a dekóduje procesor.
 const NEDOKONCENYCH: u32 = 2;
@@ -114,6 +119,7 @@ fn prejdi(g: &Grafika, u: &Ukazka) -> Vysledok {
     };
     let mut prislo = Vec::new();
     let mut von = Vec::new();
+    let mut kreslenie = Vysledok::Zhodne { snimok: 0 };
     let pakety = u.pakety();
     for i in 0..=pakety.len() {
         let v = match pakety.get(i) {
@@ -129,13 +135,31 @@ fn prejdi(g: &Grafika, u: &Ukazka) -> Vysledok {
             };
         }
         for (_, s) in von.drain(..) {
+            if prislo.is_empty() && u.prva_svojho_druhu() {
+                kreslenie = nakresli(g, &s);
+            }
             match precitaj(&s, u.desat) {
                 Ok(o) => prislo.push(o),
                 Err(e) => return Vysledok::Chyba(format!("snímka sa nedá prečítať: {e}")),
             }
         }
     }
-    porovnaj(&prislo, &u.odtlacky())
+    match porovnaj(&prislo, &u.odtlacky()) {
+        Vysledok::Zhodne { snimok } if matches!(kreslenie, Vysledok::Zhodne { .. }) => {
+            Vysledok::Zhodne { snimok }
+        }
+        // dekódovanie sedí, zlyhalo kreslenie
+        Vysledok::Zhodne { .. } => kreslenie,
+        zle => zle,
+    }
+}
+
+fn nakresli(g: &Grafika, s: &SnimkaKarty) -> Vysledok {
+    match rozdiel_kreslenia(g, s) {
+        Ok(None | Some(0..=ROZDIEL_KRESLENIA)) => Vysledok::Zhodne { snimok: 1 },
+        Ok(Some(r)) => Vysledok::Chyba(format!("snímka sa z karty kreslí inak, rozdiel {r} z 255")),
+        Err(e) => Vysledok::Chyba(format!("snímka sa z karty nedá nakresliť: {e}")),
+    }
 }
 
 fn precitaj(s: &SnimkaKarty, desat: bool) -> Result<Odtlacok> {

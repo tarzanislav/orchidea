@@ -150,6 +150,7 @@ impl Beh {
         );
         let _ = writeln!(zapis, "vynechania: {:?}", s.vynechania);
         let _ = writeln!(zapis, "dekóduje karta: {}, zlyhala: {:?}", s.dekoduje_karta, s.karta_zlyhala);
+        let _ = writeln!(zapis, "obraz: {}", s.obraz.map(|o| o.to_string()).unwrap_or_default());
         Ok(())
     }
 }

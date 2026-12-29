@@ -188,3 +188,35 @@ impl Dekodovac for DekoderHevc {
         self.pamat.posun();
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod skusky {
+    use super::*;
+    use crate::farby::je_hdr10;
+    use crate::windows::platno::ukazovany;
+
+    /// Čo dekodér zistí z prvého obrazu toku, kým ho pošle karte.
+    fn z_toku(tok: &[u8]) -> Vlastnosti {
+        let (mut p, mut m) = (PripravaV4l2::nova(), MetadataSei::default());
+        for n in jednotky_annex_b(tok) {
+            if !m.pridaj_nal(n) {
+                p.nal_s_id(n, 0).unwrap();
+            }
+        }
+        vlastnosti(p.sps_obrazu().unwrap(), &m)
+    }
+
+    #[test]
+    fn jas_a_farby_hdr10_z_toku() {
+        let v = z_toku(include_bytes!("../../skusky/hdr/hdr10.265"));
+        assert!(je_hdr10(&v.popis));
+        assert_eq!((v.okno, v.hlbka, v.popis.farby), ([0, 0, 64, 64], Hlbka::Desat, Some((9, 16, 9))));
+        let h = v.hdr.unwrap();
+        assert_eq!((h.max_zdroja, h.min_zdroja), (4000.0, 0.005), "jas prípravy má prednosť pred obsahom");
+        assert_eq!(ukazovany(&v).to_string(), "64 × 64, 10 bitov, HDR10 (4000 cd/m²)");
+        // o farbách mlčí, jas pozná len z najjasnejšieho bodu
+        let v = z_toku(include_bytes!("../../skusky/hdr/bez-farieb.265"));
+        assert_eq!((v.popis.farby, v.hdr.unwrap().max_zdroja), (None, 600.0));
+    }
+}

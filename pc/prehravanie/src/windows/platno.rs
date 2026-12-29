@@ -8,12 +8,13 @@ use super::obraz::{KresleneVideo, Kreslenie, Pole, Roviny};
 use super::plocha::Plocha;
 use super::titulky::KresleneTitulky;
 use crate::dekodovanie::Pozicana;
-use crate::farby::{Hlbka, je_hdr10};
+use crate::farby::{HLG, Hlbka, je_hdr10, s_udajmi_suboru};
 use crate::softver::SnimkaPamate;
 use crate::umiestnenie::zobrazeny_rozmer;
-use crate::vystup::{ObrazoveTitulky, Platno, Ukazane};
+use crate::vystup::{Farby, ObrazoveTitulky, Platno, Ukazane, Ukazovany};
 use orchidea_farba::prekladanie::{self, Rovina};
 use orchidea_hevc::PopisObrazu;
+use orchidea_media::stopa::{FarbaVidea, ParametreVidea};
 use std::sync::{Arc, Mutex, PoisonError};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D11::{ID3D11RenderTargetView, ID3D11Texture2D};
@@ -87,6 +88,9 @@ pub struct PlatnoPlochy {
     vynutene: bool,
     /// tvar obrazu z kontajnera, keď ho má; inak platí tvar bodu z videa
     tvar: Option<(u32, u32)>,
+    /// čo o farbách hovorí kontajner
+    farba: FarbaVidea,
+    ukazany: Option<Ukazovany>,
 }
 
 /// Všetko, čo žije na jednej karte.
@@ -114,11 +118,24 @@ struct Kresliar {
 impl PlatnoPlochy {
     pub fn nove(grafika: SpolocnaGrafika, plocha: Arc<Plocha>, zvonec: Zvonec) -> Result<Self> {
         let kresli = Some(Kresliar::novy(&grafika.teraz(), plocha.clone(), &zvonec)?);
-        Ok(Self { grafika, plocha, zvonec, kresli, overene_ns: 0, vynutene: false, tvar: None })
+        Ok(Self {
+            grafika,
+            plocha,
+            zvonec,
+            kresli,
+            overene_ns: 0,
+            vynutene: false,
+            tvar: None,
+            farba: FarbaVidea::default(),
+            ukazany: None,
+        })
     }
 
-    pub fn nastav_tvar(&mut self, tvar: Option<(u32, u32)>) {
-        self.tvar = tvar.filter(|t| t.0 > 0 && t.1 > 0);
+    /// Čo o obraze vie kontajner.
+    pub fn nastav_video(&mut self, v: Option<ParametreVidea>) {
+        let v = v.unwrap_or_default();
+        self.tvar = v.zobrazena_sirka.zip(v.zobrazena_vyska).filter(|t| t.0 > 0 && t.1 > 0);
+        self.farba = v.farba;
     }
 
     /// Pri najbližšom kroku vytvorí obraz znova, akoby karta zmizla.
@@ -168,12 +185,11 @@ impl Kresliar {
         })
     }
 
-    fn nahraj(&mut self, s: &Snimka, prekladana: bool) -> Result<()> {
+    fn nahraj(&mut self, s: &Snimka, vlastnosti: &Vlastnosti, prekladana: bool) -> Result<()> {
         let (kartou, rozmer) = match s {
             Snimka::Karta(s) => (true, (s.karta.zadanie().sirka, s.karta.zadanie().vyska)),
             Snimka::Pamat(s) => (false, (s.sirka, s.vyska)),
         };
-        let vlastnosti = s.vlastnosti();
         let hlbka = vlastnosti.hlbka;
         let v = match self.video.take().filter(|v| v.sedi(kartou, rozmer, hlbka)) {
             Some(v) => v,
@@ -181,8 +197,8 @@ impl Kresliar {
             None => KresleneVideo::z_pamate(&self.kreslenie, rozmer, hlbka)?,
         };
         let v = self.video.insert(v);
-        if let Some(h) = vlastnosti.hdr.filter(|_| je_hdr10(&vlastnosti.popis)) {
-            v.nastav_hdr(h)?;
+        if je_hdr10(&vlastnosti.popis) {
+            v.nastav_hdr(vlastnosti.hdr.unwrap_or_default())?;
         }
         match s {
             Snimka::Karta(s) => v.nahraj_z_karty(&s.karta, s.miesto, prekladana),
@@ -271,6 +287,16 @@ impl Kresliar {
     }
 }
 
+pub(super) fn ukazovany(v: &Vlastnosti) -> Ukazovany {
+    let farby = match v.popis.farby {
+        _ if je_hdr10(&v.popis) => Farby::Hdr10 { jas: v.hdr.unwrap_or_default().max_zdroja as u32 },
+        Some((_, HLG, _)) => Farby::Hlg,
+        _ => Farby::Bezne,
+    };
+    let bitov = if v.hlbka == Hlbka::Desat { 10 } else { 8 };
+    Ukazovany { rozmer: (v.okno[2], v.okno[3]), bitov, farby }
+}
+
 fn chyba(e: Error) -> String {
     format!("obraz sa nedá nakresliť: {e}")
 }
@@ -283,12 +309,15 @@ impl Platno<Pozicana<Snimka>> for PlatnoPlochy {
             return Ok(Ukazane::Nie);
         }
         // polia rozkladá program karty; keď karta nie je, dvojnásobok snímok by procesor nestihol
-        let Vlastnosti { okno, popis, horne_skor, .. } = s.vlastnosti();
+        let mut vlastnosti = s.vlastnosti();
+        vlastnosti.popis = s_udajmi_suboru(vlastnosti.popis, &self.farba);
+        let Vlastnosti { okno, popis, horne_skor, .. } = vlastnosti;
         let pole =
             horne_skor.filter(|_| !k.g.softverova).map(|horne| if horne { Pole::Horne } else { Pole::Dolne });
-        k.nahraj(s, pole.is_some()).map_err(chyba)?;
+        k.nahraj(s, &vlastnosti, pole.is_some()).map_err(chyba)?;
         k.odovzdaj(okno, &popis, pole, self.tvar).map_err(chyba)?;
         k.druhe = pole.map(|p| (p.druhe(), okno, popis));
+        self.ukazany = Some(ukazovany(&vlastnosti));
         Ok(if pole.is_some() { Ukazane::PrvePole } else { Ukazane::Cela })
     }
 
@@ -303,6 +332,10 @@ impl Platno<Pozicana<Snimka>> for PlatnoPlochy {
         k.druhe = None;
         k.odovzdaj(okno, &popis, Some(pole), self.tvar).map_err(chyba)?;
         Ok(true)
+    }
+
+    fn obraz(&self) -> Option<Ukazovany> {
+        self.ukazany
     }
 
     fn obrazove_titulky(&mut self, t: ObrazoveTitulky) {

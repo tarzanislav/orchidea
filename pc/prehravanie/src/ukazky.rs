@@ -99,6 +99,12 @@ impl Ukazka {
         zaciatky.windows(2).map(|z| &self.tok[z[0]..z[1]]).collect()
     }
 
+    /// Prvá svojho druhu: na nej sa skúša aj kreslenie, ostatné by to len opakovali.
+    pub fn prva_svojho_druhu(&self) -> bool {
+        let prva = UKAZKY.iter().find(|u| (u.hevc, u.desat) == (self.hevc, self.desat));
+        prva.is_some_and(|u| u.meno == self.meno)
+    }
+
     pub fn odtlacky(&self) -> Vec<Odtlacok> {
         let riadok = |r: &str| {
             let mut c = r.split(' ').map(str::to_owned);

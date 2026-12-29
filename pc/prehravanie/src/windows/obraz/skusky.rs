@@ -3,11 +3,6 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_USAGE_STAGING,
-};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 /// Obrázkový titulok sa zmieša so snímkou na správnom mieste a ďalšie kreslenie už nemieša.
 #[test]
@@ -60,40 +55,8 @@ fn vykresli_pole(
     body(&g, (okno[2], okno[3]), |c| k.kresli(c, okno, p, pole))
 }
 
-/// Čo `kresli` nakreslí do cieľa mimo obrazovky, ako body RGB.
-fn body(g: &Grafika, (cs, cv): (u32, u32), kresli: impl FnOnce(&ID3D11RenderTargetView)) -> Vec<[u8; 3]> {
-    let mut t = D3D11_TEXTURE2D_DESC {
-        Width: cs,
-        Height: cv,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-        ..Default::default()
-    };
-    // SAFETY: skúška; opisy a výstupy sú platné, číta sa v rozsahu textúry
-    unsafe {
-        let (mut ciel, mut pohlad, mut kopia) = (None, None, None);
-        g.zariadenie.CreateTexture2D(&t, None, Some(&mut ciel)).unwrap();
-        let ciel: ID3D11Texture2D = ciel.unwrap();
-        g.zariadenie.CreateRenderTargetView(&ciel, None, Some(&mut pohlad)).unwrap();
-        kresli(&pohlad.unwrap());
-        (t.Usage, t.BindFlags, t.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
-        g.zariadenie.CreateTexture2D(&t, None, Some(&mut kopia)).unwrap();
-        let kopia: ID3D11Texture2D = kopia.unwrap();
-        g.kontext.CopyResource(&kopia, &ciel);
-        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-        g.kontext.Map(&kopia, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
-        (0..cv as usize)
-            .flat_map(|y| {
-                let r = m.pData.cast::<u8>().add(y * m.RowPitch as usize);
-                let r = std::slice::from_raw_parts(r, cs as usize * 4);
-                r.chunks_exact(4).map(|b| [b[2], b[1], b[0]]).collect::<Vec<_>>()
-            })
-            .collect()
-    }
+fn body(g: &Grafika, rozmer: (u32, u32), kresli: impl FnOnce(&ID3D11RenderTargetView)) -> Vec<[u8; 3]> {
+    spat::body(g, rozmer, kresli).unwrap()
 }
 
 #[test]
@@ -261,6 +224,48 @@ fn hdr10_na_beznej_obrazovke() {
                 let sedi = ma.iter().zip(&treba).all(|(a, b)| (f64::from(*a) - b).abs() < 1.6);
                 assert!(sedi, "{max_zdroja} {kod:?}: {ma:?} namiesto {treba:?}");
             }
+        }
+    }
+}
+
+/// Snímka v jednej textúre, akú dáva dekodér karty (NV12, P010), sa kreslí rovnako ako z dvoch samostatných rovín.
+#[test]
+fn textura_dekodera_sa_kresli_rovnako() {
+    let g = Grafika::nova().unwrap();
+    let k = Kreslenie::nove(&g).unwrap();
+    let (s, v) = (128usize, 96usize);
+    let nahodne = |n: usize, od: u32| (0..n as u32).map(move |i| (i + od).wrapping_mul(2_654_435_761) >> 20);
+    for hlbka in [Hlbka::Osem, Hlbka::Desat] {
+        let bajty = |h: u32| match hlbka {
+            Hlbka::Osem => vec![(h >> 4) as u8],
+            Hlbka::Desat => ((h >> 2) as u16 * 64).to_le_bytes().to_vec(),
+        };
+        let data: Vec<u8> = nahodne(s * v * 3 / 2, 7).flat_map(bajty).collect();
+        let krok = data.len() * 2 / 3 / v;
+        let (jas, farba) = data.split_at(krok * v);
+        let rozmer = (s as u32, v as u32);
+        let Ok(mut jedna) = KresleneVideo::z_karty(&k, rozmer, hlbka) else {
+            println!("VYNECHANÉ: {hlbka:?}, náhradná karta takú textúru nemá");
+            continue;
+        };
+        let Zdroj::Karta(t) = &jedna.teraz.zdroj else { unreachable!() };
+        // SAFETY: údaje majú obe roviny za sebou s rovnakým krokom riadkov
+        unsafe {
+            let celkom = data.len() as u32;
+            g.kontext.UpdateSubresource(t, 0, None, data.as_ptr().cast(), krok as u32, celkom);
+        }
+        let mut dve = KresleneVideo::z_pamate(&k, rozmer, hlbka).unwrap();
+        dve.nahraj_z_pamate(Roviny { jas, krok_jasu: krok, farba, krok_farby: krok }, false).unwrap();
+        for prenos in [1, 16] {
+            let popis = PopisObrazu::nove(Some((9, prenos, 9)), false, None);
+            let nakresli = |x: &mut KresleneVideo| {
+                x.nastav_hdr(Parametre::default()).unwrap();
+                body(&g, (100, 80), |c| x.kresli(c, [8, 4, 100, 80], &popis, None))
+            };
+            let (a, b) = (nakresli(&mut jedna), nakresli(&mut dve));
+            assert!(a.iter().any(|x| x != &a[0]), "obraz nie je jednofarebný");
+            rovnake(&a, &b, 1);
+            println!("{hlbka:?}, prenos {prenos}: rovnaké");
         }
     }
 }

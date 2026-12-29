@@ -7,7 +7,7 @@
 //!
 //! Časy `t` sú nanosekundy tých istých hodín, akými zvuková karta označuje svoje meranie.
 
-use crate::vystup::{ChybaZvuku, Dekoder, ObrazoveTitulky, Platno, Prud, Zvukovka};
+use crate::vystup::{ChybaZvuku, Dekoder, ObrazoveTitulky, Platno, Prud, Ukazovany, Zvukovka};
 use kapitoly::Kapitoly;
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania};
@@ -158,6 +158,8 @@ pub struct Stav {
     /// po chybe má zmysel skúsiť to znova
     pub da_sa_znova: bool,
     pub praca: Praca,
+    /// aký obraz sa ukazuje (rozmer, bity, HDR); kým žiadny nebol, `None`
+    pub obraz: Option<Ukazovany>,
     /// obraz dekóduje grafická karta, nie procesor
     pub dekoduje_karta: bool,
     /// prečo film z grafickej karty prevzal procesor; výsledok skúšky karty potom treba zabudnúť a zopakovať
@@ -865,6 +867,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             s.pocty.skokov_hodin = b.p.stav(t).skokov_hodin;
             let (ns, paketov) = b.dekoder.as_ref().map_or((0, 0), Dekoder::praca);
             s.pocty.dekodovanie_us = ns / 1_000 / paketov.max(1);
+            s.obraz = self.platno.obraz().filter(|_| b.dekoder.is_some());
             s.dekoduje_karta = b.dekoder.as_ref().is_some_and(Dekoder::kartou);
             s.karta_zlyhala = b.dekoder.as_ref().and_then(Dekoder::karta_zlyhala);
         }

@@ -219,7 +219,7 @@ fn pre_stranku(s: &Stav) -> Value {
         "zvuky": stopy(DruhStopy::Zvuk, s.zvuk),
         "titulky": titulky.collect::<Vec<_>>(),
         "texty": texty.collect::<Vec<_>>(),
-        "obraz": s.video.and_then(|v| s.stopy.get(v)?.video).map(|v| format!("{} × {}", v.sirka, v.vyska)),
+        "obraz": s.obraz.map(|o| o.to_string()).or_else(|| s.video.map(|_| "pripravuje sa".into())),
         "upozornenie": s.upozornenie,
         "zobrazenych": s.pocty.zobrazenych,
         "vynechanych": s.pocty.vynechanych,

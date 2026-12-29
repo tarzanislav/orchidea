@@ -31,7 +31,7 @@ Bez poľa `urob` vráti stav (časť 3).
 | `plocha` | `kde`: `{x,y,sirka,vyska}`, `"okno"` (celé okno) alebo `null` (skryť); nepovinne `za_ms` | kde v okne je obraz (časť 4) | 1 |
 | `cela_obrazovka` | `ano` | celé okno na celú obrazovku a späť | 1 |
 | `pomer` | `hodnota`: `povodny`, `vyplnit`, `16:9`, `4:3` | tvar obrazu v jeho ploche; nové dielo začne pôvodným | 1 |
-| `udaje` | – | odpoveď pre okno Údaje: kto dekóduje, počty snímok, kde a prečo obraz niečo vynechal alebo stíchol zvuk | 1 |
+| `udaje` | – | odpoveď pre okno Údaje: aký je obraz, kto dekóduje, počty snímok, kde a prečo obraz niečo vynechal alebo stíchol zvuk | 1 |
 | `posun_stopy` | `druh`, `o_ms` | zvuk alebo titulky neskôr (kladné) či skôr; `0` = pôvodne | 2 |
 | `verzia` | `id` alebo `null` (sama) | iná kvalita toho istého filmu z rovnakého miesta | 2 |
 | `dalsi`, `predosly` | – | diel seriálu po tomto alebo pred ním, od zapamätaného miesta; keď nie je, chyba | 2, hotové |
@@ -173,7 +173,11 @@ p.prikaz(Prikaz::Pozastav(true));
   zvolené stopy, najbližšie textové titulky (`je_kurzivou`, `je_hore`), upozornenie a počty snímok. Pre okno Údaje:
   `vynechania` (posledných 8 miest: poloha, počet snímok, dôvod slovom cez `dovod.text()`, medzera v ms), `prerusenia`
   (to isté pre zvuk),
-  `dekoduje_karta`, `karta_zlyhala` a `praca` (čas po častiach, počet zobudení).
+  `obraz` (rozmer, bity, HDR), `dekoduje_karta`, `karta_zlyhala` a `praca` (čas po častiach, počet zobudení).
+- **HDR10** sa prevádza na bežnú obrazovku podľa jasu, s akým bol film pripravený (z obrazu; bez údaja 1 000 cd/m²).
+  Farby hovorí kontajner, a čo neuvádza, to obraz. V `udaje` je to pole
+  `obraz: {sirka, vyska, bitov, farby: "bezne|hdr10|hlg", jas}`; kým obraz nebol, `null`. HLG sa zatiaľ kreslí ako bežný
+  obraz.
 - **Súbor z disku zabaľ do `citanie::Dopredu`** (`kontajner::otvor(Dopredu::novy(SuborovyZdroj::otvor(…)?), …)`).
   Ďalšie megabajty potom číta vlákno na pozadí a pomalý disk alebo súbor na inom počítači nezastaví obraz.
 - **Do `Cargo.toml` programu patrí** táto časť; bez nej stojí dekodér H.264 asi o dve tretiny viac procesora:

@@ -3,7 +3,7 @@
 //! umelých ukážkach. Výsledok sa zapamätá pre kartu a verziu ovládača; po ich zmene sa skúša znova.
 
 /// Mení sa so skúškou alebo s prípravou údajov pre kartu; starší zápis potom neplatí.
-const VERZIA: &str = "orchidea-karta-2";
+const VERZIA: &str = "orchidea-karta-3";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KartaVie {
@@ -132,7 +132,7 @@ mod skusky {
             assert_eq!(Zapis::precitaj(&t, "abc"), z);
             assert_eq!(Zapis::precitaj(&t, "abd"), Zapis::Ziadny, "iná karta alebo ovládač");
             assert_eq!(
-                Zapis::precitaj(&t.replace("karta-2", "karta-1"), "abc"),
+                Zapis::precitaj(&t.replace("karta-3", "karta-2"), "abc"),
                 Zapis::Ziadny,
                 "starší program"
             );

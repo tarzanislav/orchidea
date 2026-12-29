@@ -216,8 +216,7 @@ fn hraj(
     hlas(s.stav(cas::teraz_ns()));
     s.zacni(od, cas::teraz_ns());
     let stav = s.stav(cas::teraz_ns());
-    let tvar = stav.video.and_then(|v| stav.stopy.get(v)?.video);
-    s.platno().nastav_tvar(tvar.and_then(|v| v.zobrazena_sirka.zip(v.zobrazena_vyska)));
+    s.platno().nastav_video(stav.video.and_then(|v| stav.stopy.get(v)?.video));
 
     let mut obnovy = Obnovy::nove(cas::teraz_ns());
     let mut overit_o = 0;

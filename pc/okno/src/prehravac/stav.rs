@@ -7,6 +7,7 @@ use orchidea_media::stopa::DruhStopy;
 use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou, popis};
 use orchidea_prehravanie::prehravac::zdrzania::Vynechanie;
 use orchidea_prehravanie::prehravac::{Faza, Povod, Stav};
+use orchidea_prehravanie::vystup::Farby;
 use orchidea_stahovac::prehravanie::{Sused, meno_jazyka, meno_zvuku};
 use std::time::{Duration, Instant};
 
@@ -259,7 +260,22 @@ impl Ohlasene {
         let s = &self.stav;
         let desatinne = |us: u64| Json::Cislo(format!("{:.1}", us as f64 / 1000.0));
         let cislo = |n: u64| Json::from(n as i64);
+        let obraz = s.obraz.map_or(Json::Null, |o| {
+            let (farby, jas) = match o.farby {
+                Farby::Bezne => ("bezne", None),
+                Farby::Hdr10 { jas } => ("hdr10", Some(jas)),
+                Farby::Hlg => ("hlg", None),
+            };
+            obj(vec![
+                ("sirka", i64::from(o.rozmer.0).into()),
+                ("vyska", i64::from(o.rozmer.1).into()),
+                ("bitov", i64::from(o.bitov).into()),
+                ("farby", farby.into()),
+                ("jas", jas.map_or(Json::Null, |j| i64::from(j).into())),
+            ])
+        });
         obj(vec![
+            ("obraz", obraz),
             ("dekoduje_karta", s.dekoduje_karta.into()),
             ("karta_zlyhala", text(s.karta_zlyhala.as_deref())),
             ("zobrazenych", cislo(s.pocty.zobrazenych)),

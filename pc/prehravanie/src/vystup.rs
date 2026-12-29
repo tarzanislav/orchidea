@@ -91,6 +91,36 @@ pub struct ObrazoveTitulky {
     pub ulozenie: Ulozenie,
 }
 
+/// Farby ukazovaného obrazu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Farby {
+    #[default]
+    Bezne,
+    /// prevádza sa na bežnú obrazovku; `jas` = najväčší jas, s akým bol film pripravený, v cd/m²
+    Hdr10 { jas: u32 },
+    /// HDR z vysielania, kreslí sa zatiaľ ako bežný obraz
+    Hlg,
+}
+
+/// Aký obraz sa práve ukazuje, pre okno Údaje.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ukazovany {
+    pub rozmer: (u32, u32),
+    pub bitov: u8,
+    pub farby: Farby,
+}
+
+impl fmt::Display for Ukazovany {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} × {}, {} bitov", self.rozmer.0, self.rozmer.1, self.bitov)?;
+        match self.farby {
+            Farby::Bezne => Ok(()),
+            Farby::Hdr10 { jas } => write!(f, ", HDR10 ({jas} cd/m²)"),
+            Farby::Hlg => f.write_str(", HLG"),
+        }
+    }
+}
+
 /// Kam sa kreslí obraz.
 pub trait Platno<S> {
     /// Nakreslí snímku a odovzdá ju obrazovke.
@@ -98,6 +128,10 @@ pub trait Platno<S> {
     /// Druhé pole naposledy ukázanej snímky; `Ok(false)` = skúsiť pri ďalšej obnove.
     fn ukaz_druhe_pole(&mut self) -> Result<bool, String> {
         Ok(true)
+    }
+    /// Naposledy ukázaný obraz.
+    fn obraz(&self) -> Option<Ukazovany> {
+        None
     }
     /// Obrázky titulkov, ktoré od ďalšej snímky patria do obrazu (prázdne = žiadne).
     fn obrazove_titulky(&mut self, _t: ObrazoveTitulky) {}

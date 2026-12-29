@@ -69,4 +69,10 @@ for f in sorted(pathlib.Path(sys.argv[1]).glob("*.26?")):
             priemer = sum(y[b - 1::b]) * 100 // (S * V)
             print(hashlib.md5(y).hexdigest(), hashlib.md5(uv).hexdigest(), priemer, file=von)
 PY
-ls -l "$kam"
+
+# jediný obraz s údajmi HDR10 na skúšku ich čítania (`skusky/hdr`)
+mkdir -p "$kam/hdr"
+hdr() { ffmpeg -loglevel error -y -f lavfi -i "testsrc2=s=64x64:r=24" -frames:v 1 -pix_fmt yuv420p10le -c:v libx265 -preset fast -crf 40 -x265-params "log-level=none:pools=none:frame-threads=1:info=0:keyint=1:hdr10=1:$2" -f hevc "$kam/hdr/$1.265"; }
+hdr hdr10 "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(40000000,50):max-cll=2500,400"
+hdr bez-farieb "max-cll=600,200"
+ls -l "$kam" "$kam/hdr"
