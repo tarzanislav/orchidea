@@ -36,6 +36,9 @@ pub fn vymyslena_stranka(adresa: &str) -> Result<(u16, String), String> {
     Ok((200, format!(r#"{{"1":[{0}],"2":[{0}],"3":[{0}]}}"#, v.join(","))))
 }
 
+/// Na jeden krok sa čaká najviac takto dlho.
+const CAKANIE: Duration = Duration::from_secs(20);
+
 fn spi(ms: u64) {
     thread::sleep(Duration::from_millis(ms));
 }
@@ -91,66 +94,156 @@ impl Samotest {
             "for (const x of [document.documentElement, document.body]) x.style.background = 'transparent';
             document.getElementById('app').style.opacity = 0.35";
         okno.eval(js).map_err(|e| e.to_string())?;
-        let posli = |urob: &str| {
-            let js = format!(
-                "window.__TAURI__.core.invoke('most', {{ prikaz: JSON.stringify({{ prikaz: 'prehravac', {urob} }}) }})"
-            );
-            okno.eval(js).map_err(|e| e.to_string())
-        };
-        let otazka = |urob: &str| -> Result<Json, String> {
-            let p = format!(r#"{{"prikaz":"prehravac"{urob}}}"#);
-            let o = app.state::<Program>().pre_prehravac(&p).ok_or("prehrávač neodpovedá")?;
-            let j = rozober(o.as_bytes()).map_err(|_| "neplatná odpoveď")?;
-            j.kluc("ok").cloned().ok_or(o)
-        };
-        let text = |j: &Json, k: &str| j.kluc(k).and_then(Json::text).unwrap_or_default();
-        let cakaj = |co: &str| -> Result<u128, String> {
-            let od = Instant::now();
-            while od.elapsed() < Duration::from_secs(20) {
-                let s = otazka("")?;
-                if text(&s, "stav") == co {
-                    return Ok(od.elapsed().as_millis());
-                }
-                spi(5);
-            }
-            Err(format!("čakal som na „{co}“, je {}", otazka("")?.zapis()))
-        };
-        let poloha = || otazka("").map(|s| s.kluc("poloha_ms").and_then(Json::cele).unwrap_or(0));
+        let c = Clovek { app, okno };
+        self.subor(&c, t)?;
+        if orchidea_stahovac::Ucet::z_prostredia().is_some() { self.siet(&c, t) } else { Ok(()) }
+    }
+
+    fn subor(&self, c: &Clovek, t: &mut String) -> Result<(), String> {
         let pusti = format!("urob: 'prehrat', co: {{ {DIELO} }}");
-        posli(&pusti)?;
-        let _ = writeln!(t, "hrá po {} ms", cakaj("hra")?);
+        c.povedz(&pusti)?;
+        let _ = writeln!(t, "hrá po {} ms", c.cakaj("hra")?);
         self.znamenie("hra");
-        posli("urob: 'cela_obrazovka', ano: true")?;
+        c.povedz("urob: 'cela_obrazovka', ano: true")?;
         self.znamenie("cela");
-        let (v, m) = (okno.inner_size(), okno.current_monitor());
+        let (v, m) = (c.okno.inner_size(), c.okno.current_monitor());
         let cela = v.ok().zip(m.ok().flatten()).is_some_and(|(v, m)| v == *m.size());
-        let _ = writeln!(t, "celá obrazovka: {cela}, stav {}", text(&otazka("")?, "cela_obrazovka"));
-        posli("urob: 'cela_obrazovka', ano: false")?;
+        let _ = writeln!(t, "celá obrazovka: {cela}, stav {}", c.text("cela_obrazovka")?);
+        c.povedz("urob: 'cela_obrazovka', ano: false")?;
         spi(1_000);
-        posli("urob: 'plocha', kde: { x: 60, y: 200, sirka: 640, vyska: 360 }, za_ms: 220")?;
+        c.povedz("urob: 'plocha', kde: { x: 60, y: 200, sirka: 640, vyska: 360 }, za_ms: 220")?;
         self.znamenie("miesto");
-        posli("urob: 'plocha', kde: 'okno'")?;
-        posli("urob: 'posun', na_ms: 3000")?;
+        c.povedz("urob: 'plocha', kde: 'okno'")?;
+        c.povedz("urob: 'posun', na_ms: 3000")?;
         spi(700);
-        posli("urob: 'pozastavit'")?;
-        cakaj("pozastavene")?;
-        let p = poloha()?;
+        c.povedz("urob: 'pozastavit'")?;
+        c.cakaj("pozastavene")?;
+        let p = c.poloha()?;
         spi(500);
-        let stoji = poloha()? == p && (3_000..5_000).contains(&p);
+        let stoji = c.poloha()? == p && (3_000..5_000).contains(&p);
         let _ = writeln!(t, "posun a pauza: {p} ms, stojí {stoji}");
-        posli("urob: 'hlasitost', hodnota: 40")?;
-        posli("urob: 'pokracovat'")?;
-        cakaj("hra")?;
+        c.povedz("urob: 'hlasitost', hodnota: 40")?;
+        c.povedz("urob: 'pokracovat'")?;
+        c.cakaj("hra")?;
         spi(1_500);
-        let _ = writeln!(t, "stav {}\núdaje {}", otazka("")?.zapis(), otazka(r#","urob":"udaje""#)?.zapis());
+        let _ = writeln!(t, "stav {}\núdaje {}", c.stav()?.zapis(), c.spytaj(UDAJE)?.zapis());
         // ďalšie dielo sa pustí, kým prvé ešte hrá
-        posli(&pusti)?;
-        cakaj("nacitava")?;
-        let _ = writeln!(t, "prepnutie: hrá po {} ms", cakaj("hra")?);
-        posli("urob: 'zastavit'")?;
-        cakaj("nic")?;
+        c.povedz(&pusti)?;
+        c.cakaj("nacitava")?;
+        let _ = writeln!(t, "prepnutie: hrá po {} ms", c.cakaj("hra")?);
+        c.povedz("urob: 'zastavit'")?;
+        c.cakaj("nic")?;
         // po zastavení nesmie ostať nič, čo by bralo procesor alebo obraz
         self.znamenie("koniec");
         if cela && stoji { Ok(()) } else { Err("celá obrazovka alebo pauza nesedí".into()) }
+    }
+
+    /// Stanica a film z vymyslenej služby, tou istou cestou ako zo skutočnej.
+    fn siet(&self, c: &Clovek, t: &mut String) -> Result<(), String> {
+        let kluce = |j: &Json, pole: &str| -> Vec<String> {
+            let v = j.kluc(pole).map(Json::prvky).unwrap_or_default().into_iter();
+            v.filter_map(|s| s.kluc("kluc").and_then(Json::text)).collect()
+        };
+        let stanice = c.dockaj(r#"{"prikaz":"stanice"}"#, |j| kluce(j, "stanice").len() == 2)?;
+        let filmy =
+            c.dockaj(r#"{"prikaz":"vod_zoznam","druh":"film"}"#, |j| kluce(j, "polozky").len() == 1)?;
+        let (s, f) = (kluce(&stanice, "stanice"), &kluce(&filmy, "polozky")[0]);
+        let pusti = |druh: &str, k: &str| {
+            c.povedz(&format!("urob: 'prehrat', co: {{ druh: '{druh}', kluc: '{k}' }}"))
+        };
+
+        pusti("stanica", &s[0])?;
+        let _ = writeln!(t, "stanica: hrá po {} ms", c.cakaj("hra")?);
+        self.znamenie("stanica");
+        c.povedz("urob: 'pozastavit'")?;
+        c.cakaj("pozastavene")?;
+        spi(2_000);
+        c.povedz("urob: 'nazivo'")?;
+        spi(100);
+        let _ = writeln!(t, "späť na živé: hrá po {} ms", c.cakaj("hra")?);
+        for i in [1, 0, 1, 0, 1] {
+            pusti("stanica", &s[i])?;
+            spi(60);
+        }
+        let _ = writeln!(t, "prepínanie: hrá po {} ms, {}", c.cakaj("hra")?, c.text("nazov")?);
+        spi(3_000);
+        let _ = writeln!(t, "stav {}\núdaje {}", c.stav()?.zapis(), c.spytaj(UDAJE)?.zapis());
+
+        pusti("film", f)?;
+        c.cakaj("nacitava")?;
+        let _ = writeln!(t, "film zo siete: hrá po {} ms", c.cakaj("hra")?);
+        c.povedz("urob: 'posun', na_ms: 70000")?;
+        spi(100);
+        let _ = writeln!(t, "posun zo siete: hrá po {} ms", c.cakaj("hra")?);
+        spi(2_500);
+        let _ = writeln!(t, "údaje {}", c.spytaj(UDAJE)?.zapis());
+        c.povedz("urob: 'zastavit'")?;
+        c.cakaj("nic")?;
+        pusti("film", f)?;
+        c.cakaj("hra")?;
+        let p = c.poloha()?;
+        let _ = writeln!(t, "druhé pustenie filmu od {p} ms");
+        c.povedz("urob: 'zastavit'")?;
+        c.cakaj("nic")?;
+        if (71_000..76_000).contains(&p) { Ok(()) } else { Err("film nepokračuje, kde skončil".into()) }
+    }
+}
+
+const UDAJE: &str = r#"{"prikaz":"prehravac","urob":"udaje"}"#;
+
+/// Kliká na stránke a pozerá, čo sa deje.
+struct Clovek<'a> {
+    app: &'a AppHandle,
+    okno: &'a WebviewWindow,
+}
+
+impl Clovek<'_> {
+    /// Príkaz prehrávaču tou istou cestou, akou ho pošle stránka.
+    fn povedz(&self, urob: &str) -> Result<(), String> {
+        let js = format!(
+            "window.__TAURI__.core.invoke('most', {{ prikaz: JSON.stringify({{ prikaz: 'prehravac', {urob} }}) }})"
+        );
+        self.okno.eval(js).map_err(|e| e.to_string())
+    }
+
+    fn spytaj(&self, prikaz: &str) -> Result<Json, String> {
+        let p = self.app.state::<Program>();
+        let o = p.pre_prehravac(prikaz).unwrap_or_else(|| p.hostitel.prikaz(prikaz.into()));
+        let j = rozober(o.as_bytes()).map_err(|_| "neplatná odpoveď")?;
+        j.kluc("ok").cloned().ok_or(o)
+    }
+
+    fn stav(&self) -> Result<Json, String> {
+        self.spytaj(r#"{"prikaz":"prehravac"}"#)
+    }
+
+    fn text(&self, kluc: &str) -> Result<String, String> {
+        Ok(self.stav()?.kluc(kluc).and_then(Json::text).unwrap_or_default())
+    }
+
+    fn poloha(&self) -> Result<u64, String> {
+        Ok(self.stav()?.kluc("poloha_ms").and_then(Json::cele).unwrap_or(0))
+    }
+
+    fn dockaj(&self, prikaz: &str, f: impl Fn(&Json) -> bool) -> Result<Json, String> {
+        let od = Instant::now();
+        loop {
+            let j = self.spytaj(prikaz)?;
+            if f(&j) {
+                return Ok(j);
+            }
+            if od.elapsed() > CAKANIE {
+                return Err(format!("nedočkal som sa: {prikaz} → {}", j.zapis()));
+            }
+            spi(5);
+        }
+    }
+
+    /// Počká na stav prehrávača a vráti, ako dlho to trvalo.
+    fn cakaj(&self, stav: &str) -> Result<u128, String> {
+        let od = Instant::now();
+        let sedi = |j: &Json| j.kluc("stav").and_then(Json::text).as_deref() == Some(stav);
+        self.dockaj(r#"{"prikaz":"prehravac"}"#, sedi).map_err(|e| format!("čakal som na „{stav}“; {e}"))?;
+        Ok(od.elapsed().as_millis())
     }
 }

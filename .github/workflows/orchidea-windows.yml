@@ -17,8 +17,6 @@ on:
       - "tv/**"
       - "siet/**"
       - "pc/**"
-      # kým program prehrávanie nepoužíva, má vlastné zostavenie (pc-prehravanie.yml)
-      - "!pc/prehravanie/**"
       - ".github/workflows/orchidea-windows.yml"
   workflow_dispatch:
 
@@ -74,8 +72,30 @@ jobs:
           name: stahovac-windows-x64
           path: baliky
 
+  filmy:
+    name: umelé filmy pre samotest prehrávača
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Farebné obrazce s hodinami a tónom (FFmpeg len ako výrobca skúšobných údajov)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          mkdir film
+          obraz() { echo "-f lavfi -i testsrc2=s=$1:r=25:d=$2 -f lavfi -i sine=f=440:r=48000:d=$2 -c:v libx264 -pix_fmt yuv420p -ac 2"; }
+          # film zo súboru, dlhší film zo služby a vysielanie s kľúčovou snímkou každú sekundu
+          ffmpeg -loglevel error $(obraz 1920x1080 14) -preset medium -g 250 -bf 3 -c:a aac film/film.mkv
+          ffmpeg -loglevel error $(obraz 1280x720 100) -preset fast -b:v 1500k -g 50 -c:a aac film/film-siet.mkv
+          ffmpeg -loglevel error $(obraz 1280x720 60) -preset fast -b:v 1500k -g 25 -c:a ac3 film/vysielanie.ts
+          ls -l film
+      - uses: actions/upload-artifact@v4
+        with:
+          name: filmy-samotestu
+          path: film
+          retention-days: 3
+
   okno:
     name: ORCHIDEA s novým rozhraním – inštalátor a ZIP
+    needs: filmy
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -103,6 +123,16 @@ jobs:
       - name: Samotest okna a snímka
         shell: pwsh
         run: ./nastroje/skuska_okna.ps1 pc/okno/target/release/ORCHIDEA.exe "$env:RUNNER_TEMP/samotest"
+      - name: Skúšky riadenia prehrávača
+        working-directory: pc/okno
+        run: cargo test --locked --release --features tauri/custom-protocol
+      - uses: actions/download-artifact@v5
+        with:
+          name: filmy-samotestu
+          path: ${{ runner.temp }}/film
+      - name: Prehrávač v okne programu (počítač bez grafickej a zvukovej karty)
+        shell: pwsh
+        run: ./nastroje/skuska_prehravaca.ps1 pc/okno/target/release/ORCHIDEA.exe "$env:RUNNER_TEMP/film" "$env:RUNNER_TEMP/prehravac"
       - name: Skúška inštalácie a odinštalovania
         shell: pwsh
         run: ./nastroje/skuska_instalacie.ps1 (Get-ChildItem pc/okno/target/release/bundle/nsis/*-setup.exe).FullName "$env:RUNNER_TEMP/instalacia"

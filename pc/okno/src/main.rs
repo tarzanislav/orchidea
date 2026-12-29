@@ -13,6 +13,7 @@ mod samotest;
 mod system;
 
 use orchidea_media::json::{self, Json};
+use orchidea_stahovac::Ucet;
 use orchidea_stahovac::hostitel::{Hostitel, prostredie};
 use orchidea_stahovac::prehravanie::Dielo;
 use orchidea_stahovac::riadenie::ZiadostOkna;
@@ -174,6 +175,8 @@ fn priprav(app: &AppHandle, samotest: Option<Samotest>) -> Result<(), Box<dyn Er
     let mut p = prostredie().ok_or("Nepoznám priečinok pre nastavenia (chýba premenná APPDATA).")?;
     if samotest.is_some() {
         p.verejne = Box::new(samotest::vymyslena_stranka);
+        // vymyslená služba, ktorú pustila skúška
+        p.ucet = Ucet::z_prostredia().or(p.ucet);
     }
     let priecinok = p.priecinok.clone();
     let udalosti = Arc::new(Udalosti::default());

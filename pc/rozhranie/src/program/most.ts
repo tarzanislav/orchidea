@@ -52,6 +52,21 @@ export interface VodPozadie { nacitava: boolean; obrazok: string | null }
 /** `serie` má len seriál; `kluc` série slúži na stiahnutie celej naraz */
 export interface VodPodrobne extends VodTitul { povodny: string | null; opis: string | null; dlzka_s: number | null; krajina: string | null; rezia: string | null; herci: string[]; pozadie: boolean; serie: { kluc: string; cislo: number; diely: VodDiel[] }[] }
 
+/* ---- Prehrávač (`prehravac`): príkazy a význam polí opisuje pc/prehravanie/ROZHRANIE.md, časti 2 až 4. ---- */
+/** Čo prehrať; adresa v ňom nikdy nie je. `od` a `do` sú v sekundách UTC. */
+export type CoPrehrat = { druh: 'stanica' | 'film' | 'diel'; kluc: string } | { druh: 'relacia'; stanica: string; od: number; do?: number } | { druh: 'stiahnute'; id: number }
+export interface StopaPrehravaca { id: number; druh: 'zvuk' | 'titulky'; meno: string; podrobnosti: string; oznacena: boolean; posun_ms: number; vynutene?: boolean }
+export interface TitulokPrehravaca { od_ms: number; do_ms: number; text: string; kurziva: boolean; poloha: 'dole' | 'hore' }
+/** Príde po každej zmene, nie pri plynutí času: kým `stav` je `hra`, polohu dopočíta stránka od prijatia. */
+export interface StavPrehravaca {
+  stav: 'nic' | 'nacitava' | 'hra' | 'pozastavene' | 'skoncene' | 'chyba'; pokus: number; co: CoPrehrat | null; nazov: string; podnazov: string | null
+  zivo: boolean; pozadu_ms?: number; poloha_ms: number; trvanie_ms: number | null; posun_od_ms: number | null; posun_do_ms: number | null
+  stopy: StopaPrehravaca[]; titulky: TitulokPrehravaca[]; hlasitost: number; stlmene: boolean; pomer: 'povodny' | 'vyplnit' | '16:9' | '4:3'
+  cela_obrazovka: boolean; obraz?: { sirka: number; vyska: number; hdr: boolean }; upozornenie: string | null; chyba?: { text: string; znova: boolean }
+}
+let prehravac: (s: StavPrehravaca) => void = () => {}
+export const naPrehravac = (f: (s: StavPrehravaca) => void) => (prehravac = f)
+
 async function posli(cesta: 'most' | 'udalost', text: string): Promise<string> {
   if (tauri) return tauri.core.invoke<string>(cesta, cesta === 'most' ? { prikaz: text } : undefined)
   return (await fetch(`/${cesta}`, { method: 'POST', body: text })).text()
@@ -70,9 +85,13 @@ export async function prikaz<T = null>(meno: string, v: Record<string, unknown> 
 export async function pocuvaj(zmena: () => void) {
   for (;;) {
     try {
-      const v = JSON.parse(await posli('udalost', '')) as { oznam: string | null }[]
-      for (const u of v) if (u.oznam) oznam(u.oznam)
-      if (v.length) zmena()
+      const v = JSON.parse(await posli('udalost', '')) as { oznam?: string | null; prehravac?: StavPrehravaca }[]
+      for (const u of v) {
+        if (u.oznam) oznam(u.oznam)
+        if (u.prehravac) prehravac(u.prehravac)
+      }
+      // stav prehrávača je celý v udalosti, ostatné údaje sa ním nemenia
+      if (v.some((u) => !u.prehravac)) zmena()
     } catch {
       await new Promise((r) => setTimeout(r, 1000))
     }

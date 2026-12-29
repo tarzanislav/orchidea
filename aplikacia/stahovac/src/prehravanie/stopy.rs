@@ -41,6 +41,6 @@ mod skusky {
         s.zvuk = Some(ParametreZvuku { frekvencia: 48_000, kanalov: 6, rozlozenie, bitov: None });
         assert_eq!(meno_zvuku(&s), ("Slovenčina".into(), "5.1 · AC-3 · Komentár režiséra".into()));
         assert_eq!(meno_jazyka(Some("und"), Some(" ")), "Neurčený jazyk");
-        assert_eq!(meno_jazyka(Some("xq"), None), "xq");
+        assert_eq!(meno_jazyka(Some("KAZ"), None), "kaz");
     }
 }
