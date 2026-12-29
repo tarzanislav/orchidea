@@ -581,6 +581,9 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             if plny {
                 // ďalej, až keď sa minie polovica zásobníka
                 b.dopln_o = t + prud.cakanie()?.as_nanos().min(1_000_000_000) as i64;
+                if b.dekoder.is_none() {
+                    self.zdrzania.ukazana(t, b.p.stav(t).skokov_hodin);
+                }
             }
         }
         let stav = b.p.stav(t);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! **Prečo sa snímka nestihla ukázať alebo zvuk stíchol.** Vlákno prehrávača si meria, čím sa zdržalo, a ku každej
-//! vynechanej snímke a prerušeniu zvuku zapíše miesto vo filme a príčinu. Bez toho sa z jednej vynechanej snímky za hodinu nedá nič zistiť.
+//! vynechanej snímke a prerušeniu zvuku zapíše miesto vo filme a príčinu. Bez toho sa z jednej vynechanej snímky za
+//! hodinu nedá nič zistiť.
 
 use super::MS;
 use std::time::Instant;
@@ -10,7 +11,9 @@ const PAMATA: usize = 8;
 /// Vynechania tesne po sebe s rovnakou príčinou sú jedna udalosť.
 const SPOLU_NS: i64 = 1_000 * MS;
 /// Kratšie zdržanie snímku neohrozí.
-const ZDRZALO_NS: u64 = 10 * MS as u64;
+const ZDRZALO_NS: i64 = 10 * MS;
+/// Príčinou je len to, čo zabralo aspoň štvrtinu medzery; inak by sa dlhé zaváhanie počítača pripísalo krátkemu čítaniu.
+const PODIEL: i64 = 4;
 /// Rozbeh po začiatku, posune alebo pauze.
 const ROZBEH_NS: i64 = 1_500 * MS;
 
@@ -93,8 +96,8 @@ pub struct Praca {
 pub(super) struct Zdrzania {
     spolu: [u64; 3],
     pub krokov: u64,
-    /// najdlhší úsek každého druhu od poslednej ukázanej snímky
-    najdlhsi: [u64; 3],
+    /// čas úsekov každého druhu od poslednej ukázanej snímky
+    odvtedy: [u64; 3],
     /// koľkokrát od nej obrazovka snímku odmietla
     odmietnutych: u32,
     skokov_hodin: u64,
@@ -115,24 +118,30 @@ impl Zdrzania {
     fn pridaj(&mut self, u: Usek, ns: u64) {
         let i = u as usize;
         self.spolu[i] += ns;
-        self.najdlhsi[i] = self.najdlhsi[i].max(ns);
+        self.odvtedy[i] += ns;
     }
 
     /// Začiatok, posun alebo pokračovanie po pauze.
     pub fn rozbeh(&mut self, t: i64) {
         self.rozbeh_ns = t;
         self.ukazana_ns = None;
-        (self.najdlhsi, self.odmietnutych) = ([0; 3], 0);
+        (self.odvtedy, self.odmietnutych) = ([0; 3], 0);
     }
 
     pub fn odmietnuta(&mut self) {
         self.odmietnutych += 1;
     }
 
-    /// Snímka sa ukázala; `skokov` = počet skokov hodín od začiatku.
+    /// Všetko ide načas: ukázala sa snímka, alebo sa pri samotnom zvuku naplnil zásobník. `skokov` = počet skokov hodín
+    /// od začiatku.
     pub fn ukazana(&mut self, t: i64, skokov: u64) {
         (self.ukazana_ns, self.skokov_hodin) = (Some(t), skokov);
-        (self.najdlhsi, self.odmietnutych) = ([0; 3], 0);
+        (self.odvtedy, self.odmietnutych) = ([0; 3], 0);
+    }
+
+    /// Ako dlho už nebolo všetko načas.
+    fn medzera(&self, t: i64) -> i64 {
+        t - self.ukazana_ns.unwrap_or(self.rozbeh_ns)
     }
 
     /// Najpravdepodobnejšia príčina, keď ju nepozná volajúci.
@@ -144,9 +153,10 @@ impl Zdrzania {
             return Dovod::Hodiny;
         }
         let useky = [Dovod::Subor, Dovod::Zvuk, Dovod::Kreslenie];
-        let najviac = self.najdlhsi.into_iter().zip(useky).max_by_key(|u| u.0);
+        let najviac = self.odvtedy.into_iter().zip(useky).max_by_key(|u| u.0);
+        let staci = ZDRZALO_NS.max(self.medzera(t) / PODIEL);
         match najviac {
-            Some((ns, d)) if ns >= ZDRZALO_NS => d,
+            Some((ns, d)) if i64::try_from(ns).is_ok_and(|ns| ns >= staci) => d,
             _ if self.odmietnutych > 0 => Dovod::Obrazovka,
             _ => Dovod::Pocitac,
         }
@@ -171,9 +181,10 @@ impl Zdrzania {
         poloha_ns: i64,
     ) -> Vynechanie {
         let dovod = dovod.unwrap_or_else(|| self.pricina(t, skokov));
-        let medzera = (t - self.ukazana_ns.unwrap_or(self.rozbeh_ns)) / MS;
-        Vynechanie { poloha_ns, dovod, snimok, medzera_ms: u32::try_from(medzera).unwrap_or(0) }
+        let medzera_ms = u32::try_from(self.medzera(t) / MS).unwrap_or(0);
+        Vynechanie { poloha_ns, dovod, snimok, medzera_ms }
     }
+
     pub fn zoznam(&self) -> &[Vynechanie] {
         &self.zoznam
     }
@@ -211,7 +222,7 @@ mod skusky {
     const S: i64 = 1_000 * MS;
 
     #[test]
-    fn pricina_podla_najdlhsieho_zdrzania() {
+    fn pricina_podla_zdrzania() {
         let mut z = Zdrzania::default();
         z.rozbeh(0);
         z.ukazana(S, 0);
@@ -239,6 +250,14 @@ mod skusky {
             (Dovod::Dekoder, 1, 0),
         ];
         assert_eq!(v, cakane);
+        // čítanie trvalo 30 ms, ale obraz stál 700 ms: súbor za to nemôže
+        z.ukazana(25 * S, 1);
+        z.pridaj(Usek::Subor, 30 * MS as u64);
+        z.prerusenie(1, None, (25 * S + 700 * MS, 1), 25 * S);
+        // veľa krátkych čítaní za sebou je pomalý súbor
+        (0..10).for_each(|_| z.pridaj(Usek::Subor, 30 * MS as u64));
+        z.prerusenie(1, None, (25 * S + 700 * MS, 1), 25 * S);
+        assert_eq!(z.zvuk().iter().map(|v| v.dovod).collect::<Vec<_>>(), [Dovod::Pocitac, Dovod::Subor]);
         for i in 0..20 {
             z.vynechane(1, None, (30 * S, 1), (30 + 2 * i) * S);
         }
