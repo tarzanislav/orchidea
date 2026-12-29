@@ -471,8 +471,7 @@ fn na_zhliadnutie() {
     };
     let zoznam = || {
         let o = s.ok(r#"{"prikaz":"na_zhliadnutie"}"#);
-        let v = pole(&o, "polozky").iter().map(|p| (text(p, "nazov"), text(p, "kedy"))).collect::<Vec<_>>();
-        v
+        pole(&o, "polozky").iter().map(|p| (text(p, "nazov"), text(p, "kedy"))).collect::<Vec<_>>()
     };
     assert!(zoznam().is_empty());
     assert!(zhliadnut(r[0].0, true).kluc("chyba").is_none());
