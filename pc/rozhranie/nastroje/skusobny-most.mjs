@@ -3,6 +3,12 @@
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join, normalize } from 'node:path'
+import { createServer as vite } from 'vite'
+/* Stanice sú tie isté ako v klikacom návrhu, aby sa obrazovky dali porovnať vedľa seba. */
+const v = await vite({ configFile: false, root: new URL('..', import.meta.url).pathname, server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true }, appType: 'custom', logLevel: 'error' })
+const { stanice: STANICE } = await v.ssrLoadModule('/src/lib/udaje.ts')
+await v.close()
+const MOJE = ['fatra', 'luna', 'x17', 'orbis', 'vltava', 'dunaj', 'x23', 'arena']
 const KOREN = new URL('../../okno/stranka/', import.meta.url).pathname
 const TERAZ = Math.floor(Date.now() / 1000)
 const A = ['Tichý', 'Posledný', 'Modrý', 'Stratený', 'Papierový', 'Zimný', 'Druhý', 'Sklenený', 'Nočný', 'Kamenný', 'Zabudnutý', 'Dlhý', 'Starý', 'Medený', 'Biely', 'Čierny'], B = ['maják', 'vlak', 'dážď', 'most', 'hodinár', 'prameň', 'pasažier', 'klobúk', 'maratón', 'dom', 'ostrov', 'dvor', 'kohút', 'lampár', 'mlyn', 'autobus', 'sad'], C = ['', '', ' v hmle', ' na konci sveta', ' 2', ' bez mena', ' u starej mlynárky a jej troch zabudnutých synov', ' v noci', ' za riekou']
@@ -23,7 +29,8 @@ const bezKat = ({ kat, ...t }) => t
 const NAST = { priecinok: 'D:\\Filmy', predstih_min: 5, presah_min: 10, jazyky: 'slk, ces', len_moje_zvuk: true, len_moje_titulky: true, zvukovy_opis: false, vynechane: [], tempo: 0, kapitoly: true, nazvoslovie: 0, tmdb: false, histra: false, histra_stav: '', kinovna: { server: null, sparovana: false, kod: null, sprava: null, nacitava: false, filmov: 0, serialov: 0 }, kinovna_filmy: true, kinovna_serialy: true, odporucania: false, stlmit_pozrete: false, vymena: null }
 const P = {
   stav: () => ({ teraz: Math.floor(Date.now() / 1000), pasmo_min: 60, ucet: true, server: 'skuska', prihlasit: false, overuje: false, stanice: true, v_rade: ulohy.length, navrh: front.length, verzia: 'skúšobný most', moje_stanice: '', stranky: 0, stranky_nejdu: false, stlmit_pozrete: false, vod: true }),
-  stanice: () => ({ kategorie: [{ id: 'sk', meno: 'Slovenské' }], stanice: ['Fatra', 'Luna', 'Orbis', 'Dunajka', 'Arena'].map((meno, i) => ({ kluc: `s${i}`, meno, cislo: i + 1, archiv: 7, kategoria: 'sk', logo: false, oblubena: i < 4, poradie: i < 4 ? i : null })) }),
+  stanice: () => ({ kategorie: [...new Set(STANICE.map((s) => s.skupina))].map((m) => ({ id: m, meno: m })), stanice: STANICE.map((s, i) => ({ kluc: s.id, meno: s.nazov, cislo: i + 1, archiv: s.archiv ?? 0, kategoria: s.skupina, logo: false, oblubena: MOJE.includes(s.id), poradie: MOJE.includes(s.id) ? MOJE.indexOf(s.id) : null })) }),
+  oblubena: ({ stanica }) => { if (MOJE.includes(stanica)) MOJE.splice(MOJE.indexOf(stanica), 1); else MOJE.push(stanica); zmena(); return null },
   program: ({ stanice, den }) => ({ dnes: 0, den, teraz: TERAZ, stanice: stanice.map((kluc, k) => ({ kluc, chyba: false, relacie: Array.from({ length: 12 }, (_, i) => { const od = TERAZ - 6 * 3600 + i * 5400 + k * 600 + den * 86400; return { od, do: od + 5400, nazov: `${A[(i * 3 + k) % 16]} ${B[(i * 5 + k) % 17]}`, podnazov: null, opis: 'Vymyslená relácia.', rok: 2020, druh: 'film', stav: od + 5400 < TERAZ ? 'stiahnut' : 'buduca', popis: null, podiel: null, kinovna: null, stiahnute: false, stiahnute_inde: false, pozrete: false, chcem: false, rozpozerane: null } }) })) }),
   loga: () => ({}), odporucania: () => ({ zostavy: [] }), nastavenia: () => NAST,
   stahovanie: () => ({ ulohy, navrh: front, cakajuce: [], nedostupne: [], priecinok: NAST.priecinok }),

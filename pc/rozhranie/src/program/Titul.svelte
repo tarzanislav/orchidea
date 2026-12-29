@@ -4,7 +4,7 @@
   import Ikona from '../komponenty/Ikona.svelte'
   import { trvanie } from '../lib/slovnik'
   import { prikaz, type VodDetail, type VodDiel, type VodPodrobne, type VodPozadie, type VodTitul } from './most'
-  import { app, oznam, urob, vKinovni } from './stav.svelte'
+  import { app, oznam, urob, vKinovni, odtien } from './stav.svelte'
   import { plagaty, vod } from './vod.svelte'
   let { zaklad, spat }: { zaklad: VodTitul; spat: () => void } = $props()
   let p = $state<VodPodrobne | null>(null), chyba = $state(''), vybrana = $state<number | null>(null), pozadie = $state('')
@@ -36,7 +36,7 @@
   $effect(() => { const k = [...(t.plagat ? [t.kluc] : []), ...(seria?.diely.filter((d) => d.obrazok).map((d) => d.kluc) ?? [])]; untrack(() => void plagaty(k)) })
   async function oznac(kluc: string, co: 'pozrete' | 'oblubene' | 'chcem', ano: boolean) { await urob('vod_oznac', { kluc, co, ano }); await nacitaj() }
   async function stiahni(kluc: string, ano: boolean, meno: string) { await urob('vod_stiahni', { kluc, ano }); oznam(ano ? `${meno}: pridané do Na stiahnutie` : `${meno}: odobraté`) }
-  const farba = $derived.by(() => { let h = 0; for (const c of t.nazov) h = (h * 31 + c.codePointAt(0)!) % 360; return h })
+  const farba = $derived(odtien(t.nazov))
   const cakaju = $derived(seria?.diely.filter((d) => d.stav === 'nic' && !d.stiahnute) ?? [])
 </script>
 

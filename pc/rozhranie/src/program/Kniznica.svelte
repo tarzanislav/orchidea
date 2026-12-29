@@ -4,16 +4,14 @@
   import Ikona from '../komponenty/Ikona.svelte'
   import Kresba from '../komponenty/Kresba.svelte'
   import type { DruhVod } from './most'
-  import Bok from './Bok.svelte'
   import { app } from './stav.svelte'
   import Titul from './Titul.svelte'
   import TitulKarta from './TitulKarta.svelte'
-  import { RADENIE, nacitajKategorie, obnovVidene, plagaty, titulNa, ukaz, vod, vyberZ, znovaPlagaty, type Moje } from './vod.svelte'
+  import { RADENIE, mojeTituly, nacitajKategorie, obnovVidene, plagaty, titulNa, ukaz, vod, vyberKategoriu, vyberZ, znovaPlagaty } from './vod.svelte'
   let { druh }: { druh: DruhVod } = $props()
   const k = $derived(vod[druh])
   const vsetky = $derived(druh === 'film' ? 'Všetky filmy' : 'Všetky seriály')
-  const moje = $derived<[Moje, string, 'hviezda' | 'zalozka' | 'hrat', number][]>(([['oblubene', 'Obľúbené', 'hviezda', k.kategorie?.oblubene ?? 0], ['chcem', 'Chcem vidieť', 'zalozka', k.kategorie?.chcem ?? 0], ['rozpozerane', 'Rozpozerané', 'hrat', k.kategorie?.rozpozerane ?? 0]] as [Moje, string, 'hviezda' | 'zalozka' | 'hrat', number][]).filter(([id, , , n]) => n || id === k.moje))
-  const nadpis = $derived(k.hladat.trim() ? `Nájdené pre „${k.hladat.trim()}“` : k.moje ? moje.find(([id]) => id === k.moje)?.[1] : (k.kategorie?.kategorie.find((x) => x.id === k.kategoria)?.meno ?? vsetky))
+  const nadpis = $derived(k.hladat.trim() ? `Nájdené pre „${k.hladat.trim()}“` : k.moje ? mojeTituly(druh).find(([id]) => id === k.moje)?.[1] : (k.kategorie?.kategorie.find((x) => x.id === k.kategoria)?.meno ?? vsetky))
   const cislo = (n: number) => n.toLocaleString('sk')
 
   /* mriežka */
@@ -59,32 +57,10 @@
     requestAnimationFrame(() => document.getElementById(`t-${kluc}`)?.focus({ preventScroll: true }))
   }
   /* Šírka sa pri otvorení stránky zistí až po prvom vykreslení, miesto v zozname sa preto vráti až potom. */
-  const zaciatok = untrack(() => k.posun)
-  const naMiesto = (n: HTMLElement) => { platno = n; if (zaciatok) { k.posun = zaciatok; requestAnimationFrame(() => (n.scrollTop = zaciatok)) } }
-
-  // svelte-ignore state_referenced_locally – pole si pamätá text od poslednej návštevy
-  let text = $state(k.hladat)
-  let cakaj: ReturnType<typeof setTimeout>
-  function hladaj(hned = false) {
-    clearTimeout(cakaj)
-    cakaj = setTimeout(() => { if (text.trim() !== k.hladat.trim()) { app.titul = null; vyberZ(druh, { hladat: text, kategoria: null, moje: null }) } }, hned ? 0 : 400)
-  }
-  function vyber(z: { kategoria?: string | null; moje?: Moje | null }) {
-    clearTimeout(cakaj); text = ''; app.titul = null
-    vyberZ(druh, { kategoria: null, moje: null, hladat: '', ...z })
-    platno?.scrollTo(0, 0)
-  }
-  const jeVyber = (id: string | null, m: Moje | null = null) => !k.hladat.trim() && k.kategoria === id && k.moje === m
+  const naMiesto = (n: HTMLElement) => { const y = untrack(() => k.posun); platno = n; if (y) requestAnimationFrame(() => (n.scrollTop = y)) }
 </script>
 
 <div class="dve">
-  <Bok>
-    {#snippet pole()}<label class="pole"><Ikona meno="hladat" v={17} /><input id="hladat-titul" bind:value={text} oninput={() => hladaj()} onkeydown={(e) => { if (e.key === 'Enter') hladaj(true); else if (e.key === 'Escape' && text) { e.stopPropagation(); text = ''; hladaj(true) } }} placeholder={druh === 'film' ? 'Hľadať film' : 'Hľadať seriál'} aria-label={druh === 'film' ? 'Hľadať film' : 'Hľadať seriál'} />{#if text}<button onclick={() => { text = ''; hladaj(true) }} aria-label="Zmazať hľadanie" title="Zmazať hľadanie"><Ikona meno="x" v={16} /></button>{/if}</label>{/snippet}
-    {#if moje.length}<h2>Moje</h2>{#each moje as [id, n, i, p] (id)}<button aria-pressed={jeVyber(null, id)} onclick={() => vyber({ moje: id })}><Ikona meno={i} v={19} /><span class="jeden">{n}</span><small class="cisla">{cislo(p)}</small></button>{/each}{/if}
-    <h2>Kategórie</h2><button class="kat" aria-pressed={jeVyber(null)} onclick={() => vyber({})}><span class="jeden">Všetky</span>{#if k.kategorie}<small class="cisla">{cislo(k.kategorie.vsetky)}</small>{/if}</button>
-    {#each k.kategorie?.kategorie ?? [] as x (x.id)}<button class="kat" aria-pressed={jeVyber(x.id)} onclick={() => vyber({ kategoria: x.id })} title={x.meno}><span class="jeden">{x.meno}</span>{#if x.pocet !== null}<small class="cisla">{cislo(x.pocet)}</small>{/if}</button>{/each}
-  </Bok>
-
   {#if app.titul}{#key app.titul.kluc}<Titul zaklad={app.titul} spat={spat} />{/key}{/if}
     <!-- Zoznam pod podrobnosťami ostáva, aby bol po návrate na tom istom mieste. -->
     <section class:pod={app.titul} inert={!!app.titul}>
@@ -101,15 +77,15 @@
       {:else}<div class="prazdno">
         {#if k.chyba}<Kresba meno="bez-internetu" v={170} /><p>{k.chyba}</p><button class="tl" onclick={() => { void nacitajKategorie(druh, true); vyberZ(druh, {}, true) }}>Skúsiť znova</button>
         {:else if k.celkom === null || k.nacitava}<Kresba meno="nacitavam-program" v={170} /><p class="bezi">Načítavam {druh === 'film' ? 'filmy' : 'seriály'} …</p>
-        {:else if k.hladat.trim()}<Kresba meno="nic-sa-nenaslo" v={170} /><p>Taký {druh === 'film' ? 'film' : 'seriál'} tu nie je. Skús kratšie slovo.</p><button class="tl" onclick={() => vyber({})}>Zobraziť všetko</button>
-        {:else}<Kresba meno={k.moje === 'oblubene' ? 'oblubene-prazdne' : 'zoznam-prazdny'} v={170} /><p>Tu zatiaľ nič nie je.</p><button class="tl" onclick={() => vyber({})}>Zobraziť všetko</button>{/if}
+        {:else if k.hladat.trim()}<Kresba meno="nic-sa-nenaslo" v={170} /><p>Taký {druh === 'film' ? 'film' : 'seriál'} tu nie je. Skús kratšie slovo.</p><button class="tl" onclick={() => vyberKategoriu(druh, {})}>Zobraziť všetko</button>
+        {:else}<Kresba meno={k.moje === 'oblubene' ? 'oblubene-prazdne' : 'zoznam-prazdny'} v={170} /><p>Tu zatiaľ nič nie je.</p><button class="tl" onclick={() => vyberKategoriu(druh, {})}>Zobraziť všetko</button>{/if}
       </div>{/if}
     </section>
 </div>
 
 <style>
-  .dve { display: grid; grid-template-columns: var(--bok) minmax(0, 1fr); height: 100%; }
-  .dve > :global(.titul), section { grid-area: 1 / 2; } .pod { visibility: hidden; }
+  .dve { display: grid; height: 100%; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+  .dve > :global(.titul), section { grid-area: 1 / 1; } .pod { visibility: hidden; }
   section { display: flex; flex-direction: column; min-width: 0; min-height: 0; } .hlava { display: flex; align-items: center; gap: 14px; margin: 0; padding: 14px 24px 12px; } h1 { font-size: 26px; } .volno { flex: 1; }
   .vyber { position: relative; flex: none; display: flex; align-items: center; } .vyber :global(svg) { position: absolute; right: 13px; pointer-events: none; }
   .platno { flex: 1; min-height: 0; overflow-x: hidden; } .platno:focus-visible { outline: none; } .vsetko { position: relative; } .miesto { position: absolute; left: 0; top: 0; } .caka { display: block; aspect-ratio: 2 / 3; border-radius: var(--r-stred); background: var(--plocha-2); }

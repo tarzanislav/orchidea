@@ -150,3 +150,5 @@ export function kedy(t: number): string {
 export const riadok = (c: Co) => [c.stanica, c.od ? kedy(c.od) : null, c.dlzka_s ? trvanie(Math.max(1, Math.round(c.dlzka_s / 60))) : null].filter(Boolean).join(' · ')
 export const vKinovni = (k: VKinovni) => (k === 'serial' ? 'Seriál je v Kinovni' : 'Máš v Kinovni')
 export const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+/** Stála farba podľa názvu, kým obrázok nie je. */
+export const odtien = (m: string) => { let h = 0; for (const c of m) h = (h * 31 + c.codePointAt(0)!) % 360; return h }
