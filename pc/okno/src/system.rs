@@ -2,6 +2,7 @@
 //! To, čo okno potrebuje od systému. Vo Windows vlastné volania z motora, inde len toľko, aby sa dal program
 //! preložiť a vyskúšať.
 
+use orchidea_prehravanie::kontrola::Kam;
 use std::path::{Path, PathBuf};
 use tauri::WebviewWindow;
 
@@ -31,6 +32,13 @@ mod vyber {
     pub fn vyber_priecinok(okno: Option<&WebviewWindow>, zaciatok: &Path) -> Option<PathBuf> {
         okno_win::vyber_priecinok(hwnd(okno), zaciatok)
     }
+
+    /// Nastavenia Windows alebo stránka výrobcu karty.
+    pub fn otvor(kam: Kam) {
+        if !orchidea_prehravanie::windows::kontrola::otvor(kam) {
+            sprava("Nastavenia Windows sa nepodarilo otvoriť. Otvor ich cez ponuku Štart.");
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -55,6 +63,8 @@ mod vyber {
     pub fn vyber_priecinok(_okno: Option<&WebviewWindow>, _zaciatok: &Path) -> Option<PathBuf> {
         None
     }
+
+    pub fn otvor(_: Kam) {}
 }
 
 pub use vyber::*;

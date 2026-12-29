@@ -7,8 +7,8 @@ use super::h264::DekoderH264;
 use super::hevc::DekoderHevc;
 use super::karta::SnimkaKarty;
 use crate::dekodovanie::Ktorykolvek;
-use crate::karta_vie::{KartaVie, Zapis};
-use crate::ukazky::{Odtlacok, Rovina, UKAZKY, Ukazka, Vysledok, porovnaj, vie};
+use crate::karta_vie::{KartaVie, Skuska, Zapis};
+use crate::ukazky::{Odtlacok, Rovina, UKAZKY, Ukazka, Vysledok, porovnaj, zhrn};
 use std::path::Path;
 use std::time::Instant;
 use windows::Win32::Graphics::Direct3D11::ID3D11VideoDevice;
@@ -30,17 +30,17 @@ pub struct Riadok {
 /// Po toľkých nedokončených skúškach sa karta považuje za nespoľahlivú a dekóduje procesor.
 const NEDOKONCENYCH: u32 = 2;
 
-/// Všetky ukážky na všetkých kartách počítača (notebook máva dve); `po` dostane riadok hneď po každej. Vráti, čo vie
-/// prvá karta, a zapamätá si to v súbore `zapis`. Bez grafickej karty nepríde nič.
-pub fn vsetky(zapis: &Path, mut po: impl FnMut(Riadok)) -> KartaVie {
+/// Všetky ukážky na všetkých kartách počítača (notebook máva dve); `po` dostane riadok hneď po každej. Vráti, ako
+/// dopadla prvá karta, a zapamätá si to v súbore `zapis`. Bez grafickej karty nepríde nič.
+pub fn vsetky(zapis: &Path, mut po: impl FnMut(Riadok)) -> Skuska {
     let karty = Grafika::karty();
-    let mut prva = KartaVie::default();
+    let mut prva = Skuska::default();
     for (i, k) in karty.iter().enumerate() {
         let v = na_karte(k, |u, vysledok, ms| {
             po(Riadok { karta: i + 1, kariet: karty.len(), meno: u.meno, vysledok: vysledok.clone(), ms });
         });
         if i == 0 {
-            uloz(zapis, k, Zapis::Vie(v));
+            uloz(zapis, k, Zapis::Hotova(v));
             prva = v;
         }
     }
@@ -49,20 +49,20 @@ pub fn vsetky(zapis: &Path, mut po: impl FnMut(Riadok)) -> KartaVie {
 
 /// Zistí, čo má dekódovať karta, na ktorej sa kreslí. Skúša (asi sekundu) len prvýkrát a po výmene karty alebo
 /// ovládača; výsledok je v súbore `zapis`. Volať mimo vlákna okna.
-pub fn zisti(zapis: &Path) -> KartaVie {
-    let Some(k) = Grafika::karty().into_iter().next() else { return KartaVie::default() };
+pub fn zisti(zapis: &Path) -> Skuska {
+    let Some(k) = Grafika::karty().into_iter().next() else { return Skuska::default() };
     let stare = std::fs::read_to_string(zapis).unwrap_or_default();
     let nedokoncenych = match Zapis::precitaj(&stare, &podpis(&k)) {
-        Zapis::Vie(v) => return v,
+        Zapis::Hotova(v) => return v,
         Zapis::Nedokoncena(n) => n,
         Zapis::Ziadny => 0,
     };
     // keby ovládač pri skúške zhadzoval celý program, nesmie sa to opakovať donekonečna; bez zápisu sa preto neskúša
     if nedokoncenych >= NEDOKONCENYCH || !uloz(zapis, &k, Zapis::Nedokoncena(nedokoncenych + 1)) {
-        return KartaVie::default();
+        return if nedokoncenych >= NEDOKONCENYCH { Skuska::ZLYHALA } else { Skuska::default() };
     }
     let v = na_karte(&k, |_, _, _| ());
-    uloz(zapis, &k, Zapis::Vie(v));
+    uloz(zapis, &k, Zapis::Hotova(v));
     v
 }
 
@@ -74,7 +74,7 @@ fn uloz(zapis: &Path, k: &IDXGIAdapter1, z: Zapis) -> bool {
     std::fs::write(zapis, z.text(&podpis(k))).is_ok()
 }
 
-fn na_karte(k: &IDXGIAdapter1, mut po: impl FnMut(&Ukazka, &Vysledok, f64)) -> KartaVie {
+fn na_karte(k: &IDXGIAdapter1, mut po: impl FnMut(&Ukazka, &Vysledok, f64)) -> Skuska {
     let v: Vec<Vysledok> = UKAZKY
         .iter()
         .map(|u| {
@@ -83,7 +83,7 @@ fn na_karte(k: &IDXGIAdapter1, mut po: impl FnMut(&Ukazka, &Vysledok, f64)) -> K
             v
         })
         .collect();
-    vie(&v)
+    zhrn(&v)
 }
 
 /// Každá ukážka má vlastné zariadenie: keby ju karta nezvládla, ďalšie to neovplyvní.
@@ -174,7 +174,7 @@ mod skusky {
         assert_eq!(vie, (v, v));
         if let Some(k) = Grafika::karty().first() {
             uloz(&zapis, k, Zapis::Nedokoncena(NEDOKONCENYCH));
-            assert_eq!(zisti(&zapis), KartaVie::default(), "opakovane nedokončená skúška");
+            assert_eq!(zisti(&zapis), Skuska::ZLYHALA, "opakovane nedokončená skúška");
         }
         let _ = std::fs::remove_file(&zapis);
     }

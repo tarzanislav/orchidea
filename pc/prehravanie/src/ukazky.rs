@@ -4,7 +4,7 @@
 //! Dekódovanie H.264 a HEVC je dané normou na bit presne, správna karta teda musí dať rovnaké snímky. Odtlačky vyrobil
 //! nezávislý dekodér (`nastroje/ukazky_karty.sh`); s vlastným dekodérom H.264 ich porovnáva skúška nižšie.
 
-use crate::karta_vie::KartaVie;
+use crate::karta_vie::{Dopadlo, Skuska};
 use orchidea_hevc::odtlacok::{hex, md5_roviny};
 use std::fmt;
 
@@ -131,15 +131,28 @@ pub enum Vysledok {
     Chyba(String),
 }
 
-/// Druh obrazu dekóduje karta, len keď sedia všetky jeho ukážky. `v` = výsledky v poradí [`UKAZKY`].
-pub fn vie(v: &[Vysledok]) -> KartaVie {
-    let sedia = |hevc: bool, desat: bool| {
-        let mut ma = UKAZKY.iter().zip(v).filter(|(u, _)| (u.hevc, u.desat) == (hevc, desat));
-        v.len() == UKAZKY.len() && ma.all(|(_, v)| matches!(v, Vysledok::Zhodne { .. }))
+impl Vysledok {
+    fn dopadlo(&self) -> Dopadlo {
+        match self {
+            Self::Zhodne { .. } => Dopadlo::VPoriadku,
+            Self::Nevie(_) => Dopadlo::Nevie,
+            Self::Nezhodne { .. } => Dopadlo::InyObraz,
+            Self::Chyba(_) => Dopadlo::Zlyhala,
+        }
+    }
+}
+
+/// O druhu obrazu rozhoduje jeho najhoršia ukážka. `v` = výsledky v poradí [`UKAZKY`].
+pub fn zhrn(v: &[Vysledok]) -> Skuska {
+    let druh = |hevc: bool, desat: bool| {
+        let ma = UKAZKY.iter().zip(v).filter(|(u, _)| (u.hevc, u.desat) == (hevc, desat));
+        ma.map(|(_, v)| v.dopadlo()).max().unwrap_or_default()
     };
-    let hevc = sedia(true, false);
-    // zložitejšie toky sú len medzi ukážkami s 8 bitmi, platia aj pre 10
-    KartaVie { h264: sedia(false, false), hevc, hevc_desat: hevc && sedia(true, true) }
+    if v.len() == UKAZKY.len() {
+        Skuska { h264: druh(false, false), hevc: druh(true, false), hevc_desat: druh(true, true) }
+    } else {
+        Skuska::default()
+    }
 }
 
 /// Porovná snímky v poradí zobrazenia s tým, čo má vyjsť.
@@ -185,6 +198,7 @@ impl fmt::Display for Vysledok {
 mod skusky {
     use super::*;
     use crate::dekodovanie::Dekodovac;
+    use crate::karta_vie::KartaVie;
     use crate::softver::SoftverH264;
 
     #[test]
@@ -201,16 +215,20 @@ mod skusky {
     #[test]
     fn staci_jedna_zla_ukazka() {
         let dobre = vec![Vysledok::Zhodne { snimok: 30 }; UKAZKY.len()];
-        assert_eq!(vie(&dobre), KartaVie::VSETKO);
-        assert_eq!(vie(&[]), KartaVie::default());
+        assert_eq!(zhrn(&dobre).vie(), KartaVie::VSETKO);
+        assert_eq!(zhrn(&[]), Skuska::default());
         let bez = |i: usize| {
             let mut v = dobre.clone();
             v[i] = Vysledok::Nevie("skúška".into());
-            vie(&v)
+            zhrn(&v).vie()
         };
         assert_eq!(bez(2), KartaVie { h264: false, ..KartaVie::VSETKO });
         assert_eq!(bez(6), KartaVie { h264: true, ..KartaVie::default() });
         assert_eq!(bez(9), KartaVie { hevc_desat: false, ..KartaVie::VSETKO });
+        // jedna ukážka zlyhá a inú karta nevie: platí to horšie
+        let mut v = dobre;
+        (v[0], v[1]) = (Vysledok::Chyba("skúška".into()), Vysledok::Nevie("skúška".into()));
+        assert_eq!(zhrn(&v).h264, Dopadlo::Zlyhala);
     }
 
     /// Vlastný softvérový dekodér H.264 musí dať snímky, ktorých odtlačky spravil nezávislý dekodér.

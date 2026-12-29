@@ -304,7 +304,7 @@ fn skuska_karty(okno: WebviewWindow) {
             });
             let _ = okno.eval(format!("ukazka({j})"));
         });
-        *zamok(&okno.state::<Program>().karta) = vie;
+        *zamok(&okno.state::<Program>().karta) = vie.vie();
         let _ = okno.eval("ukazka(null)");
     });
     #[cfg(not(feature = "karta"))]
@@ -324,7 +324,7 @@ fn zisti_kartu(app: AppHandle) {
     thread::spawn(move || {
         let _ = std::fs::create_dir_all(udaje_programu());
         let vie = orchidea_prehravanie::windows::skuska_karty::zisti(&udaje_programu().join(KARTA));
-        *zamok(&app.state::<Program>().karta) = vie;
+        *zamok(&app.state::<Program>().karta) = vie.vie();
     });
 }
 

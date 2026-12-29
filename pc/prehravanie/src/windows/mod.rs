@@ -9,6 +9,7 @@ pub mod grafika;
 pub mod h264;
 pub mod hevc;
 pub mod karta;
+pub mod kontrola;
 pub mod moznosti;
 pub mod obraz;
 pub mod platno;

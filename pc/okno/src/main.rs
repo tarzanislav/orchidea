@@ -7,11 +7,13 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
+mod kontrola;
 mod prehravac;
 mod rozmery;
 mod samotest;
 mod system;
 
+use kontrola::Kontrola;
 use orchidea_media::json::{self, Json};
 use orchidea_stahovac::Ucet;
 use orchidea_stahovac::hostitel::{Hostitel, prostredie};
@@ -76,22 +78,25 @@ struct Program {
     hostitel: Hostitel,
     /// vznikne hneď po okne
     prehravac: OnceLock<Riadic>,
+    kontrola: OnceLock<Kontrola>,
     udalosti: Arc<Udalosti>,
     /// koľko príkazov stránky motor vybavil (samotest)
     prikazov: AtomicU32,
 }
 
 impl Program {
-    /// Príkaz `{"prikaz":"prehravac"}` nejde motoru, ale prehrávaču. `None` = iný príkaz.
-    fn pre_prehravac(&self, prikaz: &str) -> Option<String> {
-        if !prikaz.contains(r#""prehravac""#) {
+    /// Príkazy `prehravac` a `kontrola` nejdú motoru, vybaví ich okno. `None` = iný príkaz.
+    fn pre_okno(&self, prikaz: &str) -> Option<String> {
+        if ![r#""prehravac""#, r#""kontrola""#].iter().any(|p| prikaz.contains(p)) {
             return None;
         }
         let j = json::rozober(prikaz.as_bytes()).ok()?;
-        if j.kluc("prikaz").and_then(Json::text).as_deref() != Some("prehravac") {
-            return None;
-        }
-        let v = self.prehravac.get().ok_or("program sa ešte spúšťa".to_string()).and_then(|p| p.prikaz(&j));
+        let v = match j.kluc("prikaz").and_then(Json::text)?.as_str() {
+            "prehravac" => self.prehravac.get().map(|p| p.prikaz(&j)),
+            "kontrola" => self.kontrola.get().map(|k| k.prikaz(&j)),
+            _ => return None,
+        };
+        let v = v.unwrap_or_else(|| Err("program sa ešte spúšťa".into()));
         let (kluc, v) = v.map_or_else(|e| ("chyba", Json::from(e)), |v| ("ok", v));
         Some(Json::Objekt(vec![(kluc.into(), v)]).zapis())
     }
@@ -102,7 +107,7 @@ async fn most(prikaz: String, app: AppHandle) -> Result<String, String> {
     app.state::<Program>().prikazov.fetch_add(1, Ordering::Relaxed);
     let v = tauri::async_runtime::spawn_blocking(move || {
         let program = app.state::<Program>();
-        program.pre_prehravac(&prikaz).unwrap_or_else(|| program.hostitel.prikaz(prikaz))
+        program.pre_okno(&prikaz).unwrap_or_else(|| program.hostitel.prikaz(prikaz))
     });
     v.await.map_err(|e| e.to_string())
 }
@@ -111,7 +116,7 @@ async fn most(prikaz: String, app: AppHandle) -> Result<String, String> {
 /// posledný musí platiť. Prehrávač ich len zaradí, okno nečaká.
 #[tauri::command]
 fn prehravac(prikaz: &str, program: State<'_, Program>) -> String {
-    program.pre_prehravac(prikaz).unwrap_or_else(|| r#"{"chyba":"neplatný príkaz"}"#.into())
+    program.pre_okno(prikaz).unwrap_or_else(|| r#"{"chyba":"neplatný príkaz"}"#.into())
 }
 
 #[tauri::command]
@@ -205,19 +210,35 @@ fn priprav(app: &AppHandle, samotest: Option<Samotest>) -> Result<(), Box<dyn Er
     )?;
     let _ = ciel.set(hostitel.clone());
     let (h, u, film) = (hostitel.clone(), udalosti.clone(), samotest.as_ref().and_then(Samotest::film));
-    app.manage(Program { hostitel, prehravac: OnceLock::new(), udalosti, prikazov: AtomicU32::new(0) });
+    app.manage(Program {
+        hostitel,
+        prehravac: OnceLock::new(),
+        kontrola: OnceLock::new(),
+        udalosti: udalosti.clone(),
+        prikazov: AtomicU32::new(0),
+    });
     let okno = otvor(app, priecinok.join("okno.txt"))?;
     let otvor_dielo = move |co: String| match film.clone() {
         Some(f) if co.contains(samotest::DIELO) => Ok(Dielo::zo_suboru(f)),
         _ => h.otvor(co),
     };
+    let obraz = Obraz::novy(&okno, &priecinok);
+    // Nastavenia Windows sa otvárajú z vlákna okna
+    let (a, u2) = (app.clone(), udalosti);
+    let k = Kontrola::spusti(
+        obraz.zistovac(),
+        Box::new(move |kam| drop(a.run_on_main_thread(move || system::otvor(kam)))),
+        move |t| u2.pridaj(t),
+        priecinok.join("kontrola.txt"),
+    );
     let r = Riadic::spusti(
-        Arc::new(Obraz::novy(&okno, &priecinok)),
+        Arc::new(obraz),
         Box::new(otvor_dielo),
         move |t| u.prehravac(t),
         priecinok.join("prehravac.txt"),
     );
-    let _ = app.state::<Program>().prehravac.set(r);
+    let p = app.state::<Program>();
+    let _ = (p.prehravac.set(r), p.kontrola.set(k));
     if let Some(s) = samotest {
         s.spusti(app.clone());
     }

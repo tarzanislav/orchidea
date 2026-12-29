@@ -13,6 +13,7 @@ pub use obraz::Obraz;
 pub use riadic::Riadic;
 #[cfg(not(windows))]
 use riadic::System;
+pub use stav::obj;
 
 /// Mimo Windows sa program len prekladá a skúša; prehrávať nevie.
 #[cfg(not(windows))]
@@ -22,6 +23,10 @@ pub struct Obraz;
 impl Obraz {
     pub fn novy(_: &tauri::WebviewWindow, _: &std::path::Path) -> Self {
         Self
+    }
+
+    pub fn zistovac(&self) -> crate::kontrola::Zisti {
+        Box::new(|_| orchidea_prehravanie::kontrola::Zistene { vystup_zvuku: true, ..Default::default() })
     }
 }
 

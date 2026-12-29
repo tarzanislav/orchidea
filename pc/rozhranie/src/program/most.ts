@@ -71,6 +71,13 @@ export interface StavPrehravaca {
 }
 let prehravac: (s: StavPrehravaca) => void = () => {}
 export const naPrehravac = (f: (s: StavPrehravaca) => void) => (prehravac = f)
+
+/* ---- Kontrola počítača (`kontrola`): pc/prehravanie/ROZHRANIE.md, časť 7. ---- */
+/** `upozornit` = ukázať samo; ostatné nálezy patria len do Nastavení. `tlacidlo` a `inak` sú texty tlačidiel. */
+export interface NalezPocitaca { id: string; nadpis: string; veta: string; upozornit: boolean; tlacidlo: string | null; inak: string | null }
+export interface KontrolaPocitaca { bezi: boolean; nalezy: NalezPocitaca[] }
+let kontrola: (k: KontrolaPocitaca) => void = () => {}
+export const naKontrolu = (f: (k: KontrolaPocitaca) => void) => (kontrola = f)
 /* Esc vždy najprv zruší celú obrazovku, nech je na stránke čokoľvek; až ďalší patrí stránke. */
 let celaObrazovka = false
 window.addEventListener('keydown', (e) => {
@@ -100,16 +107,17 @@ export async function prikaz<T = null>(meno: string, v: Record<string, unknown> 
 export async function pocuvaj(zmena: () => void) {
   for (;;) {
     try {
-      const v = JSON.parse(await posli('udalost', '')) as { oznam?: string | null; prehravac?: StavPrehravaca }[]
+      const v = JSON.parse(await posli('udalost', '')) as { oznam?: string | null; prehravac?: StavPrehravaca; kontrola?: KontrolaPocitaca }[]
       for (const u of v) {
         if (u.oznam) oznam(u.oznam)
         if (u.prehravac) {
           celaObrazovka = u.prehravac.cela_obrazovka
           prehravac(u.prehravac)
         }
+        if (u.kontrola) kontrola(u.kontrola)
       }
-      // stav prehrávača je celý v udalosti, ostatné údaje sa ním nemenia
-      if (v.some((u) => !u.prehravac)) zmena()
+      // stav prehrávača a kontrola sú celé v udalosti, ostatné údaje sa nimi nemenia
+      if (v.some((u) => !u.prehravac && !u.kontrola)) zmena()
     } catch {
       await new Promise((r) => setTimeout(r, 1000))
     }

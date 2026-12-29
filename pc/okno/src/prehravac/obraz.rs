@@ -4,15 +4,16 @@
 use super::prikazy::Kde;
 use super::riadic::{Hlas, Hra, System, Zadanie};
 use orchidea_media::prehravanie::VolbyPrehravania;
-use orchidea_prehravanie::karta_vie::KartaVie;
+use orchidea_prehravanie::karta_vie::{KartaVie, Skuska};
 use orchidea_prehravanie::prehravac::Prikaz;
 use orchidea_prehravanie::umiestnenie::{Obdlznik, Tvar};
 use orchidea_prehravanie::windows::grafika::Grafika;
 use orchidea_prehravanie::windows::plocha::{Plocha, Sposob};
 use orchidea_prehravanie::windows::prehravac::{Nastavenie, Prehravac};
 use orchidea_prehravanie::windows::zvuk::Rezim;
-use orchidea_prehravanie::windows::{HWND, skuska_karty};
+use orchidea_prehravanie::windows::{HWND, kontrola, skuska_karty};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -27,28 +28,48 @@ fn zamok<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Čo smie dekódovať grafická karta.
 struct Karta {
-    vie: Mutex<Option<KartaVie>>,
+    dopadla: Mutex<Option<Skuska>>,
     zistene: Condvar,
     zapis: PathBuf,
+    /// práve sa prehráva; skúška by obraz trhala
+    hra: AtomicBool,
 }
 
 impl Karta {
     /// Skúša sa na pozadí, a to len prvýkrát a po výmene karty alebo ovládača.
     fn zisti(zapis: PathBuf) -> Arc<Self> {
-        let k = Arc::new(Self { vie: Mutex::new(None), zistene: Condvar::new(), zapis });
+        let k =
+            Arc::new(Self { dopadla: Mutex::new(None), zistene: Condvar::new(), zapis, hra: false.into() });
         let v = k.clone();
-        thread::spawn(move || {
-            let vie = skuska_karty::zisti(&v.zapis);
-            *zamok(&v.vie) = Some(vie);
-            v.zistene.notify_all();
-        });
+        thread::spawn(move || v.vyskusaj());
         k
     }
 
+    fn vyskusaj(&self) {
+        let s = skuska_karty::zisti(&self.zapis);
+        *zamok(&self.dopadla) = Some(s);
+        self.zistene.notify_all();
+    }
+
+    /// Skúška na požiadanie človeka; zapamätaný výsledok sa zahodí.
+    fn znova(&self) {
+        if !self.hra.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&self.zapis);
+            self.vyskusaj();
+        }
+    }
+
+    /// Počká, kým sa prvá skúška skončí.
+    fn dopadla(&self) -> Skuska {
+        let v = zamok(&self.dopadla);
+        let v = self.zistene.wait_while(v, |v| v.is_none());
+        v.unwrap_or_else(PoisonError::into_inner).unwrap_or_default()
+    }
+
     fn vie(&self) -> KartaVie {
-        let v = zamok(&self.vie);
+        let v = zamok(&self.dopadla);
         let v = self.zistene.wait_timeout_while(v, SKUSKA_KARTY, |v| v.is_none());
-        v.unwrap_or_else(PoisonError::into_inner).0.unwrap_or_default()
+        v.unwrap_or_else(PoisonError::into_inner).0.unwrap_or_default().vie()
     }
 }
 
@@ -97,6 +118,18 @@ impl Obraz {
         Self { okno: okno.clone(), karta: Karta::zisti(priecinok.join("karta.txt")), miesto }
     }
 
+    /// Čo zistí kontrola počítača; na počítači nič nemení.
+    pub fn zistovac(&self) -> crate::kontrola::Zisti {
+        // číslo okna sa smie použiť na každom vlákne; bez neho sa pozerá na hlavnú obrazovku
+        let (karta, okno) = (self.karta.clone(), self.okno.hwnd().map_or(0, |h| h.0 as isize));
+        Box::new(move |znova| {
+            if znova {
+                karta.znova();
+            }
+            kontrola::zisti(HWND(okno as _), karta.dopadla())
+        })
+    }
+
     fn plocha(&self) -> Option<Arc<Plocha>> {
         zamok(&self.miesto).plocha.clone()
     }
@@ -130,6 +163,7 @@ impl Hra for Prehravac {
 
 impl System for Obraz {
     fn pusti(&self, z: Zadanie, hlas: Hlas) -> Result<Box<dyn Hra>, String> {
+        self.karta.hra.store(true, Ordering::Relaxed);
         let skus = || -> Result<Prehravac, Box<dyn std::error::Error>> {
             let grafika = Grafika::nova()?;
             let plocha = self.priprav(&grafika)?;
@@ -160,6 +194,7 @@ impl System for Obraz {
     }
 
     fn zhasni(&self) {
+        self.karta.hra.store(false, Ordering::Relaxed);
         if let Some(p) = self.plocha() {
             let _ = p.ukaz(false);
             p.zahod();

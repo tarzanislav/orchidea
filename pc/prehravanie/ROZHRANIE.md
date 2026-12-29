@@ -178,8 +178,8 @@ p.prikaz(Prikaz::Pozastav(true));
 - **Keď karta pri filme zlyhá,** procesor zopakuje dekódovanie od poslednej kľúčovej snímky a nadviaže na tom istom
   mieste; zvuk sa nepreruší. Dôvod je v `Stav.karta_zlyhala`: program vtedy zmaže súbor s výsledkom, aby sa karta pri
   ďalšom spustení vyskúšala znova. HEVC procesor zatiaľ nevie, hrá potom len zvuk a stav to povie.
-- **Skúška všetkých kariet** (`skuska_karty::vsetky`) dá pre každú kartu a ukážku `Vysledok`: `Zhodne` (v poriadku),
-  `Nevie`, `Nezhodne` (iný obraz) alebo `Chyba` (zlyhala). Na ne nadviaže kontrola počítača.
+- **Výsledok skúšky** je `karta_vie::Skuska`: pre H.264, HEVC a HEVC s 10 bitmi `VPoriadku`, `Nevie`, `InyObraz` alebo
+  `Zlyhala`; `vie()` z neho urobí `KartaVie`. Podľa neho sa rozhoduje aj kontrola počítača (časť 7).
 - **Obraz, ktorý program nevie,** dielo nezastaví: hrá zvuk a dôvod je v `Stav.upozornenie`.
 
 | Z tabuľky príkazov | Stav |
@@ -193,3 +193,41 @@ p.prikaz(Prikaz::Pozastav(true));
 | obraz | H.264 procesorom, aj prekladaný (1080i, 576i); H.264 a HEVC (8 aj 10 bitov) grafickou kartou overené na skutočnej karte 29. 12. 2026; iní výrobcovia a staršie karty ešte nie |
 
 Najkratší vzor zapojenia je `skuska-prehravania/src/okno.rs`, program používa `pc/okno/src/prehravac`.
+
+## 7. Kontrola počítača
+
+Program po spustení na pozadí zistí, čo by kazilo prehrávanie. **Iba číta**, nič neinštaluje a výsledok ostáva
+v počítači. Pravidlá sú v `src/kontrola.rs`, otázky na Windows v `src/windows/kontrola.rs`, program ju má
+v `pc/okno/src/kontrola.rs`.
+
+| Príkaz | Čo sa stane |
+|---|---|
+| `{"prikaz":"kontrola"}` | posledný výsledok |
+| `… "urob":"znova"` | nová kontrola aj so skúškou karty (tá sa vynechá, kým sa prehráva); výsledok príde ako udalosť |
+| `… "urob":"otvor","id":"…"` | otvorí miesto vo Windows, ktoré patrí k nálezu; s `"inak":true` druhú možnosť |
+| `… "urob":"zavri","id":"…"` | na tú istú vec sa program už sám neozve |
+
+Odpoveď aj udalosť `{"kontrola":…}` majú rovnaký tvar:
+
+```
+{"bezi":false,"nalezy":[{"id":"grafika-ovladac","nadpis":"…","veta":"…","upozornit":true,"tlacidlo":"…","inak":"…"}]}
+```
+
+- **`upozornit: true`** = ukázať samo, jedna veta a tlačidlo. Ostatné nálezy patria len do Nastavení, riadok Kontrola
+  počítača s tlačidlom Skontrolovať znova. Prázdny zoznam = všetko potrebné je v poriadku.
+- **`tlacidlo`** je text tlačidla alebo `null`; **`inak`** je druhá možnosť, keď Windows nič nenájde (stránka výrobcu
+  karty). Adresu stránka nepozná a poslať ju nemôže.
+- Po spustení príde udalosť, len keď je na čo upozorniť.
+
+| `id` | Kedy | Samo |
+|---|---|---|
+| `grafika-ovladac` | kartu obsluhuje základný adaptér Microsoftu alebo nemá ovládač | áno |
+| `grafika-porucha` | Windows hlási chybu jedinej karty | áno |
+| `grafika-vypnuta` | kartu niekto vypol v Správcovi zariadení | nie |
+| `karta-zlyhala` | karta pri skúške na ukážkach zlyhala alebo dala iný obraz | áno |
+| `zvuk-porucha` | zvuk nemá kam hrať a zvukové zariadenie hlási chybu | áno |
+| `zvuk-vystup` | zvuk nemá kam hrať, napríklad odpojené slúchadlá | nie |
+| `obrazovka` | menej ako 50 obnov za sekundu, hoci monitor vie viac | nad 25 obnov |
+| `na-dialku`, `setric` | vzdialená plocha, šetrič batérie | nie |
+
+Keď aspoň jedna grafická karta funguje, chyby ostatných sa nehlásia. Karta, ktorá len niečo nevie, nie je porucha.

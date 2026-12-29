@@ -105,6 +105,16 @@ fn predvolene() -> VysledokWin<IMMDevice> {
     }
 }
 
+/// Má počítač zapnutý zvukový výstup? `None` = systém neodpovedal.
+pub fn ma_vystup() -> Option<bool> {
+    let _com = Com::zapni().ok()?;
+    match predvolene() {
+        Ok(_) => Some(true),
+        Err(e) if e.code() == NENAJDENE => Some(false),
+        Err(_) => None,
+    }
+}
+
 fn oznacenie(z: &IMMDevice) -> VysledokWin<String> {
     // SAFETY: systém vráti text, ktorý treba uvoľniť; skopíruje sa predtým
     unsafe {

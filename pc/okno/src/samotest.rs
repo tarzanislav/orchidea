@@ -103,6 +103,7 @@ impl Samotest {
             document.getElementById('app').style.opacity = 0.35";
         okno.eval(js).map_err(|e| e.to_string())?;
         let c = Clovek { app, okno };
+        kontrola(&c, t)?;
         self.subor(&c, t)?;
         if orchidea_stahovac::Ucet::z_prostredia().is_some() { self.siet(&c, t) } else { Ok(()) }
     }
@@ -199,6 +200,20 @@ impl Samotest {
     }
 }
 
+/// Počítač v CI prehrávať vie, program sa preto nesmie ozvať; nálezy len pre Nastavenia sú v poriadku.
+fn kontrola(c: &Clovek, t: &mut String) -> Result<(), String> {
+    let hotova = |j: &Json| j.kluc("bezi").and_then(Json::logicka) == Some(false);
+    for prikaz in [r#"{"prikaz":"kontrola"}"#, r#"{"prikaz":"kontrola","urob":"znova"}"#] {
+        c.spytaj(prikaz)?;
+        let k = c.dockaj(r#"{"prikaz":"kontrola"}"#, hotova)?.zapis();
+        let _ = writeln!(t, "kontrola počítača {k}");
+        if k.contains(r#""upozornit":true"#) {
+            return Err("kontrola počítača hlási poruchu".into());
+        }
+    }
+    Ok(())
+}
+
 const UDAJE: &str = r#"{"prikaz":"prehravac","urob":"udaje"}"#;
 
 /// Kliká na stránke a pozerá, čo sa deje.
@@ -221,7 +236,7 @@ impl Clovek<'_> {
 
     fn spytaj(&self, prikaz: &str) -> Result<Json, String> {
         let p = self.app.state::<Program>();
-        let o = p.pre_prehravac(prikaz).unwrap_or_else(|| p.hostitel.prikaz(prikaz.into()));
+        let o = p.pre_okno(prikaz).unwrap_or_else(|| p.hostitel.prikaz(prikaz.into()));
         let j = rozober(o.as_bytes()).map_err(|_| "neplatná odpoveď")?;
         j.kluc("ok").cloned().ok_or(o)
     }
