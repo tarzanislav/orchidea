@@ -411,3 +411,36 @@ fn chyba_servera_sa_neopakuje_sama() {
     assert!(!ano(&k, "nacitava"));
     let _ = std::fs::remove_dir_all(&s.d);
 }
+
+#[test]
+fn co_prave_bezi() {
+    let s = Skuska::nova("bezi", |p, n| match p.akcia() {
+        Some("get_short_epg") if p.otazka["stream_id"] == "42" => Odpoved::json(&format!(
+            r#"{{"epg_listings":[{{"title":"Teraz","start_timestamp":"{}","stop_timestamp":"{}"}},{{"title":"Potom","start_timestamp":"{}","stop_timestamp":"{}"}}]}}"#,
+            T - 600,
+            T + 600,
+            T + 600,
+            T + 4200
+        )),
+        Some("get_short_epg") => Odpoved::json(r#"{"epg_listings":[]}"#),
+        _ => sluzba(p, n),
+    });
+    let st = s.ok(r#"{"prikaz":"stanice"}"#);
+    let kluce: Vec<String> =
+        pole(&st, "stanice").iter().map(|x| format!(r#""{}""#, text(x, "kluc"))).collect();
+    assert!(kluce.len() > 1);
+    let t = format!(r#"{{"prikaz":"prave_bezi","stanice":[{},"neznáma"]}}"#, kluce.join(","));
+    assert!(pole(&s.ok(&t), "stanice").iter().all(|x| ano(x, "nacitava")), "príkaz na server nečaká");
+    let o = s.cakaj(&t, |o| pole(o, "stanice").iter().all(|x| !ano(x, "nacitava")));
+    let v = pole(&o, "stanice");
+    assert_eq!(v.len(), kluce.len());
+    let bezi = v.iter().find(|x| x.kluc("teraz").is_some_and(|t| t.kluc("nazov").is_some())).unwrap();
+    assert_eq!(text(bezi.kluc("teraz").unwrap(), "nazov"), "Teraz");
+    assert_eq!(text(bezi.kluc("dalej").unwrap(), "nazov"), "Potom");
+    assert_eq!(v.iter().filter(|x| text(x.kluc("teraz").unwrap(), "nazov").is_empty()).count(), v.len() - 1);
+    for _ in 0..5 {
+        s.ok(&t);
+    }
+    assert_eq!(s.poziadaviek("get_short_epg"), kluce.len(), "každá stanica raz");
+    let _ = std::fs::remove_dir_all(&s.d);
+}
