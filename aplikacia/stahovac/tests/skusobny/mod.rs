@@ -57,6 +57,8 @@ pub struct Server {
     pub port: u16,
     pub zaznam: Arc<Mutex<Vec<Poziadavka>>>,
     pub naraz_najviac: Arc<AtomicUsize>,
+    /// to isté len pre prúdy (filmy, archív), bez otázok na zoznamy
+    pub prudov_najviac: Arc<AtomicUsize>,
 }
 
 fn dekoduj(t: &str) -> String {
@@ -87,6 +89,8 @@ impl Server {
         let naraz_najviac = Arc::new(AtomicUsize::new(0));
         let obsluha: Arc<Obsluha> = Arc::new(obsluha);
         let (z, n, nn) = (zaznam.clone(), naraz.clone(), naraz_najviac.clone());
+        let prudov_najviac = Arc::new(AtomicUsize::new(0));
+        let prudy = Prudy { teraz: Arc::default(), najviac: prudov_najviac.clone() };
         std::thread::spawn(move || {
             for s in l.incoming() {
                 let Ok(s) = s else { continue };
@@ -101,10 +105,11 @@ impl Server {
                 }
                 let teraz = n.fetch_add(1, Ordering::SeqCst) + 1;
                 nn.fetch_max(teraz, Ordering::SeqCst);
-                std::thread::spawn(move || obsluz(s, &z, &n, &*o));
+                let prudy = prudy.clone();
+                std::thread::spawn(move || obsluz(s, &z, &n, &prudy, &*o));
             }
         });
-        Server { port, zaznam, naraz_najviac }
+        Server { port, zaznam, naraz_najviac, prudov_najviac }
     }
 
     pub fn adresa(&self) -> String {
@@ -116,7 +121,26 @@ impl Server {
     }
 }
 
-fn obsluz(mut s: TcpStream, z: &Mutex<Vec<Poziadavka>>, n: &AtomicUsize, o: &Obsluha) {
+#[derive(Clone)]
+struct Prudy {
+    teraz: Arc<AtomicUsize>,
+    najviac: Arc<AtomicUsize>,
+}
+
+impl Prudy {
+    fn zacni(&self) {
+        // ako pri spojeniach: predošlý prúd, ktorý klient práve zavrel, má chvíľu na koniec
+        for _ in 0..50 {
+            if self.teraz.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.najviac.fetch_max(self.teraz.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+    }
+}
+
+fn obsluz(mut s: TcpStream, z: &Mutex<Vec<Poziadavka>>, n: &AtomicUsize, prudy: &Prudy, o: &Obsluha) {
     s.set_read_timeout(Some(Duration::from_secs(10))).ok();
     let mut hlava = Vec::new();
     let mut b = [0u8; 1];
@@ -140,6 +164,10 @@ fn obsluz(mut s: TcpStream, z: &Mutex<Vec<Poziadavka>>, n: &AtomicUsize, o: &Obs
     let otazka =
         otazka.split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (dekoduj(k), dekoduj(v))).collect();
     let p = Poziadavka { cesta: cesta.to_string(), otazka, range };
+    let prud = p.cesta != "/player_api.php";
+    if prud {
+        prudy.zacni();
+    }
     let poradie = {
         let mut z = z.lock().unwrap();
         z.push(p.clone());
@@ -164,6 +192,9 @@ fn obsluz(mut s: TcpStream, z: &Mutex<Vec<Poziadavka>>, n: &AtomicUsize, o: &Obs
         while matches!(s.read(&mut b), Ok(n) if n > 0) {}
     }
     let _ = s.shutdown(std::net::Shutdown::Both);
+    if prud {
+        prudy.teraz.fetch_sub(1, Ordering::SeqCst);
+    }
     n.fetch_sub(1, Ordering::SeqCst);
 }
 

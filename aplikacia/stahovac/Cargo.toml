@@ -32,6 +32,8 @@ lyra-iptv.workspace = true
 # Kinovna v TV programe: ktoré relácie už divák na svojom serveri má
 lyra-s3.workspace = true
 lyra-stiahnutie.workspace = true
+# prehrávanie filmov a staníc zo siete: čítanie vo vlastnom vlákne, jedno spojenie
+lyra-prud.workspace = true
 # H469: obrazovky IPTV z krabičky (vlákno C) a ich kreslenie
 orchidea-tv.workspace = true
 orchidea-vzhlad.workspace = true

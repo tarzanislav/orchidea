@@ -9,6 +9,8 @@
 //!   účtov (strop v nastaveniach), každé iným účtom. Rovnako sa rozdeľuje sonda stôp z Návrhu.
 //! - **Pozastaviť** zastaví sťahovanie (stav pokračovania ostane vedľa súboru) a pustí na rad ďalšiu úlohu;
 //!   **Pokračovať** ju vráti na začiatok radu – `lyra_stiahnutie::stiahni` nadviaže, kde prestalo.
+//! - **Prehrávač má prednosť** ([`Rad::vyhrad`]): kým sa z účtu prehráva, rad ním nesťahuje; prerušené sťahovanie sa
+//!   vráti medzi čakajúce a po skončení prehrávania pokračuje samo.
 //! - Každá úloha je medzi rozpracovanými ([`crate::rozpracovane`] – bez adries a hesiel, s číslom účtu a odtlačkom),
 //!   kým nie je hotová alebo zrušená; po novom spustení sa ukážu ako pozastavené a pokračujú **tým istým účtom**.
 //!   Keď ten účet už nie je, ponúkne sa začať znova ([`TEXT_INY_UCET`]).
@@ -193,11 +195,21 @@ struct SondaRadu {
     dovod: Option<String>,
 }
 
-/// Bežiaca úloha: príznak zastavenia a čo po ňom (`true` = pozastaviť, `false` = zrušiť).
+/// Čo bude s úlohou, keď sa zastaví.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Po {
+    Pozastavit,
+    Zrusit,
+    /// späť medzi čakajúce: účet potrebuje prehrávač
+    Vratit,
+}
+
+/// Bežiaca úloha: účet, ktorým sťahuje, príznak zastavenia a čo po ňom.
 struct Bezi {
     id: u64,
+    odtlacok: u64,
     zrus: Arc<AtomicBool>,
-    po: Option<bool>,
+    po: Option<Po>,
 }
 
 /// Práca pre voľný účet.
@@ -213,6 +225,9 @@ struct Spolocne {
     bezia: Vec<Bezi>,
     /// čísla účtov, ktoré práve majú spojenie (sťahovanie alebo sonda)
     obsadene: Vec<u32>,
+    /// odtlačky účtov, z ktorých sa prehráva, a tie z nich, ktoré majú otvorené spojenie
+    vyhradene: Vec<u64>,
+    hraju: Vec<u64>,
     volby: VolbyStahovania,
     koniec: bool,
     /// účet na pozeranie (čísla položiek sú z neho) a účty na sťahovanie so stropom súbežných sťahovaní
@@ -239,6 +254,20 @@ impl Spolocne {
     /// Najviac súbežných spojení (každé iným účtom).
     fn najviac(&self) -> usize {
         if self.ucty.is_empty() { 1 } else { (self.strop.max(1) as usize).min(self.ucty.len()) }
+    }
+
+    /// Účty, ktorým sa dá zadať práca.
+    fn volne(&self, ef: &[UcetRadu]) -> Vec<u32> {
+        let volny =
+            |u: &&UcetRadu| !self.obsadene.contains(&u.id) && !self.vyhradene.contains(&u.ucet.odtlacok());
+        ef.iter().filter(volny).map(|u| u.id).collect()
+    }
+
+    /// Má účet otvorené spojenie (sťahovanie, sonda alebo prehrávač)?
+    fn pouziva_sa(&self, odtlacok: u64) -> bool {
+        self.hraju.contains(&odtlacok)
+            || self.bezia.iter().any(|b| b.odtlacok == odtlacok)
+            || self.efektivne().iter().any(|u| u.ucet.odtlacok() == odtlacok && self.obsadene.contains(&u.id))
     }
 
     /// Rozpracované s účtom, ktorý už nie je → ponuka začať znova (bez označenia účtu). `true` = zmena.
@@ -273,6 +302,7 @@ impl Spolocne {
             return (None, false);
         }
         let plne = self.obsadene.len() >= self.najviac();
+        let volne = self.volne(&ef);
         let mut zmena = false;
         // sondy stôp majú prednosť (krátke)
         let mut i = 0;
@@ -288,7 +318,7 @@ impl Spolocne {
                 zmena = true;
                 continue;
             }
-            if !plne && let Some(u) = kand.into_iter().find(|u| !self.obsadene.contains(&u.id)) {
+            if !plne && let Some(u) = kand.into_iter().find(|u| volne.contains(&u.id)) {
                 self.sondy[i].bezi = true;
                 self.obsadene.push(u.id);
                 return (Some((Praca::Sonda(self.sondy[i].kluc.clone()), u.clone())), true);
@@ -320,10 +350,10 @@ impl Spolocne {
                         zmena = true;
                         continue;
                     }
-                    kand.into_iter().find(|x| !self.obsadene.contains(&x.id))
+                    kand.into_iter().find(|x| volne.contains(&x.id))
                 }
             };
-            if let Some(x) = ucet.filter(|x| !plne && !self.obsadene.contains(&x.id)) {
+            if let Some(x) = ucet.filter(|x| !plne && volne.contains(&x.id)) {
                 u.stav = StavUlohy::Bezi;
                 u.pokrok = Pokrok::default();
                 u.ucet = (x.id > 0).then(|| x.meno.clone());
@@ -529,7 +559,11 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
         if let Some(m) = u.volby.kapitoly_od_min {
             v.prebalenie.kapitoly.od_dlzky_min = m;
         }
-        q.bezia.push(Bezi { id, zrus: zrus.clone(), po: None });
+        let odtlacok = ucet.ucet.odtlacok();
+        // účet si medzitým vyhradil prehrávač
+        let po = q.vyhradene.contains(&odtlacok).then_some(Po::Vratit);
+        zrus.store(po.is_some(), Ordering::SeqCst);
+        q.bezia.push(Bezi { id, odtlacok, zrus: zrus.clone(), po });
         let prvy = q.prvy.clone();
         (u, v, prvy, q.nazvoslovie, q.token_tmdb.clone())
     };
@@ -630,11 +664,12 @@ fn stiahni_ulohu(s: &Zdielane, k: &Kontext, id: u64, ucet: UcetRadu) {
         let iny = ef.iter().any(|x| x.id != ucet.id && !q.ulohy[i].skusane.contains(&x.id));
         let app = &k.app;
         let kluc = q.ulohy[i].kluc().to_string();
-        let zastavena = |q: &mut Spolocne, po: Option<bool>| match po {
-            Some(false) => {
+        let zastavena = |q: &mut Spolocne, po: Option<Po>| match po {
+            Some(Po::Zrusit) => {
                 let _ = rozpracovane::odober(app, &kluc);
                 q.ulohy.remove(i);
             }
+            Some(Po::Vratit) => q.ulohy[i].stav = StavUlohy::Caka,
             _ => q.ulohy[i].stav = StavUlohy::Pozastavena,
         };
         match beh {
@@ -970,7 +1005,7 @@ impl Rad {
     pub fn pozastav(&self, id: u64) {
         let mut q = self.zamok();
         if let Some(b) = q.bezia.iter_mut().find(|b| b.id == id) {
-            b.po = Some(true);
+            b.po = Some(Po::Pozastavit);
             b.zrus.store(true, Ordering::SeqCst);
         } else if let Some(u) = q.ulohy.iter_mut().find(|u| u.id == id && u.stav == StavUlohy::Caka) {
             u.stav = StavUlohy::Pozastavena;
@@ -1008,7 +1043,7 @@ impl Rad {
     pub fn zrus(&self, id: u64) {
         let mut q = self.zamok();
         if let Some(b) = q.bezia.iter_mut().find(|b| b.id == id) {
-            b.po = Some(false);
+            b.po = Some(Po::Zrusit);
             b.zrus.store(true, Ordering::SeqCst);
             return;
         }
@@ -1033,6 +1068,27 @@ impl Rad {
         }
     }
 
+    /// Vyhradí účet prehrávaču: nové sťahovanie ním nezačne a bežiace sa preruší. Prerušené pokračuje, kde prestalo,
+    /// keď vyhradenie zanikne. Nečaká; spojenie dá [`Vyhradenie::spojenie`].
+    pub fn vyhrad(&self, ucet: &Ucet) -> Arc<Vyhradenie> {
+        let odtlacok = ucet.odtlacok();
+        let mut q = self.zamok();
+        q.vyhradene.push(odtlacok);
+        for b in q.bezia.iter_mut().filter(|b| b.odtlacok == odtlacok && b.po.is_none()) {
+            b.po = Some(Po::Vratit);
+            b.zrus.store(true, Ordering::SeqCst);
+        }
+        Arc::new(Vyhradenie { rad: self.spolocne.clone(), odtlacok })
+    }
+
+    /// Čaká niektoré sťahovanie na to, kým človek dopozerá?
+    pub fn caka_na_prehravac(&self) -> bool {
+        let q = self.zamok();
+        !q.vyhradene.is_empty()
+            && q.ulohy.iter().any(|u| u.stav == StavUlohy::Caka)
+            && q.volne(&q.efektivne()).is_empty()
+    }
+
     /// Snímka radu (na obrazovku).
     pub fn snimka(&self) -> Vec<Uloha> {
         self.zamok().ulohy.clone()
@@ -1048,7 +1104,7 @@ impl Rad {
         let mut q = self.zamok();
         q.koniec = true;
         for b in &mut q.bezia {
-            b.po = Some(true);
+            b.po = Some(Po::Pozastavit);
             b.zrus.store(true, Ordering::SeqCst);
         }
         drop(q);
@@ -1064,6 +1120,59 @@ impl Rad {
         while !self.zamok().bezia.is_empty() && od.elapsed() < najviac {
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+}
+
+/// Účet vyhradený prehrávaču ([`Rad::vyhrad`]).
+pub struct Vyhradenie {
+    rad: Zdielane,
+    odtlacok: u64,
+}
+
+impl std::fmt::Debug for Vyhradenie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Vyhradenie")
+    }
+}
+
+impl Vyhradenie {
+    /// Počká, kým sa zavrie sťahovanie, sonda aj predošlé spojenie prehrávača: účet smie mať naraz len jedno.
+    /// `None` = nepodarilo sa do `najviac` alebo prišlo `zrus`.
+    pub fn spojenie(self: &Arc<Self>, najviac: Duration, zrus: &AtomicBool) -> Option<Spojenie> {
+        let od = Instant::now();
+        let mut q = zamkni(&self.rad);
+        while q.pouziva_sa(self.odtlacok) {
+            if zrus.load(Ordering::SeqCst) || od.elapsed() >= najviac {
+                return None;
+            }
+            q = self.rad.1.wait_timeout(q, Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        q.hraju.push(self.odtlacok);
+        Some(Spojenie(self.clone()))
+    }
+}
+
+fn odober_jeden(v: &mut Vec<u64>, x: u64) {
+    if let Some(i) = v.iter().position(|y| *y == x) {
+        v.swap_remove(i);
+    }
+}
+
+impl Drop for Vyhradenie {
+    fn drop(&mut self) {
+        odober_jeden(&mut zamkni(&self.rad).vyhradene, self.odtlacok);
+        self.rad.1.notify_all();
+    }
+}
+
+/// Otvorené spojenie prehrávača; účet je voľný, až keď zanikne.
+#[derive(Debug)]
+pub struct Spojenie(Arc<Vyhradenie>);
+
+impl Drop for Spojenie {
+    fn drop(&mut self) {
+        odober_jeden(&mut zamkni(&self.0.rad).hraju, self.0.odtlacok);
+        self.0.rad.1.notify_all();
     }
 }
 

@@ -1,7 +1,7 @@
 //! **Stav titulov spoločný s Večernicou** ([`orchidea_tvprogram::stav_titulov`]): čo je stiahnuté, rozpozerané,
 //! pozreté a čo chce človek vidieť. ORCHIDEA píše [`NAS_SUBOR`], Večernica [`JEJ_SUBOR`]; cudzí súbor sa len číta.
 //!
-//! - ORCHIDEA zatiaľ vie, čo stiahla (film alebo časť seriálu s číslom); pozreté pribudne s prehrávačom,
+//! - ORCHIDEA zapisuje, čo stiahla (film alebo časť seriálu s číslom) a čo človek v jej prehrávači pozeral,
 //! - cudzie stavy si pamätá. Keď súbor Večernice zmizne na [`ZMIZOL_PO`] alebo ho začne písať iné zariadenie
 //!   (preinštalovanie), prevezme ich do svojho súboru s pôvodným časom,
 //! - súbor novšej verzie sa odmietne, platí posledný dobrý stav a človek sa to raz dozvie,
@@ -14,11 +14,11 @@ use lyra_stiahnutie::TitulKniznice;
 use lyra_stiahnutie::kniznica::{DruhTitulu as DruhKniznice, bez_znaciek_poskytovatela};
 pub use orchidea_tvprogram::stav_titulov::Oznacenie;
 use orchidea_tvprogram::stav_titulov::{
-    Spojene, StavTitulu, StavVPrograme, Subor, Znacka, platne_zariadenie,
+    Rozpozerane, Spojene, StavTitulu, StavVPrograme, Subor, Znacka, platne_zariadenie,
 };
-use orchidea_tvprogram::{ChybaSuboru, DruhTitulu, Relacia};
+use orchidea_tvprogram::{ChybaSuboru, Druh, DruhTitulu, Relacia};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const NAS_SUBOR: &str = "stav-titulov-orchidea.json";
@@ -40,6 +40,13 @@ pub(crate) fn odtlacok(c: &Path) -> Option<Odtlacok> {
     Some((m.len(), m.modified().ok()?))
 }
 
+/// Stiahnutá položka: kedy a kam. Staršie záznamy súbor nemajú.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Polozka {
+    kedy: i64,
+    subor: Option<PathBuf>,
+}
+
 /// Tituly známe tomuto počítaču.
 #[derive(Debug)]
 pub struct Tituly {
@@ -49,8 +56,8 @@ pub struct Tituly {
     web: Vec<Subor>,
     precitany: Option<Odtlacok>,
     chyba_od: Option<Instant>,
-    /// kľúč stiahnutej položky a kedy sa stiahla
-    polozky: BTreeMap<String, i64>,
+    /// podľa kľúča stiahnutej položky
+    polozky: BTreeMap<String, Polozka>,
     spojene: Spojene,
     /// zmena, ktorá ešte nie je v pamäti programu alebo v spoločnom priečinku
     neulozene: bool,
@@ -90,16 +97,44 @@ fn zaznam(t: &TitulKniznice) -> Option<StavTitulu> {
     })
 }
 
+fn z_relacie(r: &Relacia) -> StavTitulu {
+    StavTitulu {
+        druh: Some(if r.druh == Druh::Film { DruhTitulu::Film } else { DruhTitulu::Serial }),
+        tmdb: r.tmdb.clone(),
+        imdb: r.imdb.clone(),
+        nazov: Some(r.nazov.clone()),
+        povodny: r.povodny.clone(),
+        rok: r.rok,
+        seria: r.seria,
+        cast: r.cast,
+        ..StavTitulu::default()
+    }
+}
+
+/// Stiahnutý titul ako relácia, podľa ktorej sa hľadá jeho stav.
+pub fn ako_relacia(t: &TitulKniznice) -> Option<Relacia> {
+    let z = zaznam(t)?;
+    let druh = if z.druh == Some(DruhTitulu::Film) { Druh::Film } else { Druh::Serial };
+    Some(Relacia {
+        tmdb: z.tmdb,
+        povodny: z.povodny,
+        rok: z.rok,
+        seria: z.seria,
+        cast: z.cast,
+        ..Relacia::nova("", "", 0, 0, z.nazov?, druh)
+    })
+}
+
 impl Tituly {
     pub fn nacitaj(pamat: &Path, teraz: i64) -> Tituly {
         let subor =
             |m: &str| std::fs::read_to_string(pamat.join(m)).ok().and_then(|t| Subor::citaj(&t, teraz).ok());
         let mut polozky = BTreeMap::new();
         for r in std::fs::read_to_string(pamat.join(SUBOR_POLOZIEK)).unwrap_or_default().lines() {
-            if let [k, kedy] = riadok_z_textu(r).as_slice()
+            if let [k, kedy, ostatne @ ..] = riadok_z_textu(r).as_slice()
                 && let Ok(kedy) = kedy.parse()
             {
-                polozky.insert(k.clone(), kedy);
+                polozky.insert(k.clone(), Polozka { kedy, subor: ostatne.first().map(PathBuf::from) });
             }
         }
         let mut t = Tituly {
@@ -213,17 +248,18 @@ impl Tituly {
         let mut zmena = false;
         for u in ulohy.iter().filter(|u| u.stav == StavUlohy::Hotova) {
             let Some(h) = &u.hotovy else { continue };
-            if self.polozky.contains_key(u.kluc()) {
+            let subor = Some(h.subor.clone());
+            if self.polozky.get(u.kluc()).is_some_and(|p| p.subor == subor) {
                 continue;
             }
-            self.polozky.insert(u.kluc().to_string(), teraz);
+            self.polozky.insert(u.kluc().to_string(), Polozka { kedy: teraz, subor });
             if let Some(z) = zaznam(&h.titul) {
                 self.nase.stiahnute(&z, teraz);
             }
             zmena = true;
         }
         if zmena {
-            self.polozky.retain(|k, kedy| !k.starts_with("archiv:") || *kedy + RELACIA_OSTAVA_S > teraz);
+            self.polozky.retain(|k, p| !k.starts_with("archiv:") || p.kedy + RELACIA_OSTAVA_S > teraz);
             self.zmenene();
         }
         zmena
@@ -234,25 +270,36 @@ impl Tituly {
         self.polozky.contains_key(kluc)
     }
 
+    /// Stiahnutý súbor, ak je stále na svojom mieste.
+    pub fn subor(&self, kluc: &str) -> Option<PathBuf> {
+        self.polozky.get(kluc)?.subor.clone().filter(|c| c.is_file())
+    }
+
     /// Človek označil titul alebo označenie zrušil. Čas je väčší než pri doterajšom stave, aj z iného programu.
     pub fn oznac(&mut self, r: &Relacia, co: Oznacenie, ano: bool, teraz: i64) {
-        let doteraz = self.spojene.zmenene(r, co).unwrap_or(0);
+        let mut doteraz = self.spojene.zmenene(r, co);
+        if co == Oznacenie::Pozrete && ano {
+            // rozpozerané z počítača, ktorého hodiny idú dopredu, by inak platilo ďalej
+            doteraz = doteraz.max(self.spojene.rozpozerane(r).map(|x| x.zmenene));
+        }
+        let doteraz = doteraz.unwrap_or(0);
         let z = Znacka { ano, zmenene: teraz.max(doteraz + 1) };
-        let t = StavTitulu {
-            druh: match r.druh {
-                orchidea_tvprogram::Druh::Film => Some(DruhTitulu::Film),
-                _ => Some(DruhTitulu::Serial),
-            },
-            tmdb: r.tmdb.clone(),
-            imdb: r.imdb.clone(),
-            nazov: Some(r.nazov.clone()),
-            povodny: r.povodny.clone(),
-            rok: r.rok,
-            seria: r.seria,
-            cast: r.cast,
-            ..StavTitulu::default()
-        };
-        self.nase.oznac(&t, co, z);
+        self.nase.oznac(&z_relacie(r), co, z);
+        self.zmenene();
+    }
+
+    /// Kde sa titul naposledy prestal pozerať; `None` aj vtedy, keď je odvtedy pozretý.
+    pub fn rozpozerane(&self, r: &Relacia) -> Option<Rozpozerane> {
+        self.stav(r).rozpozerane?;
+        self.spojene.rozpozerane(r)
+    }
+
+    /// Človek skončil na tomto mieste (podiel 0 až 1 z dĺžky v sekundách).
+    pub fn rozpozeraj(&mut self, r: &Relacia, podiel: f64, dlzka_s: u32, teraz: i64) {
+        let pozrete = self.spojene.zmenene(r, Oznacenie::Pozrete);
+        let doteraz = self.spojene.rozpozerane(r).map(|x| x.zmenene).max(pozrete).unwrap_or(0);
+        let x = Rozpozerane { podiel, dlzka: Some(dlzka_s), zmenene: teraz.max(doteraz + 1) };
+        self.nase.rozpozeraj(&z_relacie(r), x);
         self.zmenene();
     }
 
@@ -323,7 +370,11 @@ impl Tituly {
             let polozky: String = self
                 .polozky
                 .iter()
-                .map(|(k, kedy)| riadok_textom(&[k.clone(), kedy.to_string()]) + "\n")
+                .map(|(k, p)| {
+                    let subor = p.subor.as_ref().map(|c| c.display().to_string());
+                    let r: Vec<String> = [k.clone(), p.kedy.to_string()].into_iter().chain(subor).collect();
+                    riadok_textom(&r) + "\n"
+                })
                 .collect();
             std::fs::create_dir_all(pamat)?;
             vymen(&pamat.join(SUBOR_PAMATE), &self.nase.zapis(teraz))?;
@@ -350,7 +401,6 @@ impl Tituly {
 #[cfg(test)]
 mod skusky {
     use super::*;
-    use orchidea_tvprogram::Druh;
 
     const T: i64 = 1_798_480_800;
 

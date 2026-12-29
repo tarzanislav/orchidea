@@ -689,6 +689,8 @@ impl Riadenie {
             ("cakajuce", Json::Pole(cakajuce)),
             ("nedostupne", Json::Pole(nedostupne)),
             ("priecinok", self.nastavenia.priecinok.display().to_string().into()),
+            // sťahovanie stojí, lebo sa z toho istého účtu práve pozerá
+            ("caka_na_prehravac", self.rad.caka_na_prehravac().into()),
         ])
     }
 

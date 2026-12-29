@@ -357,6 +357,12 @@ impl Subor {
         self.orez();
     }
 
+    /// Kde človek pri pozeraní skončil.
+    pub fn rozpozeraj(&mut self, t: &StavTitulu, r: Rozpozerane) {
+        self.zaznam(t).rozpozerane = Some(r);
+        self.orez();
+    }
+
     /// Prevezme pozreté, rozpozerané a „chcem“ zo súboru, ktorý zmizol. Nie je to nová zmena, časy ostanú.
     pub fn prevezmi(&mut self, zaniknuty: &Subor) {
         for t in &zaniknuty.tituly {
@@ -575,6 +581,11 @@ impl Spojene {
             Oznacenie::Chcem => t.chcem,
         };
         z.map(|z| z.zmenene)
+    }
+
+    /// Kde sa pri tejto relácii (pri časti len tejto časti) naposledy skončilo, aj keď je medzitým pozretá.
+    pub fn rozpozerane(&self, r: &Relacia) -> Option<Rozpozerane> {
+        self.najdi(r, if r.cast.is_some() { (r.seria, r.cast) } else { (None, None) })?.rozpozerane
     }
 
     /// Čo o relácii vieme. Celý seriál platí aj pre jeho časti, stiahnuté a rozpozerané len pre tú istú časť.

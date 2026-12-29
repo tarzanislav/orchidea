@@ -21,6 +21,7 @@ mod filmy;
 mod most;
 pub mod pc;
 mod prave_bezi;
+mod prehravanie;
 mod tituly;
 mod tvprogram;
 mod ucty;
@@ -238,6 +239,9 @@ pub struct Riadenie {
     sledovac: crate::sledovac::Sledovac,
     /// stiahnuté, pozreté a „chcem vidieť“ spoločné s Večernicou a jej odporúčania
     tituly_stav: crate::tituly::Tituly,
+    /// kde človek prestal pozerať a kedy sa pri ktorej položke naposledy menil spoločný stav
+    miesta: crate::miesta::Miesta,
+    stav_miesta: Option<(String, i64)>,
     odporucane: crate::odporucane::Odporucane,
     /// synchronizácia s inými počítačmi; čo je na webe z našich záznamov a kedy sa človek naposledy vrátil do okna
     vymena: crate::vymena::Vymena,
@@ -455,6 +459,8 @@ impl Riadenie {
             na_webe: None,
             okno_kedy: std::time::Instant::now(),
             tituly_stav,
+            miesta: crate::miesta::Miesta::nacitaj(&pamat),
+            stav_miesta: None,
             odporucane: crate::odporucane::Odporucane::default(),
             kinovna,
             v_kinovni: crate::kinovna::Hladac::default(),

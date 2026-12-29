@@ -16,7 +16,7 @@ use crate::kinovna::Hladac;
 use crate::pracovnik::{DetailTitulu, KlucObrazka, Poziadavka, TitulVod, ZiadostObrazka, subor_obrazka};
 use crate::rozhranie::text_chyby;
 use crate::tituly::Oznacenie;
-use lyra_iptv::{Chyba, DielXtream, bez_diakritiky};
+use lyra_iptv::{Chyba, DielXtream, FilmXtream, bez_diakritiky};
 use lyra_stiahnutie::kniznica::{bez_znaciek_poskytovatela, nazov_a_rok};
 use orchidea_media::json::Json;
 use orchidea_tv::iptv::{AkciaStahovania, DruhVod};
@@ -165,14 +165,14 @@ impl Prace {
 
 /// Čo príkaz označuje.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Kluc {
+pub(super) enum Kluc {
     Titul(DruhVod, u64),
     Diel(u64, String),
     Seria(u64, u32),
 }
 
 impl Kluc {
-    fn citaj(t: &str) -> Option<Kluc> {
+    pub(super) fn citaj(t: &str) -> Option<Kluc> {
         let (druh, zvysok) = t.split_at_checked(1)?;
         let dvojica = || zvysok.split_once('.').and_then(|(s, d)| Some((s.parse().ok()?, d)));
         match druh {
@@ -190,12 +190,12 @@ fn kluc_titulu(druh: DruhVod, id: u64) -> String {
 }
 
 /// Názov bez značiek poskytovateľa a rok, ktorý môže byť aj na konci názvu.
-fn nazov_titulu(meno: &str, rok: Option<u32>) -> (String, Option<u32>) {
+pub(super) fn nazov_titulu(meno: &str, rok: Option<u32>) -> (String, Option<u32>) {
     let (nazov, z_mena) = nazov_a_rok(&bez_znaciek_poskytovatela(meno));
     (nazov, rok.or(z_mena))
 }
 
-fn plan_titulu(druh: DruhVod, id: u64) -> String {
+pub(super) fn plan_titulu(druh: DruhVod, id: u64) -> String {
     match druh {
         DruhVod::Filmy => format!("vod:film:{id}"),
         // celý seriál sa nesťahuje jednou úlohou
@@ -520,7 +520,7 @@ impl Riadenie {
         Prace { front: self.navrh.iter().map(|p| p.zaznam.kluc()).collect(), ulohy: self.stavy_stahovania() }
     }
 
-    fn relacia_vod(&self, druh: DruhVod, id: u64) -> Option<Relacia> {
+    pub(super) fn relacia_vod(&self, druh: DruhVod, id: u64) -> Option<Relacia> {
         let t = self.tituly.get(&(druh, id))?;
         let (nazov, rok) = nazov_titulu(t.meno(), t.rok());
         let rok = rok.or_else(|| self.filmy.detail(druh, id).and_then(|d| udaje::udaje_detailu(d).rok));
@@ -750,8 +750,19 @@ impl Riadenie {
         Ok(Json::Null)
     }
 
+    pub(super) fn film_vod(&self, id: u64) -> Result<FilmXtream, String> {
+        match (self.filmy.detail(DruhVod::Filmy, id), self.tituly.get(&(DruhVod::Filmy, id))) {
+            (Some(DetailTitulu::Film(f)), _) => {
+                let Film { film, .. } = &**f;
+                Ok(film.clone())
+            }
+            (_, Some(TitulVod::Film(f))) => Ok(f.clone()),
+            _ => Err("film v zozname už nie je".into()),
+        }
+    }
+
     /// Diely, ktoré kľúč označuje, a meno seriálu.
-    fn diely_vod(&self, kluc: &Kluc) -> Result<(String, Vec<DielXtream>), String> {
+    pub(super) fn diely_vod(&self, kluc: &Kluc) -> Result<(String, Vec<DielXtream>), String> {
         let (Kluc::Titul(_, s) | Kluc::Diel(s, _) | Kluc::Seria(s, _)) = kluc;
         let Some(DetailTitulu::Serial(d)) = self.filmy.detail(DruhVod::Serialy, *s) else {
             return Err("Najprv otvor seriál, aby program poznal jeho diely.".into());
@@ -768,14 +779,7 @@ impl Riadenie {
     /// ešte stiahnuté nie sú.
     fn stiahni_vod(&mut self, kluc: &Kluc) -> Vysledok {
         let pridane = if let Kluc::Titul(DruhVod::Filmy, id) = kluc {
-            let f = match (self.filmy.detail(DruhVod::Filmy, *id), self.tituly.get(&(DruhVod::Filmy, *id))) {
-                (Some(DetailTitulu::Film(f)), _) => {
-                    let Film { film, .. } = &**f;
-                    film.clone()
-                }
-                (_, Some(TitulVod::Film(f))) => f.clone(),
-                _ => return Err("film v zozname už nie je".into()),
-            };
+            let f = self.film_vod(*id)?;
             usize::from(self.zarad_film(&f))
         } else {
             let (serial, mut diely) = self.diely_vod(kluc)?;
@@ -810,7 +814,7 @@ impl Riadenie {
     }
 }
 
-fn plan_dielu(d: &DielXtream) -> String {
+pub(super) fn plan_dielu(d: &DielXtream) -> String {
     format!("vod:diel:{}", d.id)
 }
 
@@ -826,6 +830,6 @@ fn relacia_detailu(d: &DetailTitulu) -> Relacia {
 }
 
 /// Diel ako relácia; bez čísla by platil za celý seriál, preto `None`.
-fn relacia_dielu(serial: &Relacia, d: &DielXtream) -> Option<Relacia> {
+pub(super) fn relacia_dielu(serial: &Relacia, d: &DielXtream) -> Option<Relacia> {
     d.cislo.map(|c| Relacia { seria: Some(d.sezona), cast: Some(c), ..serial.clone() })
 }

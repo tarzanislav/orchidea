@@ -2,6 +2,7 @@
 //! JSON ([`Riadenie::most`]) a dostáva udalosti, keď sa niečo zmenilo. Okno (Tauri) tak nikdy nečaká na server ani
 //! na disk a riadenie ostáva jednoduché, bez zámkov.
 
+use crate::prehravanie::{Dielo, Hlas, KdeSom};
 use crate::riadenie::{Prostredie, Riadenie, ZiadostOkna};
 use crate::ucet::{self, Ucet};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,8 @@ const TIK: Duration = Duration::from_secs(20);
 enum Sprava {
     Prikaz(String, Sender<String>),
     Priecinok(PathBuf),
+    Otvor(String, Sender<Result<Dielo, String>>),
+    Miesto(KdeSom),
     Zobud,
     Koniec(Sender<()>),
 }
@@ -61,6 +64,10 @@ impl Hostitel {
     ) -> std::io::Result<Hostitel> {
         let (posli, prijmi) = channel();
         let zobud = posli.clone();
+        let m = posli.clone();
+        let miesta: Hlas = Arc::new(move |k| {
+            let _ = m.send(Sprava::Miesto(k));
+        });
         std::thread::Builder::new().name("riadenie".into()).spawn(move || {
             let mut r = Riadenie::nova(
                 p,
@@ -69,7 +76,7 @@ impl Hostitel {
                 }),
             );
             r.zapni_pc(volne_miesto);
-            slucka(r, &prijmi, &udalost, &ziadost);
+            slucka(r, &prijmi, &miesta, &udalost, &ziadost);
         })?;
         Ok(Hostitel { posli })
     }
@@ -80,6 +87,15 @@ impl Hostitel {
         let poslane = self.posli.send(Sprava::Prikaz(text, tx)).is_ok();
         let odpoved = if poslane { rx.recv().ok() } else { None };
         odpoved.unwrap_or_else(|| r#"{"chyba":"program sa práve zatvára"}"#.into())
+    }
+
+    /// Z odkazu `co` (JSON, `pc/prehravanie/ROZHRANIE.md` časť 2) urobí dielo pre prehrávač. Na server nečaká, to až
+    /// jeho [`crate::prehravanie::Zdroj`]; volaj mimo vlákna okna.
+    pub fn otvor(&self, co: String) -> Result<Dielo, String> {
+        let (tx, rx) = channel();
+        let poslane = self.posli.send(Sprava::Otvor(co, tx)).is_ok();
+        let dielo = if poslane { rx.recv().ok() } else { None };
+        dielo.unwrap_or_else(|| Err("program sa práve zatvára".into()))
     }
 
     /// Zastaví sťahovania (rozpracované ostanú uložené a dajú sa dokončiť) a počká na to najviac 3 sekundy.
@@ -99,6 +115,7 @@ impl Hostitel {
 fn slucka(
     mut r: Riadenie,
     prijmi: &Receiver<Sprava>,
+    miesta: &Hlas,
     udalost: &dyn Fn(String),
     ziadost: &dyn Fn(ZiadostOkna),
 ) {
@@ -114,6 +131,10 @@ fn slucka(
             Ok(Sprava::Priecinok(p)) => {
                 r.vybrany_priecinok(p);
             }
+            Ok(Sprava::Otvor(co, odpoved)) => {
+                let _ = odpoved.send(r.otvor_dielo(&co, miesta));
+            }
+            Ok(Sprava::Miesto(k)) => r.zapis_miesto(&k),
             Ok(Sprava::Zobud) | Err(RecvTimeoutError::Timeout) => {}
             Ok(Sprava::Koniec(hotovo)) => {
                 r.pri_zatvoreni();
