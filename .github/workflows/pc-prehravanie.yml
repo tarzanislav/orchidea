@@ -124,8 +124,8 @@ jobs:
       - name: Skúšky a clippy
         run: |
           cargo test --locked --workspace
-          # čo o počítači v CI hlási Windows (kontrola počítača)
-          cargo test --locked --lib windows::kontrola -- --nocapture
+          # čo o počítači v CI hlási Windows (kontrola počítača) a či náhradná karta pozná textúry dekodéra
+          cargo test --locked --lib -- --nocapture windows::kontrola textura_dekodera
           cargo clippy --locked --workspace --all-targets --features orchidea-skuska-obrazu/oko,orchidea-skuska-prehravania/karta -- -D warnings
       - name: Program na skúšku grafickej karty
         if: inputs.skuska_karty
