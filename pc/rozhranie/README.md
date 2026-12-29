@@ -15,7 +15,7 @@ spoločná a nevie, odkiaľ údaje sú. Návrh jej dáva vymyslené (`src/navrh/
 (`src/program/kostra.svelte.ts`). Vzhľad sa mení len v spoločných súboroch.
 Rovnako sú spoločné Filmy, Seriály a podrobnosti (`PlagatKarta`, `Mriezka`, `Pokracovat`, `Pismena`, `DetailTitulu`, `Diely`,
 `Tvorcovia`, `PrazdneMiesto`); ostatné stránky pribudnú. TV program je v `src/komponenty/program`
-(stránka `ProgramTv`, zobrazenia Stĺpce, Témy, Zoznam a Tipy, karta relácie, Zostaviť); údaje mu dáva `src/navrh/program.svelte.ts`
+(stránka `ProgramTv`, zobrazenia Stĺpce, Témy, Zoznam a Tipy, karta relácie, Zostaviť; Živá TV je `ZivaTv`); údaje mu dáva `src/navrh/program.svelte.ts`
 alebo `src/program/tv.svelte.ts`. Na porovnanie vedľa seba spusti skúšobný most s `8099 navrh`. Ďalšie možnosti: `vela` (3000 staníc) a `bez` (bez IPTV).
 
 **Skutočný program bez motora:** `npm run program && node nastroje/skusobny-most.mjs` ukáže `src/program/` na

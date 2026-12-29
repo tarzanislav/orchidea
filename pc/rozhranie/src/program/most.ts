@@ -7,6 +7,8 @@ export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server:
   /** Účet má filmy alebo seriály a most ich vie; bez toho sa ich karty neukážu. */
   vod?: boolean; /** beží s vymyslenými údajmi (--skuska) */ skuska?: boolean }
 export interface Stanica { kluc: string; meno: string; cislo: number; archiv: number; kategoria: string | null; logo: boolean; oblubena: boolean; poradie: number | null }
+export interface Usek { od: number; do: number; nazov: string }
+export interface PraveBezi { teraz: number; stanice: { kluc: string; nacitava: boolean; teraz: Usek | null; dalej: Usek | null }[] }
 export interface Kategoria { id: string; meno: string }
 export interface Relacia { od: number; do: number; nazov: string; podnazov: string | null; opis: string | null; rok: number | null; druh: string | null; stav: 'stiahnut' | 'uloha' | 'oznacena' | 'buduca' | 'nedostupna' | 'program'; popis: string | null; podiel: number | null; kinovna: VKinovni
   /** z tohto počítača, z Večernice a z iných počítačov (`stiahnute_inde` = len na inom); `rozpozerane` je podiel 0 až 1 */
@@ -27,7 +29,7 @@ export interface Stopa { id: number; druh: 'obraz' | 'zvuk' | 'titulky' | 'ine';
 export interface Co { nazov: string; stanica: string | null; od: number | null; dlzka_s: number | null }
 export interface Polozka { kluc: string; polozka: Co; stav: 'zistuje' | 'hotovo' | 'chyba' | 'odlozene'; sprava: string | null; stopy: Stopa[]; kinovna: VKinovni }
 export interface Uloha { id: number; polozka: Co; stav: 'caka' | 'bezi' | 'pozastavena' | 'hotova' | 'chyba'; chyba: string | null; podiel: number | null; bajtov: number; bajtov_s: number; subor: string | null; trvanie_s: number | null; zvuk: string[] | null; titulky: string[] | null; stopy: Stopa[] }
-export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: Cakajuca[]; nedostupne: Nedostupna[]; priecinok: string }
+export interface Stahovanie { ulohy: Uloha[]; navrh: Polozka[]; cakajuce: Cakajuca[]; nedostupne: Nedostupna[]; priecinok: string; /** sťahovanie stojí, lebo sa z toho istého účtu pozerá */ caka_na_prehravac: boolean }
 /** Označená relácia, ktorá sa ešte nevysielala; po odvysielaní príde do frontu sama. */
 export interface Cakajuca { kluc: string; nazov: string; stanica: string | null; od: number; dlzka_s: number }
 /** Relácia z Večernice, ktorá sa nedá stiahnuť, a prečo. */

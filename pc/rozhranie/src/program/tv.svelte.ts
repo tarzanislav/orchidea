@@ -2,7 +2,7 @@ import { dniArchivu, trvanie } from '../lib/slovnik'
 import { pasHodiny, type DruhTv, type ModelTv, type StanicaTv, type ZnakTv, type ZostavaTv } from '../komponenty/program/tv'
 import type { Odporucana, Relacia, Stanica, Zostava } from './most'
 import { oz, vofronte, type Skutocna } from './oznacenie.svelte'
-import { vyber } from './stanice.svelte'
+import { MOJ, S_ARCHIVOM, VSETKY, vyber } from './stanice.svelte'
 import { app, menoDna, obnov, odtien, plan } from './stav.svelte'
 /* Skutočné stanice a relácie v tvare spoločnej stránky TV program (src/komponenty/program). */
 const TEMY = ['Celovečerné filmy', 'Komédie', 'Krimi a detektívky', 'Biografie', 'Umelecké a klubové', 'Rozprávky', 'Pre deti', 'Dokumenty', 'Ostatné seriály', 'Šport', 'Správy', 'Zábava']
@@ -22,7 +22,7 @@ export const ineDni = () => (vyber.bez ? [] : Array.from({ length: 1 - NAJSTARSI
 export function stanicaTv(s: Pick<Stanica, 'kluc' | 'meno' | 'archiv' | 'kategoria'>, kategorie: Map<string, string>): StanicaTv {
   const skupina = (s.kategoria && kategorie.get(s.kategoria)) || 'Bez kategórie'
   return {
-    id: s.kluc, nazov: s.meno, farba: `oklch(48% 0.12 ${odtien(s.meno)})`, pod: vyber.bez ? skupina : `${skupina} · ${s.archiv ? `archív ${dniArchivu(s.archiv)}` : dniArchivu(0)}`,
+    id: s.kluc, nazov: s.meno, farba: `oklch(48% 0.12 ${odtien(s.meno)})`, pod: vyber.bez ? skupina : `${skupina} · ${s.archiv ? `archív ${dniArchivu(s.archiv)}` : dniArchivu(0)}`, skupina, archiv: vyber.bez ? null : s.archiv,
     skratka: s.meno.replace(/[^\p{L}\p{N} ]/gu, '').split(' ').filter(Boolean).map((x) => x[0]).join('').slice(0, 2).toUpperCase(),
     get logo() { return app.loga[s.kluc] },
   }
@@ -40,7 +40,7 @@ const znacky = (x: Relacia, oznacena: boolean, pozriet: boolean): ZnakTv[] => {
   else if (x.chcem && !pozriet) z.push({ ikona: 'zalozkaplna', text: 'chcem vidieť', trieda: 'poz' })
   return z
 }
-function relaciaTv(s: StanicaTv, x: Relacia, d: number): Skutocna {
+export function relaciaTv(s: StanicaTv, x: Relacia, d: number): Skutocna {
   const teraz = app.stav?.teraz ?? 0, bezi = x.od <= teraz && teraz < x.do, bolo = d === 0 && x.do <= teraz
   return {
     x, id: `${s.id}|${x.od}`, s, od: x.od, do: x.do, cas: cas(x.od), casDo: cas(x.do), pas: bolo ? 'skor' : bezi ? 'teraz' : pasHodiny(miestny(x.od).getUTCHours()), teraz: bezi, bolo, cast: Math.max(0, Math.min(1, (teraz - x.od) / (x.do - x.od))),
@@ -52,10 +52,18 @@ const NAZVY: Record<Zostava['id'], string> = { plagaty: 'Dnes večer', jedalnice
 const DOVODY: Record<string, string> = { chcem: 'Chcem vidieť', pripnute: 'Vybrané vo Večernici', hodnotenie: 'Vysoko hodnotené', premiera: 'Premiéra', nazivo: 'Naživo', prehlad: 'Prehľad správ' }
 const CHODY: Record<string, string> = { ranajky: 'Raňajky', dopoludnie: 'Desiata', obed: 'Obed', popoludnie: 'Olovrant', vecera: 'Večera', hlavny: 'Hlavný chod', dezert: 'Dezert' }
 
-/** Skutočné údaje pre stránku TV program. Volá sa raz pri otvorení stránky. */
-export function modelTv() {
+/** Stanice zo zoznamu v tvare spoločných stránok, podľa kľúča. */
+export function mapaStanic() {
   const kategorie = $derived(new Map(app.kategorie.map((k) => [k.id, k.meno])))
   const podla = $derived(new Map(app.stanice.map((s) => [s.kluc, stanicaTv(s, kategorie)])))
+  return { get podla() { return podla }, get kategorie() { return kategorie } }
+}
+/** Skupiny staníc do výberu; rovnaké v TV programe aj v Živej TV. */
+export const skupinyTv = () => [...(vyber.bez ? [] : [{ id: MOJ, text: 'Môj program' }]), { id: VSETKY, text: 'Všetky' }, ...(vyber.bez ? [] : [{ id: S_ARCHIVOM, text: 'S archívom' }]), ...vyber.kategorie.map((k) => ({ id: k.id, text: k.meno }))]
+
+/** Skutočné údaje pre stránku TV program. Volá sa raz pri otvorení stránky. */
+export function modelTv() {
+  const mapa = mapaStanic(), podla = $derived(mapa.podla), kategorie = $derived(mapa.kategorie)
   const stanice = $derived(vyber.stanice.map((s) => podla.get(s.kluc)!))
   const relacie = $derived(new Map([...(plan.den === app.den ? plan.stanice : [])].flatMap(([k, v]) => { const s = podla.get(k); return s ? [[k, v.map((x) => relaciaTv(s, x, app.den))] as const] : [] })))
   const krajiny = $derived.by(() => {
