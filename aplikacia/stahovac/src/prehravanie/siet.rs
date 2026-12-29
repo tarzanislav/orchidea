@@ -1,7 +1,7 @@
 //! Otvorenie filmu, relácie z archívu a živej stanice zo servera IPTV.
 
-use super::Otvor;
 use super::zvuky::{uprednostni, vsetky_vydania};
+use super::{ChybaZdroja, Otvor};
 use crate::cas_servera;
 use crate::rad::{Spojenie, Vyhradenie};
 use lyra_iptv::xtream::{adresy_archivu, cas_archivu};
@@ -93,12 +93,13 @@ enum Co {
     Relacia,
 }
 
-/// Text chyby je bez adresy; človeku povie, čo sa stalo a čo môže urobiť.
-fn veta(chyba: &str, co: Co) -> String {
+/// Človeku povie, čo sa stalo a čo môže urobiť.
+fn veta(chyba: &str, co: Co) -> ChybaZdroja {
     let ma = |t: &str| chyba.contains(t);
     if chyba == ZRUSENE || chyba == OBSADENY {
-        return chyba.into();
+        return ChybaZdroja { text: chyba.into(), znova: chyba == OBSADENY };
     }
+    let mut znova = false;
     let t = if ma("odpovedal 404") || ma("odpovedal 410") {
         match co {
             Co::Film => "Server tento titul už nemá.",
@@ -108,6 +109,7 @@ fn veta(chyba: &str, co: Co) -> String {
     } else if konecna(chyba) || ma("odpovedal 4") {
         "Server prehrávanie odmietol. Možno sa z tohto účtu práve pozerá na inom zariadení."
     } else if ma("odpovedal 5") || ma(NEZNAMY_KONTAJNER) || ma("neposlal nič") {
+        znova = true;
         match co {
             Co::Film => "Server teraz film neposlal. Skús to o chvíľu znova.",
             Co::Stanica => "Stanica teraz nevysiela.",
@@ -116,15 +118,17 @@ fn veta(chyba: &str, co: Co) -> String {
     } else if ma("index na konci súboru") {
         "Server nedovolí tento film prehrávať priamo. Dá sa stiahnuť a potom prehrať."
     } else if ma("sieť") || ma("dlhšie ako") {
+        znova = true;
         "Spojenie so serverom sa nepodarilo. Skontroluj internet a skús to znova."
     } else {
+        znova = true;
         match co {
             Co::Film => "Tento film sa nepodarilo otvoriť.",
             Co::Stanica => "Stanicu sa nepodarilo otvoriť.",
             Co::Relacia => "Reláciu sa nepodarilo otvoriť.",
         }
     };
-    t.into()
+    ChybaZdroja { text: t.into(), znova }
 }
 
 /// Spoločné pre každé otvorenie jedného diela.
@@ -269,7 +273,7 @@ fn prva_dobra<T>(
 /// Film alebo diel.
 pub(crate) fn film(o: Otvarac, adresa: TajnaAdresa) -> Otvor {
     Box::new(move |zvuk| {
-        let s = o.spojenie()?;
+        let s = o.spojenie().map_err(|e| veta(&e, Co::Film))?;
         o.dielo(adresa.odkaz(), zvuk, &s, None).map_err(|e| veta(&e, Co::Film))
     })
 }
@@ -277,7 +281,7 @@ pub(crate) fn film(o: Otvarac, adresa: TajnaAdresa) -> Otvor {
 /// Živá stanica. `dobra` je spoločná pre všetky stanice účtu, aby sa pri každej neskúšalo to isté.
 pub(crate) fn stanica(o: Otvarac, adresy: [TajnaAdresa; 2], dobra: Arc<AtomicUsize>) -> Otvor {
     Box::new(move |zvuk| {
-        let s = o.spojenie()?;
+        let s = o.spojenie().map_err(|e| veta(&e, Co::Stanica))?;
         prva_dobra(adresy.len(), &dobra, |i| o.vysielanie(adresy[i].odkaz(), zvuk, &s))
             .map_err(|e| veta(&e, Co::Stanica))
     })
