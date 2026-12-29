@@ -222,7 +222,7 @@ fn tri_pocitace_sa_zosuladia() {
     assert!(zaloz(&mut ra, "http://vymena.priklad.test", &spravny).contains("https://"));
     assert!(zaloz(&mut ra, ADRESA, "zly").contains("ok"));
     assert_eq!(ra.most(pozvanka), r#"{"ok":null}"#);
-    cakaj(&mut ra, NASTAVENIA, r#""vymena":null"#);
+    cakaj(&mut ra, NASTAVENIA, r#""vymena":{"stav":"vypnuta""#);
     assert_eq!(*SPOLOCNA.lock().unwrap(), None, "nepotvrdená pozvánka sa neponúka");
     assert!(TAJNE.lock().unwrap().is_empty(), "nepotvrdené tajomstvo sa neukladá");
     assert!(zaloz(&mut ra, &format!("{ADRESA}/"), &spravny).contains("ok"));
@@ -239,7 +239,7 @@ fn tri_pocitace_sa_zosuladia() {
         |r: &mut Riadenie, t: &str| r.most(&format!(r#"{{"prikaz":"vymena","urob":"pripoj","a":"{t}"}}"#));
     assert!(pripoj(&mut rb, &text[..text.len() - 1]).contains("preklep"));
     assert!(pripoj(&mut rb, &format!("{ADRESA} {}", Tajomstvo::nove([9; 16]).kod())).contains("ok"));
-    cakaj(&mut rb, NASTAVENIA, r#""vymena":null"#);
+    cakaj(&mut rb, NASTAVENIA, r#""vymena":{"stav":"vypnuta""#);
     assert!(pripoj(&mut rb, &text.to_lowercase()).contains("ok"));
     cakaj(&mut rb, NASTAVENIA, r#""stav":"hotova""#);
 
@@ -406,7 +406,7 @@ fn tri_pocitace_sa_zosuladia() {
     // zmazanie všetkého: prvý sa vypne, druhý sa to dozvie a údaje mu ostanú
     kolo(&mut ra);
     assert!(ra.most(r#"{"prikaz":"vymena","urob":"zmaz"}"#).contains("ok"));
-    cakaj(&mut ra, NASTAVENIA, r#""vymena":null"#);
+    cakaj(&mut ra, NASTAVENIA, r#""vymena":{"stav":"vypnuta""#);
     kolo(&mut rb);
     cakaj(&mut rb, NASTAVENIA, r#""stav":"zrusena""#);
     assert!(rb.most(den_programu).contains(r#""stiahnute_inde":true,"pozrete":true"#));
