@@ -243,17 +243,16 @@ fn bez(r: &mut Riadenie, ms: u64) {
     }
 }
 
-/// Večernica na tom istom počítači: v testovacom režime sa programy prepoja samy cez priečinok na disku, bez servera
-/// a bez jediného zadaného údaja.
+/// Výmena cez spoločný priečinok na jednom počítači, bez servera. Testovací režim má vlastný priečinok; Večernica doň
+/// nepíše, jej súbory tu nahrádza skúška.
 #[test]
-fn vecernica_na_tom_istom_pocitaci() {
+fn spolocny_priecinok_bez_servera() {
     let s = Server::spusti(iptv);
     let mut r = program("vecernica", &s, true);
     let spolocny = std::env::temp_dir()
         .join(format!("orchidea-testovaci-vecernica-{}", std::process::id()))
         .join("test/na-stiahnutie");
-    assert!(spolocny.is_dir(), "priečinok, ktorý pozná aj Večernica");
-    assert!(r.most(NASTAVENIA).contains(r#""vecernica":null"#));
+    assert!(spolocny.is_dir());
 
     // čo označí Večernica, je o chvíľu tu
     let zapis = |meno: &str, t: String| std::fs::write(spolocny.join(meno), t).unwrap();
@@ -273,7 +272,6 @@ fn vecernica_na_tom_istom_pocitaci() {
     let o = cakaj(&mut r, r#"{"prikaz":"vod_zoznam","druh":"film"}"#, r#""pozrete":true"#);
     assert_eq!(o.matches(r#""pozrete":true"#).count(), 1);
     cakaj(&mut r, r#"{"prikaz":"stav"}"#, r#""moje_stanice":"2""#);
-    assert!(!r.most(NASTAVENIA).contains(r#""vecernica":null"#));
 
     // a naopak: bez servera, najneskôr o pár sekúnd
     r.most(r#"{"prikaz":"vod_oznac","kluc":"f5","co":"pozrete","ano":true}"#);

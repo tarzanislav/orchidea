@@ -4,7 +4,7 @@
   import { prikaz } from './most'
   import { app, kedy, oznam } from './stav.svelte'
   let { v, zmena }: { v: Vymena; zmena: () => Promise<void> } = $props()
-  let adresa = $state(''), kod = $state(''), pozvanka = $state(''), ukaz = $state(''), mazat = $state(false), vypnut = $state(false), cezInternet = $state(false)
+  let adresa = $state(''), kod = $state(''), pozvanka = $state(''), ukaz = $state(''), mazat = $state(false), vypnut = $state(false), prvy = $state(false)
   const zapnuta = $derived(v.stav !== 'vypnuta')
   $effect(() => { if (!zapnuta) { ukaz = ''; mazat = false; vypnut = false } })
   const cas = $derived(v.kedy ? kedy(v.kedy) : '')
@@ -25,24 +25,22 @@
   async function kopiruj() { try { await navigator.clipboard.writeText(ukaz); oznam('Pozvánka je skopírovaná.') } catch { oznam('Označ text pozvánky a skopíruj ho cez Ctrl+C.') } }
 </script>
 
-{#if app.stav?.testovaci}
-<section><h2>Večernica</h2>
-  <div class="riadok"><span><b>Večernica na tomto počítači</b>{#if v.vecernica}<small class="ma"><Ikona meno="fajka" v={15} />Prepojená, naposledy sa ozvala {kedy(v.vecernica)}</small>{:else}<small>Zapni testovací režim aj vo Večernici. Programy sa prepoja samy, nič nezadávaš.</small>{/if}</span></div>
-</section>
-{/if}
 <section><h2>Iné počítače</h2>
-  {#if !zapnuta && app.stav?.testovaci && !cezInternet}
-    <div class="riadok"><span><b>Skúška medzi dvoma počítačmi</b><small>Na jednom počítači ju netreba</small></span><button class="tl" onclick={() => (cezInternet = true)}>Ukázať</button></div>
-  {:else if !zapnuta}
-    <p class="riadok pozn"><span>Synchronizácia je vypnutá, kým ju nezapneš. Program potom posiela zoznam tvojich TV staníc a to, čo si videl, stiahol alebo chceš vidieť, a ukáže ti to isté z iných počítačov. Údaje zašifruje v tomto počítači, server ich prečítať nevie. Vidí iba čas, počet a veľkosť záznamov a adresu tvojho pripojenia.{#if app.stav?.testovaci} <b>V testovacom režime sa posielajú len vymyslené údaje.</b>{/if}</span></p>
+  {#if !zapnuta}
+    <p class="riadok pozn"><span>Vypnuté. Po zapnutí budú na všetkých tvojich počítačoch rovnaké TV stanice aj to, čo si videl, stiahol alebo chceš vidieť. Údaje sa zašifrujú už tu, server ich prečítať nevie. Vidí iba čas, počet a veľkosť záznamov a adresu tvojho pripojenia.{#if app.stav?.testovaci} <b>V testovacom režime sa posielajú len vymyslené údaje.</b>{/if}</span></p>
     {#if v.ponuka}
-      <div class="riadok"><span><b>Na tomto počítači už synchronizuje iný program</b><small>Napríklad Večernica. Pripojí sa aj ORCHIDEA? Kód netreba opisovať. Služba: {v.ponuka}</small></span>
+      <div class="riadok" title={v.ponuka}><span><b>Večernica už synchronizuje</b><small>Pripojiť aj ORCHIDEU? Nič nezadávaš.</small></span>
         <div class="polia"><button class="tl" onclick={() => urob('nechcem')}>Nie</button><button class="tl hlavne" onclick={() => urob('prijmi')}>Pripojiť</button></div></div>
-    {/if}
+    {:else}
     <form class="riadok" onsubmit={(e) => { e.preventDefault(); void pripoj() }}><span><b>Mám pozvánku</b><small>Synchronizácia už beží na inom počítači. Pozvánka je tam v Nastaveniach.</small></span>
       <div class="polia"><input id="pozvanka" bind:value={pozvanka} placeholder="Pozvánka" aria-label="Pozvánka z iného počítača" autocomplete="off" spellcheck="false" /><button class="tl hlavne" disabled={!pozvanka.trim()}>Pripojiť</button></div></form>
-    <form class="riadok" onsubmit={(e) => { e.preventDefault(); void zaloz() }}><span><b>Zapnúť prvýkrát</b><small>Zakladací kód má správca služby</small></span>
-      <div class="polia"><input id="vymena-adresa" bind:value={adresa} placeholder="Adresa služby" aria-label="Adresa služby" autocomplete="off" spellcheck="false" /><input id="vymena-kod" type="password" bind:value={kod} placeholder="Zakladací kód" aria-label="Zakladací kód" autocomplete="off" /><button class="tl hlavne" disabled={!adresa.trim() || !kod.trim()}>Zapnúť</button></div></form>
+    {#if !prvy}
+      <div class="riadok"><span><b>Tento počítač je prvý</b><small>Synchronizácia ešte nikde nebeží</small></span><button class="tl" onclick={() => (prvy = true)}>Zapnúť prvýkrát</button></div>
+    {:else}
+      <form class="riadok" onsubmit={(e) => { e.preventDefault(); void zaloz() }}><span><b>Zapnúť prvýkrát</b><small>Zakladací kód má správca služby</small></span>
+        <div class="polia"><input id="vymena-adresa" bind:value={adresa} placeholder="Adresa služby" aria-label="Adresa služby" autocomplete="off" spellcheck="false" /><input id="vymena-kod" type="password" bind:value={kod} placeholder="Zakladací kód" aria-label="Zakladací kód" autocomplete="off" /><button class="tl hlavne" disabled={!adresa.trim() || !kod.trim()}>Zapnúť</button></div></form>
+    {/if}
+    {/if}
   {:else}
     <div class="riadok"><span><b>Synchronizácia</b><small class:ma={v.stav === 'hotova'} class:zle={v.stav === 'neznama' || v.stav === 'zrusena' || v.stav === 'plna' || v.stav === 'odmietnuta'}>{#if v.stav === 'hotova'}<Ikona meno="fajka" v={15} />{/if}{popis}</small></span>
       <div class="polia">{#if v.stav !== 'zrusena'}<button class="tl" onclick={() => urob('teraz')}>Zosúladiť teraz</button>{/if}<button class="tl" onclick={() => (vypnut = true)}>Vypnúť tu</button></div></div>

@@ -211,7 +211,7 @@ fn tri_pocitace_sa_zosuladia() {
     let b = Pocitac::novy("b", "bbbb2222", "");
     let mut ra = a.spusti();
     let mut rb = b.spusti();
-    assert!(ra.most(NASTAVENIA).contains(r#""vymena":null"#), "kým nie je preverená, neponúka sa");
+    assert!(ra.most(NASTAVENIA).contains(r#""vymena":{"stav":"vypnuta""#), "predvolene vypnutá");
 
     let spravny = skutocna().map_or("spravny".to_string(), |s| s.1);
     // založenie: zlá adresa, zlý kód, potom správny; pozvánka sa ukáže až keď platí

@@ -13,9 +13,6 @@ use orchidea_tvprogram::odporucania::Odporucania;
 use orchidea_tvprogram::stav_titulov::{DAVKA, Subor};
 use std::time::{Duration, Instant};
 
-/// Kým sa služba nevyskúša naživo, Nastavenia ju ponúknu len v testovacom režime alebo s touto premennou prostredia.
-const SKUSKA: &str = "ORCHIDEA_VYMENA";
-
 const STANICE: &str = "moje-stanice";
 /// Najkratší odstup zápisov (sekundy): dohodnutých 5 minút pri tituloch, stanice mení len človek.
 const ODSTUP_TITULOV_S: i64 = 300;
@@ -233,11 +230,8 @@ impl Riadenie {
         }
     }
 
-    /// `null`, kým sa synchronizácia neponúka.
+    /// Stav synchronizácie pre Nastavenia.
     pub(super) fn most_vymena(&self) -> Json {
-        if !self.vymena.zapnuta() && !self.testovaci && std::env::var_os(SKUSKA).is_none() {
-            return Json::Null;
-        }
         let (stav, kedy) = match self.vymena.stav() {
             StavVymeny::Vypnuta => ("vypnuta", None),
             StavVymeny::Pripaja => ("pripaja", None),
@@ -252,18 +246,7 @@ impl Riadenie {
             ("stav", stav.into()),
             ("kedy", kedy.map_or(Json::Null, Json::from)),
             ("ponuka", volitelny(self.vymena.ponuka().as_deref())),
-            ("vecernica", self.vecernica_v_teste().map_or(Json::Null, Json::from)),
         ])
-    }
-
-    /// Kedy Večernica v testovacom režime naposledy zapísala do spoločného priečinka (sekundy od roku 1970).
-    fn vecernica_v_teste(&self) -> Option<i64> {
-        [crate::tituly::JEJ_SUBOR, crate::moje_stanice::JEJ_SUBOR]
-            .iter()
-            .filter_map(|m| self.nastavenia.na_stiahnutie.join(m).metadata().ok()?.modified().ok())
-            .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs().try_into().ok())
-            .max()
-            .filter(|_| self.testovaci)
     }
 
     pub(super) fn prikaz_vymeny(&mut self, co: &str, a: &str, b: &str) -> Result<Json, String> {

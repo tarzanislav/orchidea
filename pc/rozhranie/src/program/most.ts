@@ -42,7 +42,7 @@ export interface Cakajuca { kluc: string; nazov: string; stanica: string | null;
 export interface Nedostupna { kluc: string; nazov: string; stanica: string | null; od: number; dovod: string }
 export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; len_moje_zvuk: boolean; len_moje_titulky: boolean; zvukovy_opis: boolean; vynechane: { stanica: string; stopa: string }[]; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string; kinovna: Kinovna; kinovna_filmy: boolean; kinovna_serialy: boolean; odporucania: boolean; stlmit_pozrete: boolean; dalsi_sam: boolean; titulky_velkost: number; /** kedy sa titulky zapnú samy: keď treba, vždy, nikdy */ titulky_kedy: 'auto' | 'vzdy' | 'nikdy'; vymena: Vymena | null }
 /** Synchronizácia s inými počítačmi; `kedy` je posledné úspešné zosúladenie. Bez nej (`null`) sa neponúka. */
-export interface Vymena { stav: 'vypnuta' | 'pripaja' | 'hotova' | 'odmietnuta' | 'caka' | 'plna' | 'neznama' | 'zrusena'; kedy: number | null; ponuka: string | null; /** v testovacom režime: kedy sa naposledy ozvala Večernica z tohto počítača */ vecernica: number | null }
+export interface Vymena { stav: 'vypnuta' | 'pripaja' | 'hotova' | 'odmietnuta' | 'caka' | 'plna' | 'neznama' | 'zrusena'; kedy: number | null; ponuka: string | null }
 export interface Kinovna { server: string | null; sparovana: boolean; kod: string | null; sprava: string | null; nacitava: boolean; filmov: number; serialov: number }
 
 /* ---- Filmy a seriály z IPTV (vod_*). Kľúč je nepriehľadný text; adresy, mená ani heslá v ňom nie sú. ---- */
