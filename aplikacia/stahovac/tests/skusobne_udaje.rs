@@ -1,6 +1,7 @@
 //! Program so skúšobnými údajmi (`--skuska`) má vlastný priečinok a skutočných údajov sa nedotkne.
 
-#![cfg(not(target_family = "wasm"))]
+// v Androide domovský priečinok nie je a program preň nie je
+#![cfg(not(any(target_family = "wasm", target_os = "android")))]
 
 use orchidea_stahovac::nastavenia::Nastavenia;
 use orchidea_stahovac::system;

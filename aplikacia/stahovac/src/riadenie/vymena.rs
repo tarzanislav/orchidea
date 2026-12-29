@@ -60,6 +60,7 @@ impl Riadenie {
     fn zabudni_web(&mut self) {
         self.zmena |= self.tituly_stav.zabudni_web();
         self.obnov_tituly();
+        self.moje_stanice.nastav_cudzie(&[]);
         self.zmena |= self.odporucane.nastav_web(Vec::new());
         (self.web_nacitany, self.na_webe) = (false, None);
     }
@@ -67,7 +68,8 @@ impl Riadenie {
     fn daj_na_web(&mut self, teraz: i64) {
         // názvy staníc na web dáva len verejný katalóg, nikdy nie zoznam poskytovateľa
         let z = self.moje_stanice.zoznam();
-        let stanice = self.katalog_stanic.as_ref().filter(|_| z.zmenene > 0 || !z.stanice.is_empty());
+        let nase = (z.zmenene > 0 || !z.stanice.is_empty()) && !self.moje_stanice.je_cudzi();
+        let stanice = self.katalog_stanic.as_ref().filter(|_| nase);
         let stanice = stanice.map(|k| z.pre_web(&|t| k.podla_id(t).map(|s| s.nazov.clone())));
         let znak = (self.tituly_stav.verzia(), stanice);
         if self.na_webe.as_ref() == Some(&znak) {
@@ -122,18 +124,22 @@ impl Riadenie {
         for t in &novsie {
             ponuka(t, nase.clone());
         }
-        let (mut tituly, mut odporucania) = (Vec::new(), Vec::new());
+        let (mut tituly, mut odporucania, mut zoznamy) = (Vec::new(), Vec::new(), Vec::new());
         for t in &platne {
             let Ok(j) = json::rozober(t.as_bytes()) else { continue };
             match text(&j, "format").as_deref() {
                 Some("stav-titulov") => tituly.extend(Subor::citaj(t, teraz)),
                 Some("odporucania") => odporucania.extend(Odporucania::citaj(t, teraz)),
-                Some(STANICE) => ponuka(t, text(&j, "zariadenie").unwrap_or_default()),
+                Some(STANICE) => {
+                    ponuka(t, text(&j, "zariadenie").unwrap_or_default());
+                    zoznamy.extend(Zoznam::citaj(t));
+                }
                 _ => {}
             }
         }
         self.zmena |= self.tituly_stav.nastav_web(tituly);
         self.zmena |= self.odporucane.nastav_web(odporucania);
+        self.moje_stanice.nastav_cudzie(&zoznamy);
         if let Some((z, kto)) = stanice {
             self.moje_stanice.nastav_web(z, kto < nase);
             self.zosulad_moje_stanice();

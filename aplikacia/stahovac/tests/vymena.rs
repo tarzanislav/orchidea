@@ -11,6 +11,7 @@ mod skusobny;
 mod sluzba;
 
 use orchidea_media::json::{self, Json};
+use orchidea_stahovac::katalog_stanic::{SUBOR_CASU, SUBOR_KATALOGU};
 use orchidea_stahovac::poverenie::Spolocna;
 use orchidea_stahovac::riadenie::{Prostredie, Riadenie};
 use orchidea_stahovac::tajne::UloziskoTajnych;
@@ -126,6 +127,10 @@ impl Pocitac {
             r#"{{"format":"stav-titulov","verzia":1,"program":"orchidea","zariadenie":"{zariadenie}","tituly":[{tituly}]}}"#
         );
         std::fs::write(app.join("pamat/stav-titulov.json"), stav).unwrap();
+        // katalóg staníc je uložený, aby ho program nesťahoval; stanicu sk.neznama v ňom nemá
+        let katalog = r#"{"format":"katalog-stanic","verzia":1,"stanice":[{"id":"sk.archivna","nazov":"Stanica s archívom","krajina":"SK","plati":["SK"]}]}"#;
+        std::fs::write(app.join("pamat").join(SUBOR_KATALOGU), katalog).unwrap();
+        std::fs::write(app.join("pamat").join(SUBOR_CASU), T.to_string()).unwrap();
         Pocitac { app, iptv: skusobny::Server::spusti(skusobny::sluzba) }
     }
 
@@ -259,7 +264,9 @@ fn tri_pocitace_sa_zosuladia() {
     let pozrete = film(r#""pozrete":{"ano":true,"zmenene":70}"#);
     v.nastav("t", &format!(r#"{{"format":"stav-titulov",{hlava},"tituly":[{pozrete}]}}"#), 0, &mut o)
         .unwrap();
-    let st = r#"{"stanica":"sk.archivna","idStanice":"sk.archivna","nazovStanice":"Stanica s archívom"}"#;
+    let st = [("sk.archivna", "Stanica s archívom"), ("sk.neznama", "Neznáma")]
+        .map(|(id, n)| format!(r#"{{"stanica":"{id}","idStanice":"{id}","nazovStanice":"{n}"}}"#))
+        .join(",");
     v.nastav(
         "s",
         &format!(r#"{{"format":"moje-stanice",{hlava},"zmenene":60,"stanice":[{st}]}}"#),
@@ -281,6 +288,12 @@ fn tri_pocitace_sa_zosuladia() {
     kolo(&mut rb);
     cakaj(&mut rb, den_programu, r#""stiahnute":false,"stiahnute_inde":true,"pozrete":true"#);
     cakaj(&mut rb, r#"{"prikaz":"stav"}"#, r#""moje_stanice":"42""#);
+    // prevzatý zoznam druhý počítač znova neposiela; bez stanice, ktorú nepozná, by ju zmazal prvému
+    kolo(&mut rb);
+    kolo(&mut ra);
+    cakaj(&mut ra, r#"{"prikaz":"stav"}"#, r#""moje_stanice":"42""#);
+    let pamat = std::fs::read_to_string(a.app.join("pamat/moje-stanice.txt")).unwrap();
+    assert!(pamat.contains("sk.neznama"), "{pamat}");
     cakaj(&mut rb, r#"{"prikaz":"odporucania"}"#, "Zajtrajšia");
     assert!(rb.navrh().is_empty() && rb.rad().snimka().is_empty(), "nič sa samo nesťahuje");
 
