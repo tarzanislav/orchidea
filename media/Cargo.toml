@@ -16,6 +16,8 @@ orchidea-pomocky.workspace = true
 orchidea-jadro.workspace = true
 orchidea-zariadenie.workspace = true
 orchidea-aac-dekoder.workspace = true
+# rozbalenie rámcov zlib v Matroske (obrázkové titulky)
+orchidea-formaty.workspace = true
 
 [dev-dependencies]
 # len pomocný program pre rozhodcu (MD5 paketov ako ffprobe); knižnica od balíka hevc nezávisí

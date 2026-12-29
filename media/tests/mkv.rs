@@ -641,3 +641,40 @@ fn h199_priznaky_vynutene_a_pre_nepocujucich() {
     assert_eq!((s[1].vynutena, s[1].pre_nepocujucich), (false, true));
     assert_eq!((s[2].vynutena, s[2].pre_nepocujucich), (false, false));
 }
+
+/// mkvmerge ukladá obrázkové titulky zbalené zlib; rozsah hovorí, či sa to týka rámcov, konfigurácie, alebo oboch.
+#[test]
+fn ramce_zbalene_zlib() {
+    let zlib = |d: &[u8]| orchidea_formaty::deflate::zlib_zbal(d, 6);
+    let zbalene = |rozsah: Option<u64>| {
+        let mut v = vec![uint(0x5031, 0), uint(0x5033, 0), prvok(0x5034, &uint(0x4254, 0))];
+        v.extend(rozsah.map(|r| uint(0x5032, r)));
+        prvok(0x6D80, &prvok(0x6240, &spoj(&v)))
+    };
+    let (idx, titulok) = (b"size: 720x576\n".repeat(20), vec![7u8; 900]);
+    for (rozsah, privat) in [(None, idx.clone()), (Some(1), idx.clone()), (Some(3), zlib(&idx))] {
+        let obsah = spoj(&[
+            info(1_000_000, 1000.0),
+            stopy(&[
+                stopa(1, 2, "A_MPEG/L3", &[zvuk(48000.0, 2)]),
+                stopa(2, 0x11, "S_VOBSUB", &[prvok(0x63A2, &privat), zbalene(rozsah)]),
+            ]),
+            zhluk(
+                0,
+                &[
+                    prvok(0xA3, &telo_bloku(2, 0, 0x80, &[&zlib(&titulok)])),
+                    prvok(0xA3, &telo_bloku(2, 10, 0x80, &[&titulok])), // nie je zlib
+                    prvok(0xA3, &telo_bloku(1, 20, 0x80, &[&titulok])),
+                    prvok(0xA3, &telo_bloku(2, 30, 0x80, &[&zlib(&titulok)])),
+                ],
+            ),
+        ]);
+        let mut m = otvor(spoj(&[ebml("matroska"), segment(&obsah)]));
+        let s = &m.stopy()[1];
+        assert_eq!((&s.kodek, &s.konfiguracia), (&Kodek::VobSub, &idx));
+        let p: Vec<_> =
+            vsetky(&mut m).into_iter().map(|p| (p.stopa, p.pts, p.data == titulok, p.prerusenie)).collect();
+        let ma = [(1, Some(0), true, true), (0, Some(20), true, true), (1, Some(30), true, true)];
+        assert_eq!(p, ma, "poškodený rámec chýba a ďalší má príznak prerušenia");
+    }
+}

@@ -513,6 +513,15 @@
       "verzia": "V1.5.1 (2014-01), prečítaná 28. 12. 2026"
     },
     {
+      "meno": "verejný opis obrazových titulkov DVD – DVD-Video Information, „Sub-Pictures“ (dvd.sourceforge.net/dvdinfo/spu.html) a uloženie VobSub v Matroske (matroska.org, Subtitles)",
+      "trieda": "B",
+      "licencia": "verejné stránky bez uvedenej licencie (DVD-Video Information) a dokumentácia Matrosky – nič sa neprevzalo (len znalosť štruktúry formátu)",
+      "kde": "nie je v repozitári ani v programe – z opisu je vlastnými slovami napísaný modul formaty/src/vobsub.rs (B, prehrávanie vo Windows); norma DVD-Video nie je verejná a nepoužila sa. Pri hľadaní opisu sa vo výsledkoch vyhľadávača ukázali úryvky zdrojového kódu cudzích programov (GStreamer, Kodi, oxideav); nič z nich sa nepoužilo",
+      "ucel": "hlavička jednotky titulkov, tvary behov, príkazy, farby, krytie a jednotka času; čo opis neuvádza, je v module označené ako predpoklad; tvary behov, farby, krytie, miesto a paletu overuje FFmpeg ako nezávislý rozhodca (pc/prehravanie/nastroje/dvd_rozhodca.py)",
+      "posudenie_charty": "verejný technický opis formátu titulkov bez vojenského účelu; slúži na prístupnosť filmov (titulky)",
+      "verzia": "prečítané 29. 12. 2026"
+    },
+    {
       "meno": "ETSI EN 300 706 V1.2.1 (2003-04) – Enhanced Teletext specification a ETSI EN 300 472 V1.4.1 (2017-04) – teletext v bitových tokoch DVB",
       "trieda": "B",
       "licencia": "normy ETSI, voľne na čítanie na etsi.org – nič sa neprevzalo (len znalosť kódovania a hodnôt)",

@@ -70,15 +70,25 @@ pub enum Ukazane {
     PrvePole,
 }
 
+/// Ako plátno titulkov sedí na obraze filmu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Ulozenie {
+    /// Blu-ray: sedí šírka, film býva orezaný o čierne pásy, plátno titulkov nie.
+    #[default]
+    Sirka,
+    /// Vysielanie: plátno pokrýva presne celý obraz.
+    CelyObraz,
+    /// DVD: ako Blu-ray, kým má film pôvodnú šírku. Prekódovaný film má iný tvar bodov než plátno.
+    Dvd,
+}
+
 /// Obrázkové titulky, ktoré majú byť práve v obraze; bez obrázkov sa titulky zmažú.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ObrazoveTitulky {
     pub obrazky: Vec<ObrazokPgs>,
     /// rozmer plátna, v ktorom platia súradnice obrázkov
     pub platno: (u32, u32),
-    /// Plátno pokrýva presne celý obraz (vysielanie). Inak sedí len šírka: film z Blu-ray býva orezaný o čierne pásy,
-    /// plátno titulkov nie.
-    pub cez_obraz: bool,
+    pub ulozenie: Ulozenie,
 }
 
 /// Kam sa kreslí obraz.

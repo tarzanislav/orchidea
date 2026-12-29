@@ -198,7 +198,7 @@ p.prikaz(Prikaz::Pozastav(true));
 | `pomer` | motor vie: `Plocha::nastav_tvar`; pri `vyplnit` presah zakryje okraj okna alebo nepriehľadná časť stránky |
 | `posun_stopy` | motor vie: zvuk najviac o 2 s, titulky najviac o minútu. Titulky skôr: zo súboru so zoznamom (bežné MKV) ľubovoľne, inak asi o pol sekundy |
 | `nazivo` | motor vie; samotné sieťové čítanie stanice je na strane programu (`zdroj`) |
-| titulky | motor vie: textové (SRT, ASS, WebVTT, MP4, teletext) posiela stránke, obrázkové (PGS z Blu-ray, DVB z vysielania) kreslí sám; VobSub z DVD ešte nie. Ponuku robiť cez `prehravac::titulky::popis`, ktorý vynechá, čo motor nevie |
+| titulky | motor vie: textové (SRT, ASS, WebVTT, MP4, teletext) posiela stránke, obrázkové (PGS z Blu-ray, VobSub z DVD, DVB z vysielania) kreslí sám. Ponuku robiť cez `prehravac::titulky::popis`, ktorý vynechá, čo motor nevie |
 | obraz | H.264 procesorom, aj prekladaný (1080i, 576i); H.264 a HEVC (8 aj 10 bitov) grafickou kartou overené na skutočnej karte 29. 12. 2026; iní výrobcovia a staršie karty ešte nie |
 
 Najkratší vzor zapojenia je `skuska-prehravania/src/okno.rs`, program používa `pc/okno/src/prehravac`.

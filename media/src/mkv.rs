@@ -4,6 +4,8 @@
 //!   súboru) – zhluky (`Cluster`) sa pri otvorení nečítajú.
 //! - Pakety idú v poradí súboru: `SimpleBlock` aj `BlockGroup`, lacing Xiph, EBML aj pevný, odstránenie hlavičky
 //!   (`ContentCompAlgo` 3), `DiscardPadding` (orezanie konca zvuku), zhluky s neznámou veľkosťou (živé toky).
+//! - Rámce zbalené **zlib** (`ContentCompAlgo` 0) sa rozbalia: mkvmerge tak ukladá obrázkové titulky (PGS, VobSub).
+//!   Rámec, ktorý sa rozbaliť nedá, sa vynechá.
 //! - Posun podľa `Cues`; bez nich delením intervalu so synchronizáciou na ID zhluku a kontrolou jeho času.
 //! - Poškodený zhluk sa preskočí – čítanie pokračuje ďalším nájdeným zhlukom a ďalšie pakety majú príznak
 //!   prerušenia. Nikdy pád, alokácie len po kontrole voči [`Limity`] a zvyšku súboru.
@@ -25,6 +27,7 @@ use crate::stopa::{
 use crate::zdroj::{Citac, ZdrojBajtov};
 use crate::znacky::{NAJVIAC_OBAL, Znacky};
 use crate::zvuk::RozlozenieKanalov;
+use orchidea_formaty::deflate::zlib_rozbal;
 use orchidea_jadro::{Chyba, Vysledok, Zlomok};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -78,6 +81,7 @@ mod id {
     pub const BIT_DEPTH: u32 = 0x6264;
     pub const CONTENT_ENCODINGS: u32 = 0x6D80;
     pub const CONTENT_ENCODING: u32 = 0x6240;
+    pub const CONTENT_ENCODING_SCOPE: u32 = 0x5032;
     pub const CONTENT_ENCODING_TYPE: u32 = 0x5033;
     pub const CONTENT_COMPRESSION: u32 = 0x5034;
     pub const CONTENT_COMP_ALGO: u32 = 0x4254;
@@ -291,6 +295,8 @@ struct StavStopy {
     cislo: u64,
     /// Bajty odstránené z hlavičky každého rámca (`ContentCompAlgo` 3) – vrátia sa pred rámec.
     hlavicka: Vec<u8>,
+    /// Rámce sú zbalené zlib (`ContentCompAlgo` 0).
+    zlib: bool,
     /// Predvolené trvanie rámca (ns).
     trvanie_ns: Option<u64>,
     /// Ďalší paket je po posune alebo poškodení.
@@ -801,6 +807,8 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
         let (mut frekvencia, mut vystupna, mut kanalov, mut bitov) = (8000.0f64, None, 1u64, None);
         let mut je_zvuk = false;
         let mut hlavicka = Vec::new();
+        // zbalené zlib: rámce a zvlášť konfigurácia kodeku
+        let (mut zlib, mut zlib_privat) = (false, false);
         let mut nepodporene = None;
         for prvok in prvky(d) {
             let (i, d) = prvok?;
@@ -838,6 +846,7 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
                         if i == id::CONTENT_ENCODING {
                             match citaj_kodovanie(d)? {
                                 Kodovanie::OdstranenaHlavicka(h) => hlavicka = h,
+                                Kodovanie::Zlib { ramce, privat } => (zlib, zlib_privat) = (ramce, privat),
                                 Kodovanie::Nepodporene(s) => nepodporene = Some(s),
                             }
                         }
@@ -862,7 +871,7 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
             0x11 => DruhStopy::Titulky,
             _ => stopa.druh,
         };
-        stopa.konfiguracia = privat;
+        stopa.konfiguracia = if zlib_privat { zlib_rozbal(&privat, NAJVIAC_PRIVAT)? } else { privat };
         stopa.meno = meno;
         stopa.jazyk = jazyk_bcp.or(jazyk).or_else(|| Some("eng".into()));
         stopa.predvolena = predvolena;
@@ -890,7 +899,7 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
                 bitov,
             });
         }
-        let stav = StavStopy { cislo, hlavicka, trvanie_ns, prerusenie: true, oneskorenie: 0 };
+        let stav = StavStopy { cislo, hlavicka, zlib, trvanie_ns, prerusenie: true, oneskorenie: 0 };
         Ok((stopa, stav))
     }
 
@@ -1048,9 +1057,17 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
                 (Some(o), Some(t)) => Some(o + t as u128),
                 _ => None,
             };
-            let mut data = Vec::with_capacity(self.stav[ix].hlavicka.len() + ramec.len());
-            data.extend_from_slice(&self.stav[ix].hlavicka);
-            data.extend_from_slice(ramec);
+            let data = if self.stav[ix].zlib {
+                let limit = usize::try_from(self.limity.prvok).unwrap_or(usize::MAX);
+                // jeden poškodený rámec nesmie zastaviť čítanie ostatných stôp
+                let Ok(d) = zlib_rozbal(ramec, limit) else {
+                    self.stav[ix].prerusenie = true;
+                    continue;
+                };
+                d
+            } else {
+                [&self.stav[ix].hlavicka, *ramec].concat()
+            };
             let mut paket = Paket {
                 stopa: ix,
                 data,
@@ -1083,17 +1100,26 @@ struct Skupina {
     orezanie_ns: Option<i64>,
 }
 
+/// Najväčšia rozbalená konfigurácia kodeku.
+const NAJVIAC_PRIVAT: usize = 16 << 20;
+
 enum Kodovanie {
     OdstranenaHlavicka(Vec<u8>),
+    /// Čo z dvojice rámce a konfigurácia kodeku je zbalené (`ContentEncodingScope`).
+    Zlib {
+        ramce: bool,
+        privat: bool,
+    },
     Nepodporene(String),
 }
 
 fn citaj_kodovanie(d: &[u8]) -> Vysledok<Kodovanie> {
-    let (mut typ, mut algo, mut nastavenie) = (0u64, 0u64, Vec::new());
+    let (mut typ, mut algo, mut rozsah, mut nastavenie) = (0u64, 0u64, 1u64, Vec::new());
     for prvok in prvky(d) {
         let (i, d) = prvok?;
         match i {
             id::CONTENT_ENCODING_TYPE => typ = uint(d)?,
+            id::CONTENT_ENCODING_SCOPE => rozsah = uint(d)?,
             id::CONTENT_COMPRESSION => {
                 for prvok in prvky(d) {
                     let (i, d) = prvok?;
@@ -1109,7 +1135,7 @@ fn citaj_kodovanie(d: &[u8]) -> Vysledok<Kodovanie> {
     }
     Ok(match (typ, algo) {
         (0, 3) => Kodovanie::OdstranenaHlavicka(nastavenie),
-        (0, 0) => Kodovanie::Nepodporene("komprimované zlib".into()),
+        (0, 0) => Kodovanie::Zlib { ramce: rozsah & 1 != 0, privat: rozsah & 2 != 0 },
         (0, _) => Kodovanie::Nepodporene("nepodporená kompresia".into()),
         _ => Kodovanie::Nepodporene("šifrované".into()),
     })

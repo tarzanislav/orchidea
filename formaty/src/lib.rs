@@ -19,6 +19,7 @@ pub mod priestor;
 pub mod qr;
 pub mod teletext;
 pub mod tiff;
+pub mod vobsub;
 pub mod webp;
 pub mod xmp;
 pub mod zmensenie;

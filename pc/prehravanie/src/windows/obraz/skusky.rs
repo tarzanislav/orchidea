@@ -24,7 +24,7 @@ fn titulky_v_snimke() {
     // plátno je dvakrát väčšie než obraz; ľavá polovica obrázka kryje, pravá je napoly priehľadná
     let argb = (0..32 * 16).map(|i| if i % 32 < 16 { 0xffff_0000 } else { 0x8000_0000 }).collect();
     let obrazky = vec![ObrazokPgs { x: 16, y: 32, sirka: 32, vyska: 16, argb }];
-    t.nastav(&ObrazoveTitulky { obrazky, platno: (128, 96), cez_obraz: false }).unwrap();
+    t.nastav(&ObrazoveTitulky { obrazky, platno: (128, 96), ulozenie: Default::default() }).unwrap();
     let b = body(&g, (64, 48), |c| {
         t.kresli(c, (64, 48));
         k.kresli(c, [0, 0, 64, 48], &p, None);

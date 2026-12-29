@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Titulky zo súboru: pakety stopy na udalosti s časom. Textové (aj teletext) kreslí stránka, slučka jej dá vždy najbližšie.
-//! Obrázkové (PGS z Blu-ray, DVB z vysielania) kreslí prehrávač priamo do snímky, ku ktorej patria.
+//! Obrázkové (PGS z Blu-ray, VobSub z DVD, DVB z vysielania) kreslí prehrávač priamo do snímky, ku ktorej patria.
 
 use super::teletext::Teletext;
-use crate::vystup::ObrazoveTitulky;
+use crate::vystup::{ObrazoveTitulky, Ulozenie};
 use orchidea_formaty::dvb_titulky::DekoderDvb;
 use orchidea_formaty::pgs::{DekoderPgs, Zobrazenie, segmenty_bloku};
 use orchidea_formaty::teletext::strana_titulkov;
+use orchidea_formaty::vobsub::DekoderVobSub;
 use orchidea_media::prehravanie::PaketTitulkov;
 use orchidea_media::stopa::{Kodek, Stopa};
 use orchidea_media::titulky::ass::{HlavickaAss, rozober_hlavicku};
@@ -55,6 +56,7 @@ pub fn popis(s: &Stopa) -> Option<(String, Option<String>)> {
 enum Dekoder {
     Pgs(Box<DekoderPgs>),
     Dvb(DekoderDvb),
+    Dvd(DekoderVobSub),
 }
 
 /// Zmena obrázkov v obraze.
@@ -68,21 +70,29 @@ struct Zmena {
 
 impl Dekoder {
     /// Zmeny z jedného paketu. Poškodené dáta sa vynechajú, ďalšia skupina začne odznova.
-    fn paket(&mut self, d: &[u8], od_ns: i64) -> Vec<Zmena> {
-        let zmena = |z: Zobrazenie, cez_obraz, do_ns| {
+    fn paket(&mut self, d: &[u8], od_ns: i64, trvanie_ns: Option<i64>) -> Vec<Zmena> {
+        let zmena = |z: Zobrazenie, ulozenie, do_ns| {
             let platno = (u32::from(z.video.0), u32::from(z.video.1));
-            Zmena { od_ns, titulky: ObrazoveTitulky { obrazky: z.obrazky, platno, cez_obraz }, do_ns }
+            Zmena { od_ns, titulky: ObrazoveTitulky { obrazky: z.obrazky, platno, ulozenie }, do_ns }
         };
         match self {
             Self::Pgs(p) => {
                 let segmenty = segmenty_bloku(d).unwrap_or_default().into_iter();
                 let skupiny = segmenty.filter_map(|(druh, d)| p.segment(druh, d, 0).ok().flatten());
-                skupiny.map(|z| zmena(z, false, None)).collect()
+                skupiny.map(|z| zmena(z, Ulozenie::Sirka, None)).collect()
             }
             Self::Dvb(p) => {
                 let strany = p.paket(d).into_iter();
                 let dokedy = |s: u8| Some(od_ns + i64::from(s.max(1)) * 1_000_000_000);
-                strany.map(|s| zmena(s.zobrazenie, true, dokedy(s.trva_s))).collect()
+                strany.map(|s| zmena(s.zobrazenie, Ulozenie::CelyObraz, dokedy(s.trva_s))).collect()
+            }
+            Self::Dvd(p) => {
+                // bez príkazu na zhasnutie platí trvanie z kontajnera
+                let dokedy = trvanie_ns.map(|t| od_ns.saturating_add(t));
+                let zmeny = p.paket(d).into_iter();
+                zmeny
+                    .map(|z| Zmena { od_ns: od_ns + z.po_ns, ..zmena(z.zobrazenie, Ulozenie::Dvd, dokedy) })
+                    .collect()
             }
         }
     }
@@ -102,7 +112,7 @@ pub struct StopaTitulkov {
 }
 
 impl StopaTitulkov {
-    /// `None` = tieto titulky prehrávač zatiaľ nevie (VobSub) alebo to nie sú titulky.
+    /// `None` = tieto titulky prehrávač nevie alebo to nie sú titulky.
     pub fn nova(index: usize, s: &Stopa) -> Option<Self> {
         let text = |ass: Option<HlavickaAss>, f| Druh::Text {
             udalosti: Box::new(Titulky::prazdne(f, ass.clone())),
@@ -117,6 +127,7 @@ impl StopaTitulkov {
             }
             Kodek::Pgs => obraz(Dekoder::Pgs(Box::default())),
             Kodek::DvbTitulky => obraz(Dekoder::Dvb(DekoderDvb::novy(&s.konfiguracia))),
+            Kodek::VobSub => obraz(Dekoder::Dvd(DekoderVobSub::novy(&s.konfiguracia))),
             // teletext bez strany s titulkami (len správy a program); bez zoznamu strán sa to ukáže, až keď príde
             _ if s.je_teletext()
                 && (s.konfiguracia.is_empty() || strana_titulkov(&s.konfiguracia).is_some()) =>
@@ -142,7 +153,12 @@ impl StopaTitulkov {
                 }
                 Druh::Teletext(x) => pribudlo |= x.paket(&p.data, od),
                 Druh::Obraz { dekoder, fronta, .. } => {
-                    fronta.extend(dekoder.paket(&p.data, od));
+                    let nove = dekoder.paket(&p.data, od, p.trvanie_ns);
+                    // zhasnutie naplánované až po ďalšom titulku by zhaslo ten
+                    if let Some(prva) = nove.first() {
+                        fronta.retain(|z| z.od_ns < prva.od_ns);
+                    }
+                    fronta.extend(nove);
                     let navyse = fronta.len().saturating_sub(NAJVIAC_OBRAZOV);
                     fronta.drain(..navyse);
                 }
@@ -196,6 +212,8 @@ impl StopaTitulkov {
                 match dekoder {
                     Dekoder::Pgs(p) => **p = DekoderPgs::novy(),
                     Dekoder::Dvb(p) => p.zabudni(),
+                    // každá jednotka je celá
+                    Dekoder::Dvd(_) => {}
                 }
                 fronta.clear();
                 *zmaz_ns = None;
@@ -236,7 +254,7 @@ mod skusky {
         t.pridaj(vec![paket(500, 40)], 100);
         t.posun();
         assert_eq!(t.zmena_obrazu(9_000), None);
-        assert!(StopaTitulkov::nova(0, &Stopa::nova(1, Kodek::VobSub, s.zakladna)).is_none());
+        assert!(StopaTitulkov::nova(0, &Stopa::nova(1, Kodek::Aac, s.zakladna)).is_none());
     }
 
     #[test]
@@ -255,10 +273,50 @@ mod skusky {
             data: strana.clone(),
         };
         t.pridaj(vec![paket(1), paket(2), paket(9)], 0);
-        let mut ukaz = |s: f64| t.zmena_obrazu((s * 1e9) as i64).map(|z| (z.obrazky.len(), z.cez_obraz));
+        let mut ukaz = |s: f64| {
+            t.zmena_obrazu((s * 1e9) as i64).map(|z| (z.obrazky.len(), z.ulozenie == Ulozenie::CelyObraz))
+        };
         assert_eq!([ukaz(0.9), ukaz(1.0), ukaz(1.5)], [None, Some((1, true)), None]);
         assert_eq!([ukaz(2.0), ukaz(3.5)], [Some((1, true)), None], "ďalšia strana čas predĺži");
         assert_eq!([ukaz(4.0), ukaz(8.0)], [Some((0, false)), None], "potom titulky raz zmiznú");
         assert_eq!(ukaz(20.0), Some((0, false)), "preskočená strana sa už neukáže");
+    }
+
+    /// Jednotka DVD s obrázkom 2 × 2 body; `zhasni` = kedy v jednotkách 1024/90000 s, inak bez príkazu na zhasnutie.
+    fn dvd(zhasni: Option<u16>) -> Vec<u8> {
+        let mut d = vec![0, 0, 0, 6, 0x90, 0x90];
+        d.extend([0, 0, 0, 6, 3, 0x32, 0x40, 4, 0xff, 0xf0, 5, 0, 0, 1, 0, 0, 1, 6, 0, 4, 0, 5, 1, 0xff]);
+        if let Some(z) = zhasni {
+            let kde = d.len() as u8;
+            d[9] = kde;
+            d.extend(z.to_be_bytes());
+            d.extend([0, kde, 2, 0xff]);
+        }
+        d[1] = d.len() as u8;
+        d
+    }
+
+    #[test]
+    fn titulky_dvd_zhasnu() {
+        const S: i64 = 1_000_000_000;
+        let mut s = Stopa::nova(3, Kodek::VobSub, Zlomok::novy(1, 1_000).unwrap());
+        s.konfiguracia = b"size: 720x576\npalette: 0, 1, 2, 3, ffffff\n".to_vec();
+        let mut t = StopaTitulkov::nova(0, &s).unwrap();
+        let paket = |od: i64, trvanie: Option<i64>, data| PaketTitulkov {
+            pts_ns: Some(od * S),
+            trvanie_ns: trvanie.map(|t| t * S),
+            data,
+        };
+        // príkaz po dvoch sekundách, trvanie z kontajnera, zhasnutie až po začiatku ďalšieho titulku
+        t.pridaj(vec![paket(1, None, dvd(Some(176))), paket(10, Some(4), dvd(None))], 0);
+        t.pridaj(vec![paket(20, None, dvd(Some(880))), paket(25, None, dvd(Some(880)))], 0);
+        let mut ukaz = |s: f64| t.zmena_obrazu((s * 1e9) as i64).map(|z| z.obrazky.len());
+        assert_eq!([ukaz(0.9), ukaz(1.0), ukaz(2.9), ukaz(3.1)], [None, Some(1), None, Some(0)]);
+        assert_eq!([ukaz(10.0), ukaz(13.9), ukaz(14.0)], [Some(1), None, Some(0)]);
+        assert_eq!([ukaz(20.0), ukaz(25.0), ukaz(30.1), ukaz(35.1)], [Some(1), Some(1), None, Some(0)]);
+        t.pridaj(vec![paket(40, None, dvd(None))], 0);
+        let z = t.zmena_obrazu(40 * S).unwrap();
+        assert_eq!((z.platno, z.ulozenie, z.obrazky[0].argb[0]), ((720, 576), Ulozenie::Dvd, 0xffff_ffff));
+        assert_eq!(popis(&s).unwrap().0, "VobSub");
     }
 }

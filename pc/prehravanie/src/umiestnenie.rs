@@ -102,6 +102,24 @@ pub fn miesto_vysielania(platno: (u32, u32), obraz: (u32, u32), [x, y, s, v]: [u
     [vodorovne(x), zvislo(y), vodorovne(s).max(1.0), zvislo(v).max(1.0)]
 }
 
+/// Ako [`miesto_titulkov`] pre DVD. Body DVD nie sú štvorcové: kým má film pôvodnú šírku, platia pre obe plátna rovnako.
+/// Prekódovaný film má body štvorcové, plátno je preto celá obrazovka 16 : 9 alebo 4 : 3 v strede jeho obrazu.
+pub fn miesto_dvd(platno: (u32, u32), obraz: (u32, u32), m: [u32; 4]) -> [f32; 4] {
+    /// orezané okraje a rozdiel medzi 720 a 704 bodmi
+    const ROVNAKA_SIRKA: u32 = 24;
+    if obraz.0.abs_diff(platno.0) <= ROVNAKA_SIRKA {
+        return miesto_titulkov(platno, obraz, m);
+    }
+    // užší než 1,45 : 1 je film pre starú obrazovku
+    let siroky = obraz.0 * 100 >= obraz.1 * 145;
+    let vyska = if siroky { obraz.0 * 9 / 16 } else { obraz.0 * 3 / 4 };
+    // v zvislom smere najprv na rovnaké body, aké má obraz
+    let zvislo = |a: u32| (f64::from(a) * f64::from(vyska) / f64::from(platno.1.max(1))).round() as u32;
+    let vodorovne = |a: u32| (f64::from(a) * f64::from(obraz.0) / f64::from(platno.0.max(1))).round() as u32;
+    let m = [vodorovne(m[0]), zvislo(m[1]), vodorovne(m[2]).max(1), zvislo(m[3]).max(1)];
+    miesto_titulkov((obraz.0, vyska), obraz, m)
+}
+
 /// Plynulý presun obrazu na nové miesto: na začiatku rýchlo, ku koncu spomalí.
 ///
 /// Stránka hýbe svojím ovládaním rovnako, keď použije `cubic-bezier(.333, 1, .667, 1)` – to je presne táto krivka.
@@ -191,6 +209,16 @@ mod skusky {
         assert_eq!(miesto_titulkov(hd, (1280, 720), [600, 900, 720, 90]), [400.0, 600.0, 480.0, 60.0]);
         // nezmyselné rozmery nespôsobia pád
         assert!((miesto_titulkov((0, 0), (100, 50), [9, 9, 4000, 10])[2] - 100.0).abs() < 0.01);
+        // DVD s pôvodnou šírkou: orezaný film, plátno v strede; okraje orezané po bokoch
+        let (pal, m) = ((720, 576), [200, 480, 320, 60]);
+        assert_eq!(miesto_dvd(pal, (720, 576), m), [200.0, 480.0, 320.0, 60.0]);
+        assert_eq!(miesto_dvd(pal, (720, 432), m), [200.0, 372.0, 320.0, 60.0], "z pásu do obrazu");
+        assert_eq!(miesto_dvd(pal, (704, 576), m)[0], 196.0);
+        // prekódovaný film 16 : 9: body sa roztiahnu do strán viac než do výšky
+        assert_eq!(miesto_dvd(pal, (1920, 1080), m), [533.0, 900.0, 853.0, 113.0]);
+        assert_eq!(miesto_dvd(pal, (1920, 800), m), [533.0, 687.0, 853.0, 113.0]);
+        // starý film 4 : 3
+        assert_eq!(miesto_dvd(pal, (1440, 1080), m), [400.0, 900.0, 640.0, 113.0]);
     }
 
     #[test]

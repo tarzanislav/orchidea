@@ -198,6 +198,7 @@ name = "orchidea-media"
 version = "0.1.0"
 dependencies = [
  "orchidea-aac-dekoder",
+ "orchidea-formaty",
  "orchidea-hevc",
  "orchidea-jadro",
  "orchidea-pomocky",
