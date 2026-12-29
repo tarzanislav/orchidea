@@ -274,6 +274,8 @@ pub struct DetailFilmu {
     pub ukazka: Option<String>,
     /// `info.country`
     pub krajina: Option<String>,
+    /// `info.o_name` – pôvodný názov **\[H\]**, dávajú ho len niektoré služby
+    pub povodny: Option<String>,
 }
 
 /// Rozloží podrobnosti filmu (`get_vod_info`); `id` = žiadané `vod_id` (ak `movie_data` chýba). Prázdne `info`
@@ -319,6 +321,7 @@ pub fn rozober_detail_filmu(odpoved: &[u8], id: u64) -> Result<DetailFilmu, Chyb
         pozadia: adresy(info, "backdrop_path"),
         ukazka: text(info, "youtube_trailer"),
         krajina: text(info, "country"),
+        povodny: text(info, "o_name"),
         film: f,
     })
 }

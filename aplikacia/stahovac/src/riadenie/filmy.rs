@@ -1,38 +1,34 @@
 //! **Filmy a seriály z IPTV pre nové rozhranie**: kategórie, zoznam po stranách s hľadaním a radením, plagáty, detail,
-//! označenia a pridanie do Na stiahnutie. Zoznamy a detaily berie [`crate::pracovnik`] (pamäť na disku 12 h).
+//! označenia a Na stiahnutie. Tvar odpovedí je v `pc/rozhranie/src/program/most.ts`.
 //!
-//! Každá odpoveď má `stav`: `nacitava` (rozhranie sa po udalosti spýta znova), `hotovo` alebo `chyba` s vetou pre
-//! človeka; po chybe sa server znova pýta, až keď príkaz nesie `znova`.
-//!
-//! Kľúče: `f<id>` film, `s<id>` seriál, `d<seriál>.<diel>` diel, `r<seriál>.<číslo>` celá séria. Adresa ani účet sa
-//! nikdy nevracajú.
+//! - Zoznamy a detaily berie [`crate::pracovnik`] (pamäť na disku 12 h). Príkaz na server nikdy nečaká: vráti
+//!   `nacitava` a po načítaní príde udalosť. Po chybe sa server znova pýta, až keď príkaz nesie `znova`.
+//! - Zo servera stačí jeden zoznam všetkých titulov; kategórie, počty, hľadanie aj radenie sú už z pamäte. Zoznam
+//!   jednej kategórie sa pýta, len keď služba celý zoznam nedá.
+//! - Kľúče: `f<id>` film, `s<id>` seriál, `d<seriál>.<diel>` diel, `r<seriál>.<číslo>` séria. Adresa ani účet sa
+//!   nikdy nevracajú.
 
 use super::Riadenie;
-use super::most::{adresa_obrazka, obj, volitelny};
+use super::most::{adresa_obrazka, obj, slovo_kinovny, volitelny};
 use super::udaje;
 use crate::katalog::{Diely, Film};
+use crate::kinovna::Hladac;
 use crate::pracovnik::{DetailTitulu, KlucObrazka, Poziadavka, TitulVod, ZiadostObrazka, subor_obrazka};
 use crate::rozhranie::text_chyby;
 use crate::tituly::Oznacenie;
 use lyra_iptv::{Chyba, DielXtream, bez_diakritiky};
 use lyra_stiahnutie::kniznica::{bez_znaciek_poskytovatela, nazov_a_rok};
 use orchidea_media::json::Json;
-use orchidea_tv::iptv::DruhVod;
+use orchidea_tv::iptv::{AkciaStahovania, DruhVod};
 use orchidea_tvprogram::stav_titulov::StavVPrograme;
 use orchidea_tvprogram::{Druh, Relacia};
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Najviac položiek v jednej odpovedi.
 const NAJVIAC_NARAZ: usize = 60;
 /// Koľko otvorených detailov sa pamätá.
 const NAJVIAC_DETAILOV: usize = 30;
-const SIRKA_PLAGATU: usize = 240;
-const SIRKA_POZADIA: usize = 960;
-/// Vlastné kategórie; ostatné majú označenie zo služby.
-const VSETKO: &str = "@vsetko";
-const OBLUBENE: &str = "@oblubene";
-const CHCEM: &str = "@chcem";
 
 type Vysledok = Result<Json, String>;
 
@@ -43,24 +39,44 @@ enum Stav<T> {
     Chyba(String),
 }
 
-/// Zoradený a vyhľadaný zoznam; ďalšie strany z neho len berú.
+/// Zoznam zo služby v jej poradí a počty titulov v kategóriách.
+#[derive(Debug)]
+struct Zoznam {
+    ids: Vec<u64>,
+    pocty: HashMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Moje {
+    Oblubene,
+    Chcem,
+    Rozpozerane,
+}
+
+/// Čo si človek v zozname vybral.
 #[derive(Debug, PartialEq, Eq)]
 struct Vyber {
     druh: DruhVod,
-    kategoria: String,
+    kategoria: Option<String>,
+    moje: Option<Moje>,
     hladat: String,
     radenie: String,
-    ids: Vec<u64>,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Filmy {
-    /// čísla titulov kategórie v poradí služby (`None` = všetky)
-    zoznamy: BTreeMap<(DruhVod, Option<String>), Stav<Vec<u64>>>,
+    /// zoznam všetkých titulov (`None`) alebo jednej kategórie
+    zoznamy: BTreeMap<(DruhVod, Option<String>), Stav<Zoznam>>,
     detaily: BTreeMap<(DruhVod, u64), Stav<DetailTitulu>>,
     poradie_detailov: Vec<(DruhVod, u64)>,
-    vyber: Option<Vyber>,
-    pub(super) chyba_kategorii: Option<String>,
+    /// zoradený a vyhľadaný zoznam; ďalšie strany z neho len berú
+    vyber: Option<(Vyber, Vec<u64>)>,
+    /// tituly označené „chcem vidieť“ a rozpozerané; platia pre jedno spojenie stavov
+    chcem: BTreeMap<DruhVod, (u64, Vec<u64>)>,
+    rozpozerane: BTreeMap<DruhVod, (u64, Vec<u64>)>,
+    /// obrázok na pozadí otvoreného detailu, ktorý ešte nie je na disku
+    pozadie: Option<ZiadostObrazka>,
+    chyba_kategorii: Option<String>,
 }
 
 impl Filmy {
@@ -68,10 +84,24 @@ impl Filmy {
         matches!(self.zoznamy.get(&(druh, kategoria.clone())), Some(Stav::Zadane))
     }
 
-    pub fn zoznam_prisiel(&mut self, druh: DruhVod, kategoria: Option<String>, r: Result<Vec<u64>, Chyba>) {
-        let s = r.map_or_else(|e| Stav::Chyba(text_chyby(&e)), Stav::Hotove);
+    pub fn zoznam_prisiel(
+        &mut self,
+        druh: DruhVod,
+        kategoria: Option<String>,
+        r: Result<Vec<TitulVod>, Chyba>,
+    ) {
+        let s = r.map(|v| {
+            let mut pocty = HashMap::new();
+            for k in v.iter().flat_map(TitulVod::kategorie) {
+                *pocty.entry(k.clone()).or_default() += 1;
+            }
+            Zoznam { ids: v.iter().map(TitulVod::id).collect(), pocty }
+        });
+        let s = s.map_or_else(|e| Stav::Chyba(text_chyby(&e)), Stav::Hotove);
         self.zoznamy.insert((druh, kategoria), s);
         self.vyber = None;
+        self.chcem.remove(&druh);
+        self.rozpozerane.remove(&druh);
     }
 
     pub fn caka_detail(&self, druh: DruhVod, id: u64) -> bool {
@@ -89,11 +119,47 @@ impl Filmy {
         }
     }
 
+    pub fn kategorie_neprisli(&mut self, chyba: String) {
+        self.chyba_kategorii = Some(chyba);
+    }
+
+    /// Kategórie sa nepodarilo načítať; filmy a seriály však účet mať môže.
+    pub fn chyba(&self) -> bool {
+        self.chyba_kategorii.is_some()
+    }
+
     fn detail(&self, druh: DruhVod, id: u64) -> Option<&DetailTitulu> {
         match self.detaily.get(&(druh, id)) {
             Some(Stav::Hotove(d)) => Some(d),
             _ => None,
         }
+    }
+
+    fn hotovy(&self, druh: DruhVod, kategoria: Option<&str>) -> Option<&Zoznam> {
+        match self.zoznamy.get(&(druh, kategoria.map(String::from))) {
+            Some(Stav::Hotove(z)) => Some(z),
+            _ => None,
+        }
+    }
+}
+
+/// Stav sťahovaní pre jednu odpoveď.
+struct Prace {
+    front: HashSet<String>,
+    ulohy: HashMap<String, (String, Option<f32>)>,
+}
+
+impl Prace {
+    fn pridaj(&self, v: &mut Vec<(&str, Json)>, kluc: &str) {
+        let uloha = self.ulohy.get(kluc);
+        let (stav, uloha) = if self.front.contains(kluc) {
+            ("front", None)
+        } else {
+            (if uloha.is_some() { "uloha" } else { "nic" }, uloha)
+        };
+        v.push(("stav", stav.into()));
+        v.push(("popis", volitelny(uloha.map(|u| u.0.as_str()))));
+        v.push(("podiel", desatinne(uloha.and_then(|u| u.1).map(f64::from))));
     }
 }
 
@@ -129,6 +195,30 @@ fn nazov_titulu(meno: &str, rok: Option<u32>) -> (String, Option<u32>) {
     (nazov, rok.or(z_mena))
 }
 
+fn plan_titulu(druh: DruhVod, id: u64) -> String {
+    match druh {
+        DruhVod::Filmy => format!("vod:film:{id}"),
+        // celý seriál sa nesťahuje jednou úlohou
+        DruhVod::Serialy => String::new(),
+    }
+}
+
+/// Mená oddelené čiarkou.
+fn mena(t: Option<&str>) -> Json {
+    let v = t.unwrap_or_default().split(',').map(str::trim).filter(|m| !m.is_empty());
+    Json::Pole(v.map(Json::from).collect())
+}
+
+/// TMDB má každý obrázok vo viacerých veľkostiach; stačí tá, ktorá sa zmestí na obrazovku.
+fn primerany_obrazok(adresa: &str, velkost: &str) -> String {
+    const TMDB: &str = "image.tmdb.org/t/p/";
+    let Some((zaciatok, zvysok)) = adresa.split_once(TMDB) else { return adresa.into() };
+    match zvysok.split_once('/') {
+        Some((_, subor)) if !subor.is_empty() => format!("{zaciatok}{TMDB}{velkost}/{subor}"),
+        _ => adresa.into(),
+    }
+}
+
 fn hodnotenie(t: &TitulVod) -> Option<f64> {
     let h = match t {
         TitulVod::Film(f) => f.hodnotenie,
@@ -159,18 +249,8 @@ fn desatinne(v: Option<f64>) -> Json {
     v.map_or(Json::Null, |x| super::most::desatinne(x as f32))
 }
 
-fn hotovo(mut v: Vec<(&str, Json)>) -> Json {
-    v.insert(0, ("stav", "hotovo".into()));
-    obj(v)
-}
-
-fn nehotovo(chyba: Option<&str>) -> Json {
-    let stav = if chyba.is_some() { "chyba" } else { "nacitava" };
-    obj(vec![("stav", stav.into()), ("chyba", volitelny(chyba))])
-}
-
-fn stavy_json(v: &mut Vec<(&str, Json)>, s: &StavVPrograme) {
-    v.push(("stiahnute", s.stiahnute.into()));
+fn stavy_json(v: &mut Vec<(&str, Json)>, s: &StavVPrograme, stiahnute: bool) {
+    v.push(("stiahnute", (s.stiahnute || stiahnute).into()));
     v.push(("stiahnute_inde", s.stiahnute_inde.into()));
     v.push(("pozrete", s.pozrete.into()));
     v.push(("chcem", s.chcem.into()));
@@ -199,106 +279,193 @@ impl Riadenie {
             return Err("Najprv pridaj IPTV.".into());
         }
         let text = |k: &str| j.kluc(k).and_then(Json::text).unwrap_or_default();
-        let ano = |k: &str| j.kluc(k).and_then(Json::logicka).unwrap_or(false);
+        let ano = |k: &str| j.kluc(k).and_then(Json::logicka);
         let cele = |k: &str| j.kluc(k).and_then(Json::cele).and_then(|x| usize::try_from(x).ok());
+        let znova = ano("znova").unwrap_or(false);
         let druh = || match text("druh").as_str() {
             "film" => Ok(DruhVod::Filmy),
             "serial" => Ok(DruhVod::Serialy),
             _ => Err("neznámy druh".to_string()),
         };
         let kluc = || Kluc::citaj(&text("kluc")).ok_or_else(|| "neznámy titul".to_string());
+        let titul = || match kluc()? {
+            Kluc::Titul(d, id) => Ok((d, id)),
+            _ => Err("neznámy titul".to_string()),
+        };
         match prikaz {
-            "vod_kategorie" => Ok(self.kategorie_vod(druh()?, ano("znova"))),
+            "vod_kategorie" => Ok(self.kategorie_vod(druh()?, znova)),
             "vod_zoznam" => {
                 let v = Vyber {
                     druh: druh()?,
-                    kategoria: Some(text("kategoria")).filter(|k| !k.is_empty()).unwrap_or(VSETKO.into()),
+                    kategoria: Some(text("kategoria")).filter(|k| !k.is_empty()),
+                    moje: match text("moje").as_str() {
+                        "" => None,
+                        "oblubene" => Some(Moje::Oblubene),
+                        "chcem" => Some(Moje::Chcem),
+                        "rozpozerane" => Some(Moje::Rozpozerane),
+                        _ => return Err("neznámy výber".into()),
+                    },
                     hladat: text("hladat").trim().to_string(),
                     radenie: text("radenie"),
-                    ids: Vec::new(),
                 };
                 let pocet = cele("pocet").unwrap_or(NAJVIAC_NARAZ).min(NAJVIAC_NARAZ);
-                Ok(self.zoznam_vod(v, cele("od").unwrap_or(0), pocet, ano("znova")))
+                self.zoznam_vod(v, cele("od").unwrap_or(0), pocet, znova)
             }
             "plagaty" => {
                 let kluce = j.kluc("kluce").map(Json::prvky).unwrap_or_default();
                 Ok(self.plagaty_vod(kluce.into_iter().filter_map(Json::text).collect()))
             }
-            "vod_detail" => match kluc()? {
-                Kluc::Titul(d, id) => Ok(self.detail_vod_json(d, id, ano("znova"))),
-                _ => Err("neznámy titul".into()),
-            },
-            "vod_oznac" => self.oznac_vod(&kluc()?, &text("co"), ano("ano")),
+            "vod_detail" => titul().and_then(|(d, id)| self.detail_vod_json(d, id, znova)),
+            "vod_pozadie" => titul().map(|(d, id)| self.pozadie_vod(d, id)),
+            "vod_oznac" => self.oznac_vod(&kluc()?, &text("co"), ano("ano").unwrap_or(false)),
+            "vod_stiahni" if ano("ano") == Some(false) => self.odober_vod(&kluc()?),
             "vod_stiahni" => self.stiahni_vod(&kluc()?),
             _ => Err("neznámy príkaz".into()),
         }
     }
 
-    fn kategorie_vod(&mut self, druh: DruhVod, znova: bool) -> Json {
-        let Some(u) = &self.vod_udaje else {
-            if let Some(e) = self.filmy.chyba_kategorii.as_deref().filter(|_| !znova) {
-                return nehotovo(Some(e));
-            }
+    /// Kategórie sa pýtajú na pozadí hneď po staniciach, aby rozhranie vedelo, či účet filmy a seriály má.
+    pub(super) fn ziadaj_kategorie_vod(&mut self) {
+        if self.vod_udaje.is_none() && !std::mem::replace(&mut self.vod_caka, true) {
             self.filmy.chyba_kategorii = None;
-            if !std::mem::replace(&mut self.vod_caka, true) {
-                self.pracovnik.poziadaj(Poziadavka::KategorieVod);
-            }
-            return nehotovo(None);
-        };
-        let v = if druh == DruhVod::Filmy { &u.kategorie_filmov } else { &u.kategorie_serialov };
-        // počet je známy, len keď sa zoznam kategórie už raz načítal
-        let pocet = |k: &str| match self.filmy.zoznamy.get(&(druh, Some(k.to_string()))) {
-            Some(Stav::Hotove(v)) => (v.len() as u64).into(),
-            _ => Json::Null,
-        };
-        let v = v.iter().map(|k| {
-            obj(vec![("id", k.id.as_str().into()), ("meno", k.meno.as_str().into()), ("pocet", pocet(&k.id))])
-        });
-        hotovo(vec![("kategorie", Json::Pole(v.collect()))])
+            self.pracovnik.poziadaj(Poziadavka::KategorieVod);
+        }
     }
 
-    fn zoznam_vod(&mut self, mut v: Vyber, od: usize, pocet: usize, znova: bool) -> Json {
-        // obľúbené a „chcem vidieť“ sa vyberajú zo všetkých titulov
-        let sluzby = Some(v.kategoria.clone()).filter(|k| !k.starts_with('@'));
-        let zdroj = (v.druh, sluzby);
-        match self.filmy.zoznamy.get(&zdroj) {
-            Some(Stav::Hotove(_)) => {}
-            Some(Stav::Zadane) => return nehotovo(None),
-            Some(Stav::Chyba(e)) if !znova => return nehotovo(Some(e)),
-            _ => {
-                let (druh, kategoria) = zdroj.clone();
-                self.filmy.zoznamy.insert(zdroj, Stav::Zadane);
-                self.pracovnik.poziadaj(Poziadavka::Polozky { druh, kategoria, oblubene: None });
-                return nehotovo(None);
-            }
-        }
-        // označenia sa menia, preto sa ich kategórie skladajú vždy znova
-        let rovnaky = self.filmy.vyber.as_ref().is_some_and(|x| {
-            (x.druh, &x.kategoria, &x.hladat, &x.radenie) == (v.druh, &v.kategoria, &v.hladat, &v.radenie)
-        });
-        if !rovnaky || matches!(v.kategoria.as_str(), OBLUBENE | CHCEM) {
-            v.ids = self.vyber_vod(&v);
-            self.filmy.vyber = Some(v);
-        }
-        let Some(v) = &self.filmy.vyber else { return nehotovo(None) };
-        let strana: Vec<Json> =
-            v.ids.iter().skip(od).take(pocet).filter_map(|id| self.polozka_vod_json(v.druh, *id)).collect();
-        hotovo(vec![("celkom", (v.ids.len() as u64).into()), ("polozky", Json::Pole(strana))])
+    /// Účet má filmy alebo seriály.
+    pub(super) fn ma_vod(&self) -> bool {
+        self.filmy.chyba()
+            || self
+                .vod_udaje
+                .as_ref()
+                .is_some_and(|u| !u.kategorie_filmov.is_empty() || !u.kategorie_serialov.is_empty())
     }
 
-    /// Čísla titulov podľa kategórie, hľadania a radenia.
-    fn vyber_vod(&self, v: &Vyber) -> Vec<u64> {
-        let sluzby = Some(v.kategoria.clone()).filter(|k| !k.starts_with('@'));
-        let Some(Stav::Hotove(ids)) = self.filmy.zoznamy.get(&(v.druh, sluzby)) else { return Vec::new() };
+    fn kategorie_vod(&mut self, druh: DruhVod, znova: bool) -> Json {
+        if znova || !self.filmy.chyba() {
+            self.ziadaj_kategorie_vod();
+        }
+        let chcem = self.oznacene_vod(druh, Moje::Chcem).len();
+        let rozpozerane = self.oznacene_vod(druh, Moje::Rozpozerane).len();
+        let oblubene = self.oznacene_vod(druh, Moje::Oblubene).len();
+        let zoznam = self.filmy.hotovy(druh, None);
+        // počty sú známe, až keď je zoznam všetkých titulov
+        let pocty = zoznam.map(|z| &z.pocty).filter(|p| !p.is_empty());
+        let kategorie = self.vod_udaje.iter().flat_map(|u| match druh {
+            DruhVod::Filmy => &u.kategorie_filmov,
+            DruhVod::Serialy => &u.kategorie_serialov,
+        });
+        let kategorie = kategorie.filter_map(|k| {
+            let pocet = pocty.map(|p| p.get(&k.id).copied().unwrap_or(0));
+            (pocet != Some(0)).then(|| {
+                obj(vec![
+                    ("id", k.id.as_str().into()),
+                    ("meno", k.meno.as_str().into()),
+                    ("pocet", pocet.map_or(Json::Null, Json::from)),
+                ])
+            })
+        });
+        let caka = self.vod_caka || self.filmy.caka_zoznam(druh, &None);
+        obj(vec![
+            ("nacitava", caka.into()),
+            ("vsetky", (zoznam.map_or(0, |z| z.ids.len()) as u64).into()),
+            ("kategorie", Json::Pole(kategorie.collect())),
+            ("oblubene", (oblubene as u64).into()),
+            ("chcem", (chcem as u64).into()),
+            ("rozpozerane", (rozpozerane as u64).into()),
+        ])
+    }
+
+    /// Z ktorého zoznamu služby sa vyberá: `None` = ešte sa načítava.
+    fn zdroj_vod(&mut self, v: &Vyber, znova: bool) -> Result<Option<Option<String>>, String> {
+        let mut kluce = vec![None];
+        // zoznam jednej kategórie len vtedy, keď služba celý nedá alebo v ňom kategórie neuvádza
+        kluce.extend(v.kategoria.clone().map(Some));
+        let mut chyba = String::new();
+        for k in kluce {
+            match self.filmy.zoznamy.get(&(v.druh, k.clone())) {
+                Some(Stav::Hotove(z)) if k.is_none() && v.kategoria.is_some() && z.pocty.is_empty() => {}
+                Some(Stav::Hotove(_)) => return Ok(Some(k)),
+                Some(Stav::Zadane) => return Ok(None),
+                Some(Stav::Chyba(e)) if !znova => chyba = e.clone(),
+                _ => {
+                    self.filmy.zoznamy.insert((v.druh, k.clone()), Stav::Zadane);
+                    self.pracovnik.poziadaj(Poziadavka::Polozky {
+                        druh: v.druh,
+                        kategoria: k,
+                        oblubene: None,
+                    });
+                    return Ok(None);
+                }
+            }
+        }
+        Err(chyba)
+    }
+
+    fn zoznam_vod(&mut self, v: Vyber, od: usize, pocet: usize, znova: bool) -> Vysledok {
+        let Some(zdroj) = self.zdroj_vod(&v, znova)? else {
+            return Ok(obj(vec![
+                ("nacitava", true.into()),
+                ("celkom", 0u64.into()),
+                ("polozky", Json::Pole(Vec::new())),
+            ]));
+        };
+        // označenia sa menia, preto sa ich zoznamy skladajú vždy znova
+        let hotovy = self.filmy.vyber.take().filter(|x| x.0 == v && v.moje.is_none());
+        let ids = hotovy.map_or_else(|| self.vyber_vod(&v, zdroj.as_deref()), |x| x.1);
+        let strana: Vec<u64> = ids.iter().skip(od).take(pocet).copied().collect();
+        let celkom = ids.len() as u64;
+        let prace = self.prace_vod();
+        let mut hladac = std::mem::take(&mut self.v_kinovni);
+        hladac.obnov(&self.kinovna.stav());
+        let polozka = |id: &u64| self.polozka_vod_json(v.druh, *id, &prace, &mut hladac).map(obj);
+        let polozky = strana.iter().filter_map(polozka).collect();
+        self.v_kinovni = hladac;
+        self.filmy.vyber = Some((v, ids));
+        Ok(obj(vec![("nacitava", false.into()), ("celkom", celkom.into()), ("polozky", Json::Pole(polozky))]))
+    }
+
+    /// Čísla titulov, ktoré si človek označil. Chcem vidieť a rozpozerané sa hľadajú medzi všetkými titulmi, preto sa
+    /// výsledok pamätá, kým sa stavy nezmenia.
+    fn oznacene_vod(&mut self, druh: DruhVod, co: Moje) -> Vec<u64> {
+        let Some(z) = self.filmy.hotovy(druh, None) else { return Vec::new() };
+        if co == Moje::Oblubene {
+            let ma = |id: &u64| self.tituly.contains_key(&(druh, *id));
+            return self.oblubene.ids(druh).into_iter().filter(ma).collect();
+        }
+        let platne = self.tituly_stav.spojenie();
+        let pamat = |f: &Filmy| match co {
+            Moje::Chcem => f.chcem.get(&druh).filter(|x| x.0 == platne).map(|x| x.1.clone()),
+            _ => f.rozpozerane.get(&druh).filter(|x| x.0 == platne).map(|x| x.1.clone()),
+        };
+        if let Some(v) = pamat(&self.filmy) {
+            return v;
+        }
+        let (mut chcem, mut rozpozerane) = (Vec::new(), Vec::new());
+        for id in &z.ids {
+            let s = self.stav_vod(druh, *id);
+            if s.chcem {
+                chcem.push(*id);
+            }
+            if s.rozpozerane.is_some() {
+                rozpozerane.push(*id);
+            }
+        }
+        self.filmy.chcem.insert(druh, (platne, chcem));
+        self.filmy.rozpozerane.insert(druh, (platne, rozpozerane));
+        pamat(&self.filmy).unwrap_or_default()
+    }
+
+    /// Čísla titulov podľa výberu, hľadania a radenia.
+    fn vyber_vod(&mut self, v: &Vyber, zdroj: Option<&str>) -> Vec<u64> {
+        let mut ids = match v.moje {
+            Some(m) => self.oznacene_vod(v.druh, m),
+            None => self.filmy.hotovy(v.druh, zdroj).map(|z| z.ids.clone()).unwrap_or_default(),
+        };
         let titul = |id: &u64| self.tituly.get(&(v.druh, *id));
-        let mut ids: Vec<u64> = match v.kategoria.as_str() {
-            // v poradí pridania, najnovšie prvé
-            OBLUBENE => {
-                self.oblubene.ids(v.druh).into_iter().rev().filter(|id| titul(id).is_some()).collect()
-            }
-            CHCEM => ids.iter().copied().filter(|id| self.stav_vod(v.druh, *id).chcem).collect(),
-            _ => ids.clone(),
-        };
+        if let (Some(k), None) = (&v.kategoria, zdroj) {
+            ids.retain(|id| titul(id).is_some_and(|t| t.kategorie().contains(k)));
+        }
         let slova: Vec<String> = bez_diakritiky(&v.hladat).split_whitespace().map(String::from).collect();
         if !slova.is_empty() {
             ids.retain(|id| {
@@ -310,7 +477,7 @@ impl Riadenie {
         match v.radenie.as_str() {
             "nazov" => ids.sort_by_cached_key(nazov),
             // bez času sú novšie tie s vyšším číslom
-            "nove" => ids.sort_by_key(|id| Reverse((titul(id).and_then(pridane), *id))),
+            "pridane" => ids.sort_by_key(|id| Reverse((titul(id).and_then(pridane), *id))),
             "rok" => ids
                 .sort_by_cached_key(|id| Reverse(titul(id).and_then(|t| nazov_titulu(t.meno(), t.rok()).1))),
             "hodnotenie" => ids
@@ -318,6 +485,10 @@ impl Riadenie {
             _ => {}
         }
         ids
+    }
+
+    fn prace_vod(&self) -> Prace {
+        Prace { front: self.navrh.iter().map(|p| p.zaznam.kluc()).collect(), ulohy: self.stavy_stahovania() }
     }
 
     fn relacia_vod(&self, druh: DruhVod, id: u64) -> Option<Relacia> {
@@ -335,108 +506,159 @@ impl Riadenie {
         self.relacia_vod(druh, id).map(|r| self.tituly_stav.stav(&r)).unwrap_or_default()
     }
 
-    fn polozka_vod_json(&self, druh: DruhVod, id: u64) -> Option<Json> {
-        let t = self.tituly.get(&(druh, id))?;
-        let (nazov, rok) = nazov_titulu(t.meno(), t.rok());
+    /// Údaje titulu spoločné pre zoznam aj detail.
+    fn polozka_vod_json(
+        &self,
+        druh: DruhVod,
+        id: u64,
+        prace: &Prace,
+        hladac: &mut Hladac,
+    ) -> Option<Vec<(&'static str, Json)>> {
+        let t = self.tituly.get(&(druh, id));
+        let d = self.filmy.detail(druh, id);
+        let u = d.map(udaje::udaje_detailu);
+        let r = self.relacia_vod(druh, id).or_else(|| d.map(relacia_detailu))?;
+        let kinovna = hladac.najdi(&r, self.nastavenia.kinovna()).map(slovo_kinovny);
+        let zaner = u.as_ref().and_then(|u| u.zaner.as_deref()).or(match t {
+            Some(TitulVod::Serial(s)) => s.zaner.as_deref(),
+            _ => None,
+        });
+        let znamka = t.and_then(hodnotenie).or(u.as_ref().and_then(|u| u.hodnotenie).map(f64::from));
+        let plagat = t.and_then(TitulVod::plagat).or(d.and_then(udaje::plagat_detailu)).is_some();
+        let plan = plan_titulu(druh, id);
         let mut v = vec![
             ("kluc", kluc_titulu(druh, id).into()),
-            ("nazov", nazov.into()),
-            ("meno_sluzby", t.meno().into()),
-            ("rok", cislo(rok)),
-            ("hodnotenie", desatinne(hodnotenie(t))),
-            ("plagat", t.plagat().is_some().into()),
+            ("druh", if druh == DruhVod::Filmy { "film" } else { "serial" }.into()),
+            ("nazov", r.nazov.as_str().into()),
+            ("rok", cislo(r.rok)),
+            ("zaner", volitelny(zaner)),
+            ("hodnotenie", desatinne(znamka)),
+            ("plagat", plagat.into()),
             ("oblubene", self.oblubene.tituly.contains(&(druh, id)).into()),
+            ("kinovna", volitelny(kinovna)),
         ];
-        stavy_json(&mut v, &self.stav_vod(druh, id));
-        Some(obj(v))
+        prace.pridaj(&mut v, &plan);
+        stavy_json(&mut v, &self.tituly_stav.stav(&r), self.tituly_stav.stiahnuta(&plan));
+        Some(v)
     }
 
-    /// Plagáty (kľúč titulu) a pozadia detailu (`pozadie:` a kľúč), ktoré sú na disku; ostatné sa začnú sťahovať.
-    /// Nahradia predošlý zoznam, takže čo už nevidno, sa nesťahuje.
+    /// Adresa obrázka vo veľkosti na obrazovku: plagát titulu alebo záber dielu.
+    fn obrazok_vod(&self, kluc: &Kluc) -> Option<ZiadostObrazka> {
+        let (adresa, velkost, kluc) = match kluc {
+            Kluc::Titul(druh, id) => {
+                let zoznam = self.tituly.get(&(*druh, *id)).and_then(TitulVod::plagat);
+                let detail = || self.filmy.detail(*druh, *id).and_then(udaje::plagat_detailu);
+                (zoznam.or_else(detail)?, "w342", KlucObrazka::Plagat(*druh, *id))
+            }
+            Kluc::Diel(s, id) => {
+                let DetailTitulu::Serial(d) = self.filmy.detail(DruhVod::Serialy, *s)? else { return None };
+                let diel = d.diely.iter().find(|d| d.id == *id)?;
+                (diel.obrazok.as_deref()?, "w300", KlucObrazka::Detail(DruhVod::Serialy, *s))
+            }
+            Kluc::Seria(..) => return None,
+        };
+        Some(ZiadostObrazka { kluc, adresa: primerany_obrazok(adresa, velkost), sirka: 0 })
+    }
+
+    /// Obrázky, ktoré sú na disku; ostatné sa začnú sťahovať. Nahradia predošlý zoznam, takže čo už nevidno, sa
+    /// nesťahuje.
     fn plagaty_vod(&mut self, kluce: Vec<String>) -> Json {
-        let priecinok = self.priecinok.join("pamat").join("obrazky");
         let (mut hotove, mut chybaju) = (Vec::new(), Vec::new());
-        for k in kluce.into_iter().take(2 * NAJVIAC_NARAZ) {
-            let na_pozadie = k.strip_prefix("pozadie:");
-            let Some(Kluc::Titul(druh, id)) = Kluc::citaj(na_pozadie.unwrap_or(&k)) else { continue };
-            let detail = self.filmy.detail(druh, id);
-            let zoznam = self.tituly.get(&(druh, id)).and_then(TitulVod::plagat);
-            let (adresa, kluc, sirka) = if na_pozadie.is_some() {
-                (detail.and_then(pozadie), KlucObrazka::Detail(druh, id), SIRKA_POZADIA)
-            } else {
-                let plagat = zoznam.or(detail.and_then(udaje::plagat_detailu));
-                (plagat, KlucObrazka::Plagat(druh, id), SIRKA_PLAGATU)
-            };
-            let Some(adresa) = adresa.map(String::from) else { continue };
-            let subor = subor_obrazka(&priecinok, &adresa);
-            match std::fs::read(&subor).ok().and_then(|b| adresa_obrazka(&b)) {
-                Some(d) => hotove.push((k, Json::from(d))),
-                None if subor.exists() => {}
-                None => chybaju.push(ZiadostObrazka { kluc, adresa, sirka }),
+        for k in kluce.into_iter().take(4 * NAJVIAC_NARAZ) {
+            let Some(z) = Kluc::citaj(&k).and_then(|k| self.obrazok_vod(&k)) else { continue };
+            match self.obrazok_z_disku(&z) {
+                Ok(Some(d)) => hotove.push((k, Json::from(d))),
+                Ok(None) => {}
+                Err(()) => chybaju.push(z),
             }
         }
+        chybaju.extend(self.filmy.pozadie.clone().filter(|z| self.obrazok_z_disku(z).is_err()));
         self.pracovnik.nastav_obrazky(chybaju);
         Json::Objekt(hotove)
     }
 
-    fn detail_vod_json(&mut self, druh: DruhVod, id: u64, znova: bool) -> Json {
+    /// `Err` = na disku ešte nie je, `Ok(None)` = súbor nie je obrázok.
+    pub(super) fn obrazok_z_disku(&self, z: &ZiadostObrazka) -> Result<Option<String>, ()> {
+        let subor = subor_obrazka(&self.priecinok.join("pamat").join("obrazky"), &z.adresa);
+        std::fs::read(&subor).map(|b| adresa_obrazka(&b)).map_err(|_| ())
+    }
+
+    fn pozadie_vod(&mut self, druh: DruhVod, id: u64) -> Json {
+        let adresa = self.filmy.detail(druh, id).and_then(pozadie);
+        let z = adresa.map(|a| ZiadostObrazka {
+            kluc: KlucObrazka::Detail(druh, id),
+            adresa: primerany_obrazok(a, "w1280"),
+            sirka: 0,
+        });
+        let obrazok = match &z {
+            None => Ok(None),
+            Some(z) => self.obrazok_z_disku(z),
+        };
+        if let (Err(()), Some(z)) = (&obrazok, &z) {
+            self.pracovnik.pridaj_obrazky(vec![z.clone()]);
+        }
+        self.filmy.pozadie = z.filter(|_| obrazok.is_err());
+        obj(vec![
+            ("nacitava", obrazok.is_err().into()),
+            ("obrazok", volitelny(obrazok.ok().flatten().as_deref())),
+        ])
+    }
+
+    fn detail_vod_json(&mut self, druh: DruhVod, id: u64, znova: bool) -> Vysledok {
         match self.filmy.detaily.get(&(druh, id)) {
-            Some(Stav::Hotove(d)) => self.udaje_detailu_json(druh, id, d),
-            Some(Stav::Zadane) => nehotovo(None),
-            Some(Stav::Chyba(e)) if !znova => nehotovo(Some(e)),
+            Some(Stav::Hotove(_)) => {}
+            Some(Stav::Zadane) => return Ok(obj(vec![("nacitava", true.into())])),
+            Some(Stav::Chyba(e)) if !znova => return Err(e.clone()),
             _ => {
                 self.filmy.detaily.insert((druh, id), Stav::Zadane);
                 self.pracovnik.poziadaj(Poziadavka::Detail(druh, id));
-                nehotovo(None)
+                return Ok(obj(vec![("nacitava", true.into())]));
             }
         }
-    }
-
-    fn udaje_detailu_json(&self, druh: DruhVod, id: u64, d: &DetailTitulu) -> Json {
+        let mut hladac = std::mem::take(&mut self.v_kinovni);
+        hladac.obnov(&self.kinovna.stav());
+        let prace = self.prace_vod();
+        let zle = || "titul v zozname už nie je".to_string();
+        let polozka = self.polozka_vod_json(druh, id, &prace, &mut hladac);
+        self.v_kinovni = hladac;
+        let mut v = polozka.ok_or_else(zle)?;
+        let d = self.filmy.detail(druh, id).ok_or_else(zle)?;
         let u = udaje::udaje_detailu(d);
-        let (nazov, rok) = nazov_titulu(&u.nazov, u.rok);
-        let mut v = vec![
-            ("kluc", kluc_titulu(druh, id).into()),
-            ("nazov", nazov.as_str().into()),
-            ("meno_sluzby", u.nazov.as_str().into()),
-            ("rok", cislo(rok)),
-            ("dlzka_min", cislo(u.trvanie_min)),
-            ("zaner", volitelny(u.zaner.as_deref())),
-            ("hodnotenie", desatinne(u.hodnotenie.map(f64::from))),
+        let (povodny, dlzka, krajina, serie) = match d {
+            DetailTitulu::Film(f) => (f.povodny.as_deref(), f.trvanie_s, f.krajina.as_deref(), Vec::new()),
+            DetailTitulu::Serial(s) => {
+                let r = self.relacia_vod(druh, id).unwrap_or_else(|| relacia_detailu(d));
+                let serie = s.serie().into_iter().map(|n| self.seria_json(id, n, s, &r, &prace));
+                (None, None, None, serie.collect())
+            }
+        };
+        v.extend([
+            ("nacitava", false.into()),
+            ("povodny", volitelny(povodny)),
             ("opis", volitelny(u.popis.as_deref())),
+            ("dlzka_s", cislo(dlzka)),
+            ("krajina", volitelny(krajina)),
             ("rezia", volitelny(u.reziser.as_deref())),
-            ("herci", volitelny(u.herci.as_deref())),
-            ("plagat", u.plagat.into()),
+            ("herci", mena(u.herci.as_deref())),
             ("pozadie", pozadie(d).is_some().into()),
-            ("oblubene", self.oblubene.tituly.contains(&(druh, id)).into()),
-        ];
-        let r = self.relacia_vod(druh, id).unwrap_or_else(|| relacia_detailu(d));
-        stavy_json(&mut v, &self.tituly_stav.stav(&r));
-        if let DetailTitulu::Film(f) = d {
-            v.push(("krajina", volitelny(f.krajina.as_deref())));
-            v.push(("v_rade", self.v_navrhu_alebo_rade(&format!("vod:film:{id}")).into()));
-        }
-        if let DetailTitulu::Serial(s) = d {
-            v.push((
-                "serie",
-                Json::Pole(s.serie().into_iter().map(|n| self.seria_json(id, n, s, &r)).collect()),
-            ));
-        }
-        hotovo(v)
+            ("serie", Json::Pole(serie)),
+        ]);
+        Ok(obj(v))
     }
 
-    fn seria_json(&self, serial: u64, n: u32, s: &Diely, r: &Relacia) -> Json {
-        let diely = s.diely.iter().filter(|d| d.sezona == n).map(|d| {
+    fn seria_json(&self, serial: u64, n: u32, s: &Diely, r: &Relacia, prace: &Prace) -> Json {
+        let diely = s.diely.iter().filter(|d| d.sezona == n).enumerate().map(|(i, d)| {
+            let plan = plan_dielu(d);
             let mut v = vec![
                 ("kluc", format!("d{serial}.{}", d.id).into()),
-                ("cislo", cislo(d.cislo)),
-                ("nazov", d.meno.as_str().into()),
-                ("dlzka_min", cislo(d.trvanie_s.map(|x| x.div_ceil(60)))),
+                ("cislo", u64::from(d.cislo.unwrap_or(i as u32 + 1)).into()),
+                ("nazov", volitelny(Some(d.meno.trim()).filter(|m| !m.is_empty()))),
+                ("dlzka_s", cislo(d.trvanie_s)),
                 ("opis", volitelny(d.popis.as_deref())),
-                ("datum", volitelny(d.datum.as_deref())),
-                ("v_rade", self.v_navrhu_alebo_rade(&format!("vod:diel:{}", d.id)).into()),
+                ("obrazok", d.obrazok.is_some().into()),
             ];
-            stavy_json(&mut v, &self.tituly_stav.stav(&relacia_dielu(r, d)));
+            prace.pridaj(&mut v, &plan);
+            stavy_json(&mut v, &self.stav_dielu(r, d), self.tituly_stav.stiahnuta(&plan));
             obj(v)
         });
         obj(vec![
@@ -444,6 +666,10 @@ impl Riadenie {
             ("cislo", n.into()),
             ("diely", Json::Pole(diely.collect())),
         ])
+    }
+
+    fn stav_dielu(&self, serial: &Relacia, d: &DielXtream) -> StavVPrograme {
+        relacia_dielu(serial, d).map(|r| self.tituly_stav.stav(&r)).unwrap_or_default()
     }
 
     fn oznac_vod(&mut self, kluc: &Kluc, co: &str, ano: bool) -> Vysledok {
@@ -472,11 +698,15 @@ impl Riadenie {
             }
             Kluc::Diel(s, id) => {
                 let (r, diely) = serial(self, *s).ok_or_else(zle)?;
-                diely.iter().filter(|d| d.id == *id).map(|d| relacia_dielu(&r, d)).collect()
+                let d = diely.iter().find(|d| d.id == *id).ok_or_else(zle)?;
+                vec![
+                    relacia_dielu(&r, d)
+                        .ok_or("Služba pri tomto dieli neuvádza číslo, preto sa nedá označiť.")?,
+                ]
             }
             Kluc::Seria(s, n) => {
                 let (r, diely) = serial(self, *s).ok_or_else(zle)?;
-                diely.iter().filter(|d| d.sezona == *n).map(|d| relacia_dielu(&r, d)).collect()
+                diely.iter().filter(|d| d.sezona == *n).filter_map(|d| relacia_dielu(&r, d)).collect()
             }
         };
         // bez roka aj čísla TMDB by sa označenie nedalo k titulu priradiť
@@ -491,46 +721,68 @@ impl Riadenie {
         Ok(Json::Null)
     }
 
-    /// Film, diel, séria alebo celý seriál do Na stiahnutie; vráti, koľko položiek pribudlo.
-    fn stiahni_vod(&mut self, kluc: &Kluc) -> Vysledok {
-        let pridane = match kluc {
-            Kluc::Titul(DruhVod::Filmy, id) => {
-                let f =
-                    match (self.filmy.detail(DruhVod::Filmy, *id), self.tituly.get(&(DruhVod::Filmy, *id))) {
-                        (Some(DetailTitulu::Film(f)), _) => {
-                            let Film { film, .. } = &**f;
-                            film.clone()
-                        }
-                        (_, Some(TitulVod::Film(f))) => f.clone(),
-                        _ => return Err("film v zozname už nie je".into()),
-                    };
-                usize::from(self.zarad_film(&f))
-            }
-            Kluc::Titul(DruhVod::Serialy, s) | Kluc::Diel(s, _) | Kluc::Seria(s, _) => {
-                let Some(DetailTitulu::Serial(d)) = self.filmy.detail(DruhVod::Serialy, *s) else {
-                    return Err("Najprv otvor seriál, aby program poznal jeho diely.".into());
-                };
-                let diely: Vec<DielXtream> = d
-                    .diely
-                    .iter()
-                    .filter(|x| match kluc {
-                        Kluc::Diel(_, id) => x.id == *id,
-                        Kluc::Seria(_, n) => x.sezona == *n,
-                        Kluc::Titul(..) => true,
-                    })
-                    .cloned()
-                    .collect();
-                let serial = d.serial.clone();
-                diely.iter().filter(|x| self.zarad_diel_ticho(&serial, x)).count()
-            }
+    /// Diely, ktoré kľúč označuje, a meno seriálu.
+    fn diely_vod(&self, kluc: &Kluc) -> Result<(String, Vec<DielXtream>), String> {
+        let (Kluc::Titul(_, s) | Kluc::Diel(s, _) | Kluc::Seria(s, _)) = kluc;
+        let Some(DetailTitulu::Serial(d)) = self.filmy.detail(DruhVod::Serialy, *s) else {
+            return Err("Najprv otvor seriál, aby program poznal jeho diely.".into());
         };
-        self.hlasenie = Some(match pridane {
-            0 => "Už je v Na stiahnutie alebo v Sťahovaní.".into(),
-            1 => "Pridané do Na stiahnutie.".into(),
-            n => format!("Pridané do Na stiahnutie: {n} dielov."),
-        });
+        let patri = |x: &&DielXtream| match kluc {
+            Kluc::Diel(_, id) => x.id == *id,
+            Kluc::Seria(_, n) => x.sezona == *n,
+            Kluc::Titul(..) => true,
+        };
+        Ok((d.serial.clone(), d.diely.iter().filter(patri).cloned().collect()))
+    }
+
+    /// Film, diel, séria alebo celý seriál do Na stiahnutie; vráti, koľko položiek pribudlo. Zo série len diely, ktoré
+    /// ešte stiahnuté nie sú.
+    fn stiahni_vod(&mut self, kluc: &Kluc) -> Vysledok {
+        let pridane = if let Kluc::Titul(DruhVod::Filmy, id) = kluc {
+            let f = match (self.filmy.detail(DruhVod::Filmy, *id), self.tituly.get(&(DruhVod::Filmy, *id))) {
+                (Some(DetailTitulu::Film(f)), _) => {
+                    let Film { film, .. } = &**f;
+                    film.clone()
+                }
+                (_, Some(TitulVod::Film(f))) => f.clone(),
+                _ => return Err("film v zozname už nie je".into()),
+            };
+            usize::from(self.zarad_film(&f))
+        } else {
+            let (serial, mut diely) = self.diely_vod(kluc)?;
+            if !matches!(kluc, Kluc::Diel(..)) {
+                let (Kluc::Titul(_, id) | Kluc::Diel(id, _) | Kluc::Seria(id, _)) = kluc;
+                let r = self.relacia_vod(DruhVod::Serialy, *id);
+                diely.retain(|d| {
+                    let zname = r.as_ref().is_some_and(|r| self.stav_dielu(r, d).stiahnute);
+                    !zname && !self.tituly_stav.stiahnuta(&plan_dielu(d))
+                });
+            }
+            diely.iter().filter(|x| self.zarad_diel_ticho(&serial, x)).count()
+        };
+        // čo sa stalo, povie rozhranie pri tlačidle
+        self.hlasenie = (pridane == 0).then(|| "Už je v Na stiahnutie alebo v Sťahovaní.".into());
+        self.zmena = true;
         Ok((pridane as u64).into())
     }
+
+    fn odober_vod(&mut self, kluc: &Kluc) -> Vysledok {
+        let plany: Vec<String> = match kluc {
+            Kluc::Titul(DruhVod::Filmy, id) => vec![plan_titulu(DruhVod::Filmy, *id)],
+            _ => self.diely_vod(kluc)?.1.iter().map(plan_dielu).collect(),
+        };
+        for p in plany {
+            if let Some(i) = self.navrh.iter().position(|x| x.zaznam.kluc() == p) {
+                self.akcia_navrhu(i + 1, AkciaStahovania::Odobrat);
+            }
+        }
+        self.hlasenie = None;
+        Ok(Json::Null)
+    }
+}
+
+fn plan_dielu(d: &DielXtream) -> String {
+    format!("vod:diel:{}", d.id)
 }
 
 /// Titul, ktorý v zoznamoch nie je, podľa jeho detailu.
@@ -544,6 +796,7 @@ fn relacia_detailu(d: &DetailTitulu) -> Relacia {
     ako_relacia(druh, &nazov, rok, tmdb)
 }
 
-fn relacia_dielu(serial: &Relacia, d: &DielXtream) -> Relacia {
-    Relacia { seria: Some(d.sezona), cast: d.cislo, ..serial.clone() }
+/// Diel ako relácia; bez čísla by platil za celý seriál, preto `None`.
+fn relacia_dielu(serial: &Relacia, d: &DielXtream) -> Option<Relacia> {
+    d.cislo.map(|c| Relacia { seria: Some(d.sezona), cast: Some(c), ..serial.clone() })
 }

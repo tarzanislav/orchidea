@@ -57,6 +57,7 @@ pub struct Tituly {
     nezapisane: bool,
     /// zvýši sa pri každej zmene našich stavov
     verzia: u64,
+    spojenie: u64,
 }
 
 /// Náhodné označenie tohto programu na tomto počítači.
@@ -116,6 +117,7 @@ impl Tituly {
             neulozene: false,
             nezapisane: true,
             verzia: 0,
+            spojenie: 0,
         };
         t.spoj();
         t
@@ -132,7 +134,13 @@ impl Tituly {
         self.zmenene();
     }
 
+    /// Mení sa s každou zmenou spojených stavov.
+    pub fn spojenie(&self) -> u64 {
+        self.spojenie
+    }
+
     fn spoj(&mut self) {
+        self.spojenie += 1;
         let v: Vec<&Subor> = std::iter::once(&self.nase).chain(&self.cudzie).collect();
         self.spojene = Spojene::s_webom(&v, &self.web);
     }

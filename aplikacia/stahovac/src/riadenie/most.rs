@@ -135,9 +135,8 @@ impl Riadenie {
                 Ok(Json::Null)
             }
             "loga" => Ok(self.most_loga(j)),
-            p @ ("vod_kategorie" | "vod_zoznam" | "plagaty" | "vod_detail" | "vod_oznac" | "vod_stiahni") => {
-                self.prikaz_filmov(p, j)
-            }
+            p @ ("vod_kategorie" | "vod_zoznam" | "plagaty" | "vod_detail" | "vod_pozadie" | "vod_oznac"
+            | "vod_stiahni") => self.prikaz_filmov(p, j),
             "odporucania" => Ok(self.most_odporucania()),
             // čitatelia verejných stránok bežia v rozhraní: povedia, čo vedia, a dostanú, čo je stiahnuté
             "stranky" => {
@@ -279,6 +278,7 @@ impl Riadenie {
             ("stranky", (self.verejne_stranky.cakaju().len() as u64).into()),
             ("stranky_nejdu", self.verejne_stranky.nejde().into()),
             ("stlmit_pozrete", self.nastavenia.stlmit_pozrete.into()),
+            ("vod", (self.ucet.is_some() && self.ma_vod()).into()),
             // zoznam z Večernice sa zmenil: rozhranie si stanice načíta znova
             (
                 "moje_stanice",
@@ -486,12 +486,11 @@ impl Riadenie {
         for k in kluce {
             let Ok(i) = self.most_stanica(&k) else { continue };
             let Some(adresa) = self.stanice[i].logo.clone() else { continue };
-            let subor =
-                crate::pracovnik::subor_obrazka(&self.priecinok.join("pamat").join("obrazky"), &adresa);
-            match std::fs::read(&subor).ok().and_then(|b| adresa_obrazka(&b)) {
-                Some(d) => hotove.push((k, Json::from(d))),
-                None if subor.exists() => {}
-                None => chybaju.push(ZiadostObrazka { kluc: KlucObrazka::Logo(i), adresa, sirka: 64 }),
+            let z = ZiadostObrazka { kluc: KlucObrazka::Logo(i), adresa, sirka: 0 };
+            match self.obrazok_z_disku(&z) {
+                Ok(Some(d)) => hotove.push((k, Json::from(d))),
+                Ok(None) => {}
+                Err(()) => chybaju.push(z),
             }
         }
         self.pracovnik.nastav_obrazky(chybaju);

@@ -3,7 +3,7 @@
   import { untrack } from 'svelte'
   import Ikona from '../komponenty/Ikona.svelte'
   import { trvanie } from '../lib/slovnik'
-  import { prikaz, type VodDiel, type VodPodrobne, type VodTitul } from './most'
+  import { prikaz, type VodDetail, type VodDiel, type VodPodrobne, type VodPozadie, type VodTitul } from './most'
   import { app, oznam, urob, vKinovni } from './stav.svelte'
   import { plagaty, vod } from './vod.svelte'
   let { zaklad, spat }: { zaklad: VodTitul; spat: () => void } = $props()
@@ -15,13 +15,22 @@
   const seria = $derived(p?.serie.find((s) => s.cislo === vybrana) ?? p?.serie.find((s) => s.diely.some((d) => !d.pozrete)) ?? p?.serie[0])
   const udaje = $derived([t.rok, p?.dlzka_s && !serial ? minuty(p.dlzka_s) : null, serial && p ? pocetSerii(p.serie.length) : null, t.zaner, p?.krajina].filter(Boolean) as string[])
   function pocetSerii(n: number) { return `${n} ${n === 1 ? 'séria' : n > 1 && n < 5 ? 'série' : 'sérií'}` }
-  async function nacitaj() {
+  let caka = false
+  async function nacitaj(znova = false) {
     chyba = ''
     try {
-      p = await prikaz<VodPodrobne>('vod_detail', { kluc: zaklad.kluc })
-      if (p.pozadie && !pozadie) pozadie = (await prikaz<{ obrazok: string | null }>('vod_pozadie', { kluc: zaklad.kluc })).obrazok ?? ''
-    } catch (e) { chyba = (e as Error).message }
+      const o = await prikaz<VodDetail>('vod_detail', { kluc: zaklad.kluc, znova })
+      caka = o.nacitava
+      if (o.nacitava) return
+      p = o
+      if (!p.pozadie || pozadie) return
+      const q = await prikaz<VodPozadie>('vod_pozadie', { kluc: zaklad.kluc })
+      pozadie = q.obrazok ?? ''
+      caka = q.nacitava
+    } catch (e) { chyba = (e as Error).message; caka = false }
   }
+  /* Každá udalosť programu obnoví sťahovanie; podľa toho sa dopýta na to, čo ešte neprišlo. */
+  $effect(() => { void app.stahovanie; untrack(() => { if (caka) void nacitaj() }) })
   const odtlacok = $derived(JSON.stringify([app.stahovanie?.navrh.map((x) => x.kluc), app.stahovanie?.ulohy.map((u) => [u.id, u.stav])]))
   $effect(() => { void odtlacok; untrack(() => void nacitaj()) })
   $effect(() => { const k = [...(t.plagat ? [t.kluc] : []), ...(seria?.diely.filter((d) => d.obrazok).map((d) => d.kluc) ?? [])]; untrack(() => void plagaty(k)) })
@@ -50,7 +59,7 @@
         {#if p?.povodny && p.povodny !== t.nazov}<p class="orig">{p.povodny}</p>{/if}
         <p class="udaje">{#if t.hodnotenie}<span class="hv"><Ikona meno="plna" v={17} />{t.hodnotenie.toLocaleString('sk', { maximumFractionDigits: 1 })}</span>{/if}{#each udaje as u (u)}<span>{u}</span>{/each}</p>
         {#if t.kinovna}<p class="mam"><Ikona meno="film" v={17} />{vKinovni(t.kinovna)}</p>{/if}
-        {#if chyba && !p}<p class="zle">{chyba} <button class="odkaz" onclick={nacitaj}>Skúsiť znova</button></p>{:else if !p}<p class="popis bezi">Načítavam podrobnosti …</p>{:else if p.opis}<p class="popis">{p.opis}</p>{:else}<p class="popis tlmene">Opis k tomuto titulu zdroj nemá.</p>{/if}
+        {#if chyba && !p}<p class="zle">{chyba} <button class="odkaz" onclick={() => nacitaj(true)}>Skúsiť znova</button></p>{:else if !p}<p class="popis bezi">Načítavam podrobnosti …</p>{:else if p.opis}<p class="popis">{p.opis}</p>{:else}<p class="popis tlmene">Opis k tomuto titulu zdroj nemá.</p>{/if}
         <div class="tl-rad">
           {#if !serial}{@render tlacidlo(t, t.nazov)}{/if}
           {@render prepinac('pozrete', t.pozrete, 'Pozreté', t.pozrete ? 'Označiť ako nepozreté' : 'Označiť ako pozreté', t.pozrete ? 'fajka' : 'oko')}

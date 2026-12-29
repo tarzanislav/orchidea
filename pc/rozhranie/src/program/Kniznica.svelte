@@ -100,7 +100,7 @@
           </div>
         </div>
       {:else}<div class="prazdno">
-        {#if k.chyba}<Kresba meno="bez-internetu" v={170} /><p>{k.chyba}</p><button class="tl" onclick={() => { void nacitajKategorie(druh); vyberZ(druh, {}) }}>Skúsiť znova</button>
+        {#if k.chyba}<Kresba meno="bez-internetu" v={170} /><p>{k.chyba}</p><button class="tl" onclick={() => { void nacitajKategorie(druh, true); vyberZ(druh, {}, true) }}>Skúsiť znova</button>
         {:else if k.celkom === null || k.nacitava}<Kresba meno="nacitavam-program" v={170} /><p class="bezi">Načítavam {druh === 'film' ? 'filmy' : 'seriály'} …</p>
         {:else if k.hladat.trim()}<Kresba meno="nic-sa-nenaslo" v={170} /><p>Taký {druh === 'film' ? 'film' : 'seriál'} tu nie je. Skús kratšie slovo.</p><button class="tl" onclick={() => vyber({})}>Zobraziť všetko</button>
         {:else}<Kresba meno={k.moje === 'oblubene' ? 'oblubene-prazdne' : 'zoznam-prazdny'} v={170} /><p>Tu zatiaľ nič nie je.</p><button class="tl" onclick={() => vyber({})}>Zobraziť všetko</button>{/if}

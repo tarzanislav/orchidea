@@ -12,17 +12,18 @@ export const vod = $state({ film: nova(), serial: nova(), plagaty: {} as Record<
 /** Každý nový výber má svoje číslo; odpoveď na starší sa zahodí. */
 const vyber = { film: 0, serial: 0 }
 const bezi = new Set<string>()
-async function strana(d: DruhVod, n: number) {
+/** `znova` = človek stlačil Skúsiť znova; bez toho sa program po chybe servera sám nepýta. */
+async function strana(d: DruhVod, n: number, znova = false) {
   const k = vod[d], v = vyber[d], id = `${d} ${v} ${n}`
   if (bezi.has(id)) return
   bezi.add(id)
   try {
-    const o = await prikaz<VodZoznam>('vod_zoznam', { druh: d, kategoria: k.kategoria, moje: k.moje, hladat: k.hladat.trim(), radenie: k.radenie, od: n * STRANA, pocet: STRANA })
+    const o = await prikaz<VodZoznam>('vod_zoznam', { druh: d, kategoria: k.kategoria, moje: k.moje, hladat: k.hladat.trim(), radenie: k.radenie, od: n * STRANA, pocet: STRANA, znova })
     if (v !== vyber[d]) return
     Object.assign(k, { celkom: o.celkom, nacitava: o.nacitava, chyba: '' })
     k.strany[n] = o.polozky
   } catch (e) {
-    if (v === vyber[d]) k.chyba = (e as Error).message
+    if (v === vyber[d]) Object.assign(k, { chyba: (e as Error).message, nacitava: false })
   } finally {
     bezi.delete(id)
   }
@@ -34,14 +35,14 @@ export function ukaz(d: DruhVod, od: number, po: number) {
 }
 export const titulNa = (d: DruhVod, i: number): VodTitul | undefined => vod[d].strany[Math.floor(i / STRANA)]?.[i % STRANA]
 
-export async function nacitajKategorie(d: DruhVod) {
-  try { vod[d].kategorie = await prikaz<VodKategorie>('vod_kategorie', { druh: d }) } catch (e) { oznam((e as Error).message) }
+export async function nacitajKategorie(d: DruhVod, znova = false) {
+  try { vod[d].kategorie = await prikaz<VodKategorie>('vod_kategorie', { druh: d, znova }) } catch (e) { oznam((e as Error).message) }
 }
 /** Iná kategória, hľadanie alebo radenie: zoznam sa začne odznova. */
-export function vyberZ(d: DruhVod, z: Partial<Pick<ReturnType<typeof nova>, 'kategoria' | 'moje' | 'hladat' | 'radenie'>>) {
+export function vyberZ(d: DruhVod, z: Partial<Pick<ReturnType<typeof nova>, 'kategoria' | 'moje' | 'hladat' | 'radenie'>>, znova = false) {
   vyber[d]++
   Object.assign(vod[d], z, { strany: {}, celkom: null, chyba: '', posun: 0 })
-  void strana(d, 0)
+  void strana(d, 0, znova)
 }
 /** Po zmene v programe obnoví, čo je vidieť; ostatné strany zahodí, aby neukazovali starý stav. */
 export async function obnovVidene(d: DruhVod, od: number, po: number) {

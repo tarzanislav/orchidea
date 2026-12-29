@@ -777,6 +777,7 @@ impl Riadenie {
                     // H486: okno PC má vlastné zoznamy (obrazovka TV sa nevytvára)
                     p.stanice_prisli(kat);
                     self.minuta = 0;
+                    self.ziadaj_kategorie_vod();
                     self.cas();
                     return;
                 }
@@ -816,14 +817,19 @@ impl Riadenie {
                     }
                     Err(e) => {
                         let t = crate::rozhranie::text_chyby(&e);
-                        self.filmy.chyba_kategorii = Some(t.clone());
-                        self.hlas(t);
+                        // nové rozhranie chybu ukáže na stránke Filmy a Seriály, po štarte neruší
+                        if self.pc.is_none() {
+                            self.hlas(t.clone());
+                        }
+                        self.filmy.kategorie_neprisli(t);
                     }
                 }
             }
             Odpoved::Polozky { druh, kategoria, vysledok } if self.filmy.caka_zoznam(druh, &kategoria) => {
-                let r = vysledok.map(|v| self.polozky(druh, v).iter().map(|p| p.id).collect());
-                self.filmy.zoznam_prisiel(druh, kategoria, r);
+                for t in vysledok.iter().flatten() {
+                    self.tituly.insert((druh, t.id()), t.clone());
+                }
+                self.filmy.zoznam_prisiel(druh, kategoria, vysledok);
             }
             Odpoved::Polozky { druh, kategoria, vysledok } if self.pc.is_some() => {
                 let v = vysledok.unwrap_or_else(|e| {
@@ -846,6 +852,7 @@ impl Riadenie {
                     p.program_prisiel(i, *td);
                 }
             }
+            Odpoved::ObrazokNaDisku => {}
             Odpoved::Obrazok(k, o) if self.pc.is_some() => {
                 if let Some(p) = self.pc.as_deref_mut() {
                     p.obrazok_prisiel(k, o);

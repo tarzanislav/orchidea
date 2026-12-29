@@ -42,6 +42,9 @@ export interface VodKategorie { nacitava: boolean; vsetky: number; kategorie: { 
 export interface VodTitul { kluc: string; druh: DruhVod; nazov: string; rok: number | null; zaner: string | null; hodnotenie: number | null; plagat: boolean; stav: StavVod; popis: string | null; podiel: number | null; stiahnute: boolean; pozrete: boolean; oblubene: boolean; chcem: boolean; rozpozerane: number | null; kinovna: VKinovni }
 export interface VodZoznam { nacitava: boolean; celkom: number; polozky: VodTitul[] }
 export interface VodDiel { kluc: string; cislo: number; nazov: string | null; dlzka_s: number | null; opis: string | null; obrazok: boolean; stav: StavVod; popis: string | null; podiel: number | null; stiahnute: boolean; pozrete: boolean; rozpozerane: number | null }
+/** Kým podrobnosti nie sú, príde len `nacitava` a po načítaní udalosť. */
+export type VodDetail = { nacitava: true } | (VodPodrobne & { nacitava: false })
+export interface VodPozadie { nacitava: boolean; obrazok: string | null }
 /** `serie` má len seriál; `kluc` série slúži na stiahnutie celej naraz */
 export interface VodPodrobne extends VodTitul { povodny: string | null; opis: string | null; dlzka_s: number | null; krajina: string | null; rezia: string | null; herci: string[]; pozadie: boolean; serie: { kluc: string; cislo: number; diely: VodDiel[] }[] }
 

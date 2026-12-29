@@ -26,6 +26,10 @@ use std::sync::{Arc, Condvar, Mutex};
 
 /// Najväčší obrázok (bajty).
 const NAJVIAC_OBRAZKA: usize = 4 << 20;
+/// Kedy sa obrázok, ktorý sa nepodarilo stiahnuť, skúsi znova.
+const OBRAZOK_ZNOVA_S: i64 = 3600;
+/// Koľko miesta na disku smú zabrať obrázky.
+const OBRAZKY_NAJVIAC: u64 = 300 << 20;
 /// Rozostup medzi stanicami pri dopĺňaní histórie programu na pozadí.
 pub const ROZOSTUP_HISTORIE: std::time::Duration = std::time::Duration::from_secs(2);
 /// Najviac výsledkov hľadania VOD.
@@ -45,7 +49,8 @@ pub enum KlucObrazka {
     Detail(DruhVod, u64),
 }
 
-/// Obrázok na stiahnutie: kľúč, adresa a šírka (body × mierka), na ktorú sa zmenší.
+/// Obrázok na stiahnutie: kľúč, adresa a šírka (body × mierka), na ktorú sa zmenší. Šírka 0 = stačí súbor na disku,
+/// obrázok si rozloží rozhranie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZiadostObrazka {
     pub kluc: KlucObrazka,
@@ -81,6 +86,13 @@ impl TitulVod {
             TitulVod::Serial(s) => {
                 s.rok.as_deref().and_then(|r| r.get(..4)).and_then(|r| r.parse().ok()).filter(|r| *r > 1800)
             }
+        }
+    }
+
+    pub fn kategorie(&self) -> &[String] {
+        match self {
+            TitulVod::Film(f) => &f.kategorie,
+            TitulVod::Serial(s) => &s.kategorie,
         }
     }
 
@@ -156,6 +168,8 @@ pub enum Odpoved {
     Program(usize, Box<(Option<Relacia>, Option<Relacia>)>),
     CelyProgram(usize, Result<Vec<Relacia>, Chyba>),
     Obrazok(KlucObrazka, Plagat),
+    /// obrázok je v pamäti na disku
+    ObrazokNaDisku,
     /// výsledok overenia služby sledovania (`Err` = text bez adresy a tokenu)
     Sluzba(Result<(), String>),
     /// H473: program stanice pre TV program (kľúč stanice; s históriou z disku); `false` = server program nedal
@@ -217,6 +231,31 @@ fn over_sluzbu(adresa: &str, token: &str, teraz: i64) -> Result<(), String> {
     }
 }
 
+/// Priečinok obrázkov nerastie donekonečna: nad `strop` bajtov sa najstaršie zmažú, kým neostanú tri štvrtiny.
+fn uprac_obrazky(priecinok: &Path, strop: u64) {
+    let Ok(d) = std::fs::read_dir(priecinok) else { return };
+    let mut v: Vec<_> = d
+        .flatten()
+        .filter_map(|s| {
+            let m = s.metadata().ok().filter(std::fs::Metadata::is_file)?;
+            Some((m.modified().ok()?, m.len(), s.path()))
+        })
+        .collect();
+    let mut spolu: u64 = v.iter().map(|s| s.1).sum();
+    if spolu <= strop {
+        return;
+    }
+    v.sort();
+    for (_, n, cesta) in v {
+        if spolu <= strop / 4 * 3 {
+            break;
+        }
+        if std::fs::remove_file(cesta).is_ok() {
+            spolu -= n;
+        }
+    }
+}
+
 /// Odtlačok adresy obrázka – meno súboru v pamäti obrázkov.
 pub(crate) fn subor_obrazka(priecinok: &Path, adresa: &str) -> PathBuf {
     priecinok.join(format!("{:016x}.obr", lyra_stiahnutie::plan::fnv1a(adresa.as_bytes())))
@@ -236,6 +275,8 @@ struct Stav {
     program: HashMap<u64, (i64, Vec<Relacia>)>,
     /// H473: sieť pre sondu stôp a verejný katalóg staníc (mimo účtu)
     siet: Option<crate::siet::SietOrchidea>,
+    /// obrázky, ktoré sa nepodarilo stiahnuť, a kedy
+    nepodarene: HashMap<String, i64>,
 }
 
 impl Stav {
@@ -442,19 +483,30 @@ impl Stav {
     }
 
     /// Obrázok z pamäte na disku, inak zo siete (a uloží sa); zmenšený na šírku.
-    fn obrazok(&mut self, z: &ZiadostObrazka) -> Option<Plagat> {
+    fn obrazok(&mut self, z: &ZiadostObrazka) -> Option<Odpoved> {
         let priecinok = self.pamat.join("obrazky");
         let subor = subor_obrazka(&priecinok, &z.adresa);
         let bajty = match std::fs::read(&subor) {
             Ok(b) if !b.is_empty() => b,
             _ => {
-                let b = self.katalog.as_mut()?.obrazok(&z.adresa, NAJVIAC_OBRAZKA).ok()?;
+                let teraz = (self.hodiny)();
+                if self.nepodarene.get(&z.adresa).is_some_and(|k| teraz - k < OBRAZOK_ZNOVA_S) {
+                    return None;
+                }
+                let Ok(b) = self.katalog.as_mut()?.obrazok(&z.adresa, NAJVIAC_OBRAZKA) else {
+                    self.nepodarene.insert(z.adresa.clone(), teraz);
+                    return None;
+                };
                 let _ = std::fs::create_dir_all(&priecinok);
                 let _ = std::fs::write(&subor, &b);
                 b
             }
         };
-        orchidea_tv::s3::plagat::plagat_z_bajtov(&bajty, z.sirka.max(1))
+        if z.sirka == 0 {
+            return Some(Odpoved::ObrazokNaDisku);
+        }
+        let p = orchidea_tv::s3::plagat::plagat_z_bajtov(&bajty, z.sirka)?;
+        Some(Odpoved::Obrazok(z.kluc.clone(), p))
     }
 }
 
@@ -476,6 +528,7 @@ impl Pracovnik {
             program: HashMap::new(),
             historia: HistoriaProgramu::vedla_pamate(pamat),
             mena: HashMap::new(),
+            nepodarene: HashMap::new(),
             siet: None,
         };
         let f = fronta.clone();
@@ -483,6 +536,7 @@ impl Pracovnik {
         let vlakno = std::thread::Builder::new()
             .name("katalog".into())
             .spawn(move || {
+                uprac_obrazky(&stav.pamat.join("obrazky"), OBRAZKY_NAJVIAC);
                 loop {
                     let (praca, obrazok, historia) = {
                         let (m, cv) = &*f;
@@ -525,10 +579,8 @@ impl Pracovnik {
                     let mut odpovede = Vec::new();
                     if let Some(p) = praca {
                         odpovede = stav.vybav(p);
-                    } else if let Some(z) = obrazok
-                        && let Some(pl) = stav.obrazok(&z)
-                    {
-                        odpovede.push(Odpoved::Obrazok(z.kluc, pl));
+                    } else if let Some(z) = obrazok {
+                        odpovede.extend(stav.obrazok(&z));
                     }
                     if odpovede.is_empty() {
                         continue;
@@ -634,5 +686,25 @@ mod skusky {
         assert_eq!((t, d.unwrap().nazov), (None, "a".to_string()));
         assert_eq!(teraz_a_dalej(&v, 500), (None, None));
         assert!(subor_obrazka(Path::new("x"), "http://a/b.png").to_string_lossy().ends_with(".obr"));
+    }
+
+    #[test]
+    fn stare_obrazky_uvolnia_miesto() {
+        let d = std::env::temp_dir().join(format!("orchidea-obrazky-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for i in 0..10u64 {
+            let c = d.join(format!("{i}.obr"));
+            std::fs::write(&c, [0; 100]).unwrap();
+            let kedy = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + i);
+            std::fs::File::options().write(true).open(&c).unwrap().set_modified(kedy).unwrap();
+        }
+        let ostalo = || (0..10).filter(|i| d.join(format!("{i}.obr")).exists()).collect::<Vec<_>>();
+        uprac_obrazky(&d, 1000);
+        assert_eq!(ostalo().len(), 10);
+        uprac_obrazky(&d, 800);
+        assert_eq!(ostalo(), [4, 5, 6, 7, 8, 9]);
+        uprac_obrazky(&d.join("nie je"), 1);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

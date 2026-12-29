@@ -154,8 +154,110 @@ fn archiv(cesta: &str) -> Odpoved {
     Odpoved { stav: 200, telo, ..Odpoved::default() }
 }
 
+/// Adresa vymyslenej služby, aby zoznamy vedeli uviesť obrázky; známa je až po spustení.
+static ADRESA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+const OBRAZOK: &[u8] = include_bytes!("../../../pc/rozhranie/public/orchidea.png");
+const PRVE: [&str; 9] =
+    ["Tichý", "Posledný", "Zlatý", "Stratený", "Nočný", "Lipový", "Biely", "Ďaleký", "Šťastný"];
+const DRUHE: [&str; 11] = [
+    "maják",
+    "vlak",
+    "ostrov",
+    "mlyn",
+    "orech",
+    "strážca údolia pri rieke",
+    "list",
+    "les",
+    "hodinár",
+    "most",
+    "čln",
+];
+
+/// Tisíc vymyslených filmov alebo sto seriálov v ôsmich kategóriách; každý siedmy je bez obrázka.
+fn tituly(serial: bool) -> Odpoved {
+    let adresa = ADRESA.get().map(String::as_str).unwrap_or_default();
+    let v: Vec<String> = (0..if serial { 100 } else { 1000 })
+        .map(|i| {
+            let nazov = format!("SK | {} {} {}", PRVE[i % 9], DRUHE[i % 11], i / 99 + 1);
+            let obrazok = if i % 7 == 6 { String::new() } else { format!("{adresa}/obrazky/{i}.png") };
+            let (rok, znamka, kategoria) = (1960 + i * 7 % 67, i * 13 % 101, 30 + i % 8);
+            if serial {
+                format!(
+                    r#"{{"series_id":{},"name":"{nazov}","cover":"{obrazok}","genre":"Dráma","releaseDate":"{rok}-05-01","rating":"{}","last_modified":"{}","category_id":"{kategoria}"}}"#,
+                    7000 + i,
+                    znamka as f64 / 10.0,
+                    1_700_000_000 + i
+                )
+            } else {
+                format!(
+                    r#"{{"stream_id":{},"name":"{nazov}","stream_icon":"{obrazok}","year":"{rok}","rating":"{}","added":"{}","category_id":"{kategoria}","container_extension":"mkv"}}"#,
+                    5000 + i,
+                    znamka as f64 / 10.0,
+                    1_700_000_000 + i
+                )
+            }
+        })
+        .collect();
+    Odpoved::json(&format!("[{}]", v.join(",")))
+}
+
+fn kategorie_titulov() -> Odpoved {
+    let mena = [
+        "SK Akčné",
+        "SK Komédie",
+        "SK Rodinné a detské filmy s dabingom",
+        "CZ Dráma",
+        "CZ Dokumenty",
+        "EN Sci-Fi",
+        "EN Thriller",
+        "4K",
+    ];
+    let v: Vec<String> = mena
+        .iter()
+        .enumerate()
+        .map(|(i, m)| format!(r#"{{"category_id":"{}","category_name":"{m}"}}"#, 30 + i))
+        .collect();
+    Odpoved::json(&format!("[{}]", v.join(",")))
+}
+
+fn detail(serial: bool, id: usize) -> Odpoved {
+    let adresa = ADRESA.get().map(String::as_str).unwrap_or_default();
+    let nazov = format!("{} {}", PRVE[id % 9], DRUHE[id % 11]);
+    let info = format!(
+        r#""plot":"Strážca opusteného majáka zachytí volanie lode, ktorá sa podľa záznamov potopila pred štyridsiatimi rokmi.","genre":"Dráma","cast":"Adam Nikto, Eva Lipová, Peter Brezový","director":"Jana Vymyslená","country":"Slovensko","backdrop_path":["{adresa}/obrazky/pozadie.png"]"#
+    );
+    if !serial {
+        return Odpoved::json(&format!(
+            r#"{{"info":{{{info},"o_name":"The Quiet Original","duration_secs":6120}},"movie_data":{{"stream_id":{id},"name":"{nazov}","container_extension":"mkv"}}}}"#
+        ));
+    }
+    let diel = |s: usize, d: usize| {
+        format!(
+            r#"{{"id":"{}","episode_num":{d},"season":{s},"title":"Kapitola {d}","container_extension":"mkv","info":{{"duration_secs":2700,"plot":"Čo sa stalo v {d}. noci.","movie_image":"{adresa}/obrazky/diel{d}.png"}}}}"#,
+            id * 100 + s * 20 + d
+        )
+    };
+    let seria = |s: usize| {
+        let v: Vec<String> = (1..=8).map(|d| diel(s, d)).collect();
+        format!(r#""{s}":[{}]"#, v.join(","))
+    };
+    Odpoved::json(&format!(
+        r#"{{"info":{{"name":"{nazov}",{info}}},"episodes":{{{},{}}}}}"#,
+        seria(1),
+        seria(2)
+    ))
+}
+
 fn vymyslena_sluzba() -> Server {
-    Server::spusti(|p, n| match p.akcia() {
+    let s = Server::spusti(|p, n| match p.akcia() {
+        Some("get_vod_categories" | "get_series_categories") => kategorie_titulov(),
+        Some("get_vod_streams") => tituly(false),
+        Some("get_series") => tituly(true),
+        Some("get_vod_info") => detail(false, p.otazka["vod_id"].parse().unwrap_or(0)),
+        Some("get_series_info") => detail(true, p.otazka["series_id"].parse().unwrap_or(0)),
+        None if p.cesta.starts_with("/obrazky/") => {
+            Odpoved { stav: 200, telo: OBRAZOK.into(), ..Odpoved::default() }
+        }
         Some("get_live_categories") => Odpoved::json(
             r#"[{"category_id":"1","category_name":"Všeobecné"},{"category_id":"2","category_name":"Filmové"},{"category_id":"3","category_name":"Šport"},{"category_id":"4","category_name":"Pre deti"},{"category_id":"5","category_name":"Dokumenty"}]"#,
         ),
@@ -178,7 +280,9 @@ fn vymyslena_sluzba() -> Server {
         Some(_) => sluzba(p, n),
         None if p.cesta == "/player_api.php" => sluzba(p, n),
         None => archiv(&p.cesta),
-    })
+    });
+    let _ = ADRESA.set(s.adresa());
+    s
 }
 
 type Udalosti = Arc<(Mutex<Vec<String>>, Condvar)>;

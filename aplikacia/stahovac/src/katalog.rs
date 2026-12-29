@@ -57,6 +57,8 @@ pub struct Serial {
     /// posledná zmena, zvyčajne nový diel (sekundy od 1970)
     pub zmenene: Option<i64>,
     pub tmdb: Option<String>,
+    pub zaner: Option<String>,
+    pub kategorie: Vec<String>,
 }
 
 /// **H469:** živá stanica (všetky, aj bez archívu) – Živá TV v okne.
@@ -116,6 +118,7 @@ pub struct Film {
     pub hodnotenie: Option<f64>,
     pub plagat: Option<String>,
     pub krajina: Option<String>,
+    pub povodny: Option<String>,
     /// adresa obrázka na pozadie (len bez prihlasovacích údajov)
     pub pozadie: Option<String>,
 }
@@ -221,6 +224,11 @@ fn film_r(r: &Riadok) -> Option<FilmXtream> {
     Some(crate::rozpracovane::film(cislo(r, 0)?, r.get(1)?, cislo(r, 2), text(r, 3)))
 }
 
+/// Hodnoty oddelené čiarkou.
+fn zoznam_z_textu(r: &Riadok, i: usize) -> Vec<String> {
+    text(r, i).map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default()
+}
+
 fn r_serial(s: &Serial) -> Riadok {
     vec![
         s.id.to_string(),
@@ -230,6 +238,8 @@ fn r_serial(s: &Serial) -> Riadok {
         t(s.hodnotenie),
         t(s.zmenene),
         t(s.tmdb.clone()),
+        t(s.zaner.clone()),
+        s.kategorie.join(","),
     ]
 }
 
@@ -242,6 +252,8 @@ fn serial_r(r: &Riadok) -> Option<Serial> {
         hodnotenie: cislo(r, 4),
         zmenene: cislo(r, 5),
         tmdb: text(r, 6),
+        zaner: text(r, 7),
+        kategorie: zoznam_z_textu(r, 8),
     })
 }
 
@@ -262,7 +274,7 @@ fn stanica_katalogu_r(r: &Riadok) -> Option<StanicaKatalogu> {
         id: cislo(r, 0)?,
         cislo: cislo(r, 1),
         meno: r.get(2)?.clone(),
-        kategorie: text(r, 3).map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default(),
+        kategorie: zoznam_z_textu(r, 3),
         logo: text(r, 4),
         archiv_dni: cislo(r, 5).unwrap_or(0),
         epg_id: text(r, 6),
@@ -333,6 +345,7 @@ fn r_diel(d: &DielXtream) -> Riadok {
         t(d.trvanie_s),
         t(d.popis.clone()),
         t(d.datum.clone()),
+        t(d.obrazok.clone()),
     ]
 }
 
@@ -364,6 +377,7 @@ fn diel_r(r: &Riadok) -> Option<DielXtream> {
     d.trvanie_s = cislo(r, 5);
     d.popis = text(r, 6);
     d.datum = text(r, 7);
+    d.obrazok = text(r, 8);
     Some(d)
 }
 
@@ -520,6 +534,7 @@ impl Katalog {
             |f| {
                 let mut r = r_film(f);
                 r.extend([t(f.plagat.clone()), t(f.hodnotenie), t(f.pridane), t(f.tmdb.clone())]);
+                r.push(f.kategorie.join(","));
                 r
             },
             |r| {
@@ -528,6 +543,7 @@ impl Katalog {
                 f.hodnotenie = cislo(r, 5);
                 f.pridane = cislo(r, 6);
                 f.tmdb = text(r, 7);
+                f.kategorie = zoznam_z_textu(r, 8);
                 Some(f)
             },
         )
@@ -551,6 +567,8 @@ impl Katalog {
                         hodnotenie: s.hodnotenie,
                         zmenene: s.zmenene,
                         tmdb: s.tmdb,
+                        zaner: s.zaner,
+                        kategorie: s.kategorie,
                     })
                     .collect())
             },
@@ -605,6 +623,7 @@ impl Katalog {
                     hodnotenie: film.hodnotenie.or(zaklad.hodnotenie),
                     plagat,
                     krajina: d.krajina,
+                    povodny: d.povodny,
                     pozadie: bez_tajomstiev(d.pozadia.into_iter().next(), &k.p),
                     film,
                 }])
@@ -622,6 +641,7 @@ impl Katalog {
                     t(f.film.tmdb.clone()),
                     t(f.krajina.clone()),
                     t(f.pozadie.clone()),
+                    t(f.povodny.clone()),
                 ]);
                 r
             },
@@ -631,9 +651,7 @@ impl Katalog {
                     trvanie_s: cislo(r, 4),
                     datum: text(r, 5),
                     zaner: text(r, 6),
-                    jazyky: text(r, 7)
-                        .map(|j| j.split(',').map(str::to_string).collect())
-                        .unwrap_or_default(),
+                    jazyky: zoznam_z_textu(r, 7),
                     popis: text(r, 8),
                     reziser: text(r, 9),
                     herci: text(r, 10),
@@ -641,6 +659,7 @@ impl Katalog {
                     plagat: text(r, 12),
                     krajina: text(r, 14),
                     pozadie: text(r, 15),
+                    povodny: text(r, 16),
                 })
             },
         )?;
@@ -674,7 +693,11 @@ impl Katalog {
                 };
                 let meno = if x.meno.starts_with("Seriál ") { meno } else { x.meno };
                 let mut v = vec![Err((meno, info))];
-                v.extend(d.diely.into_iter().map(Ok));
+                let mut diely = d.diely;
+                for d in &mut diely {
+                    d.obrazok = bez_tajomstiev(d.obrazok.take(), &k.p);
+                }
+                v.extend(diely.into_iter().map(Ok));
                 Ok(v)
             },
             |x: &Result<DielXtream, (String, InfoSerialu)>| match x {
