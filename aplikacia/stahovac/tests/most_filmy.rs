@@ -451,3 +451,43 @@ fn co_prave_bezi() {
     assert_eq!(s.poziadaviek("get_short_epg"), kluce.len(), "každá stanica raz");
     let _ = std::fs::remove_dir_all(&s.d);
 }
+
+#[test]
+fn na_zhliadnutie() {
+    let s = Skuska::nova("zhliadnutie", sluzba);
+    let st = text(pole(&s.ok(r#"{"prikaz":"stanice"}"#), "stanice")[0], "kluc");
+    let program = |den: i64| {
+        let t = format!(r#"{{"prikaz":"program","stanice":["{st}"],"den":{den}}}"#);
+        s.cakaj(&t, |o| pole(o, "stanice")[0].kluc("relacie").is_some_and(|r| matches!(r, Json::Pole(_))))
+    };
+    let relacie = |den: i64| -> Vec<(i64, String, bool)> {
+        let o = program(den);
+        let v = pole(pole(&o, "stanice")[0], "relacie");
+        v.iter().map(|r| (cislo(r, "od").unwrap() as i64, text(r, "nazov"), ano(r, "zhliadnut"))).collect()
+    };
+    let (den, r) = [-1, 0].into_iter().map(|d| (d, relacie(d))).find(|x| !x.1.is_empty()).unwrap();
+    let zhliadnut = |od: i64, ano: bool| {
+        s.prikaz(&format!(r#"{{"prikaz":"zhliadnut","stanica":"{st}","od":{od},"ano":{ano}}}"#))
+    };
+    let zoznam = || {
+        let o = s.ok(r#"{"prikaz":"na_zhliadnutie"}"#);
+        let v = pole(&o, "polozky").iter().map(|p| (text(p, "nazov"), text(p, "kedy"))).collect::<Vec<_>>();
+        v
+    };
+    assert!(zoznam().is_empty());
+    assert!(zhliadnut(r[0].0, true).kluc("chyba").is_none());
+    zhliadnut(r[0].0, true);
+    assert_eq!(zoznam(), [(r[0].1.clone(), "archiv".to_string())], "raz, a dá sa prehrať z archívu");
+    assert!(relacie(den)[0].2);
+    // nič sa nesťahuje ani nečaká na stiahnutie
+    let stav = s.ok(r#"{"prikaz":"stav"}"#);
+    assert_eq!(
+        (cislo(&stav, "zhliadnutie"), cislo(&stav, "navrh"), cislo(&stav, "v_rade")),
+        (Some(1), Some(0), Some(0))
+    );
+    assert!(s.d.join("na-zhliadnutie.json").is_file());
+    assert!(zhliadnut(123, true).kluc("chyba").is_some(), "neznáma relácia");
+    zhliadnut(r[0].0, false);
+    assert!(zoznam().is_empty() && !relacie(den)[0].2);
+    let _ = std::fs::remove_dir_all(&s.d);
+}

@@ -134,6 +134,12 @@ impl Riadenie {
                 }
                 Ok(Json::Null)
             }
+            "zhliadnut" => {
+                let od = cislo("od").ok_or("chýba začiatok relácie")?;
+                let ano = j.kluc("ano").and_then(Json::logicka).unwrap_or(true);
+                self.most_zhliadnut(&text("stanica"), od, ano)
+            }
+            "na_zhliadnutie" => Ok(self.most_na_zhliadnutie()),
             "loga" => Ok(self.most_loga(j)),
             "prave_bezi" => {
                 let k = j.kluc("stanice").map(Json::prvky).unwrap_or_default();
@@ -279,6 +285,7 @@ impl Riadenie {
             ("stanice", nacitane.into()),
             ("v_rade", (self.rad.snimka().iter().filter(|u| caka(u)).count() as u64).into()),
             ("navrh", (self.navrh.len() as u64).into()),
+            ("zhliadnutie", (self.zhliadnutie.len() as u64).into()),
             ("verzia", env!("CARGO_PKG_VERSION").into()),
             // verejné stránky staníc, ktoré čakajú na čitateľa; „nejdu“ = zatiaľ sa nenačítala ani jedna
             ("stranky", (self.verejne_stranky.cakaju().len() as u64).into()),
@@ -396,7 +403,7 @@ impl Riadenie {
                 let relacie = self.program_tv.get(k).map(|v| {
                     let v = v.iter().filter(|r| televizny_den(r.od, self.pasmo_min) == den).map(|r| {
                         let stav = Some((st, self.stav_bunky(st, r, teraz, &ulohy, &oznacene)));
-                        self.relacia_json(r, stav, v_kinovni.get(&(k.as_str(), r.od)).copied())
+                        self.relacia_json(k, r, stav, v_kinovni.get(&(k.as_str(), r.od)).copied())
                     });
                     Json::Pole(v.collect())
                 });
@@ -425,7 +432,7 @@ impl Riadenie {
             .map(|k| {
                 let r = self.program_bez_iptv().and_then(|o| o.relacie(k.strip_prefix('v')?));
                 let v = r.unwrap_or_default().iter().filter(|r| televizny_den(r.od, self.pasmo_min) == den);
-                let v = v.map(|r| self.relacia_json(r, None, hladac.najdi(r, zapnute).map(slovo_kinovny)));
+                let v = v.map(|r| self.relacia_json(k, r, None, hladac.najdi(r, zapnute).map(slovo_kinovny)));
                 obj(vec![
                     ("kluc", k.as_str().into()),
                     ("chyba", false.into()),
@@ -446,6 +453,7 @@ impl Riadenie {
     /// pozrieť v programe.
     pub(super) fn relacia_json(
         &self,
+        kluc: &str,
         r: &orchidea_tvprogram::Relacia,
         stav: Option<(usize, StavBunky)>,
         kinovna: Option<&str>,
@@ -478,6 +486,7 @@ impl Riadenie {
             ("stiahnute_inde", (!znama && t.stiahnute_inde).into()),
             ("pozrete", t.pozrete.into()),
             ("chcem", t.chcem.into()),
+            ("zhliadnut", self.zhliadnutie.je_oznacena(kluc, r.od).into()),
             ("rozpozerane", t.rozpozerane.map_or(Json::Null, |p| desatinne(p as f32))),
         ])
     }

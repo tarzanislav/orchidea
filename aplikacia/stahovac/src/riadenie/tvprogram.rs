@@ -213,6 +213,11 @@ impl Riadenie {
         }
         self.katalog_stanic = Some(k);
         self.uloz_oznacene();
+        if self.zhliadnutie.presun_stanice(&self.trvale) > 0
+            && let Err(e) = self.uloz_zhliadnutie()
+        {
+            self.hlas(e);
+        }
         self.dopln_program_tv();
     }
 
