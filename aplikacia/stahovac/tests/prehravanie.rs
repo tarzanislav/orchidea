@@ -1,5 +1,5 @@
-//! **Zdroje pre prehrávač** proti skúšobnému serveru na 127.0.0.1: film a diel z IPTV, stiahnutý súbor, prednosť pred
-//! sťahovaním z toho istého účtu, zapamätané miesto a chyby servera.
+//! **Zdroje pre prehrávač** proti skúšobnému serveru na 127.0.0.1: film a diel z IPTV, stiahnutý súbor, živá stanica,
+//! archív, jazyk zvuku, prednosť pred sťahovaním z toho istého účtu, zapamätané miesto a chyby servera.
 
 #![cfg(not(target_family = "wasm"))]
 
@@ -8,13 +8,14 @@ mod skusobny;
 use lyra_stiahnutie::{DruhMkv, PopisStopy, VolbyMkv, ZapisovacMkv};
 use orchidea_media::json::{self, Json};
 use orchidea_media::kontajner::{Kontajner, Posun, otvor};
+use orchidea_media::stopa::DruhStopy;
 use orchidea_media::{Limity, PametovyZdroj, SuborovyZdroj};
 use orchidea_stahovac::hostitel::Hostitel;
-use orchidea_stahovac::prehravanie::{Chvila, Dielo, Zdroj};
+use orchidea_stahovac::prehravanie::{Chvila, Dielo, Zdroj, uprednostni};
 use orchidea_stahovac::rad::stahovac_siete;
 use orchidea_stahovac::riadenie::Prostredie;
 use orchidea_stahovac::tajne::UloziskoTajnych;
-use skusobny::{HESLO, MENO, Odpoved, Poziadavka, Server, T, sluzba};
+use skusobny::{HESLO, MENO, Odpoved, Poziadavka, Server, T, den, sluzba, vysielanie};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,6 +72,29 @@ fn po_castiach(p: &Poziadavka, d: &[u8]) -> Odpoved {
         .s("Content-Range", &format!("bytes {od}-{po}/{}", d.len()))
 }
 
+const ZIADNA: Odpoved = Odpoved { stav: 404, hlavicky: Vec::new(), telo: Vec::new(), odrezat_po: None };
+
+fn telo(telo: Vec<u8>) -> Odpoved {
+    Odpoved { stav: 200, telo, ..Odpoved::default() }
+}
+
+/// Stanica 42 dáva súvislý prúd, 43 len HLS s tromi jazykmi. Archív stanice 42 je zoznam HLS aj na adrese `.ts` a server
+/// číta začiatok o hodinu inak, než tvrdí pri prihlásení.
+fn vysiela(p: &Poziadavka) -> Odpoved {
+    let casti: Vec<&str> = p.cesta.trim_start_matches('/').split('/').collect();
+    match casti.as_slice() {
+        ["live", MENO, HESLO, "42.ts"] => telo(vysielanie::prud(6)),
+        ["live", MENO, HESLO, "43.m3u8"] => telo(vysielanie::hlavny("/hls")),
+        ["timeshift", MENO, HESLO, "75", start, "42.ts"] => {
+            let (d, c) = start.split_once(':').unwrap();
+            let (h, m) = c.split_once('-').unwrap();
+            let h = h.parse::<u32>().unwrap() - 2;
+            telo(vysielanie::hlavny(&format!("/hls/archiv-{d}T{h:02}:{m}:00Z")))
+        }
+        _ => ZIADNA,
+    }
+}
+
 struct Skuska {
     h: Hostitel,
     d: PathBuf,
@@ -106,6 +130,12 @@ impl Skuska {
         let zdrzat = Arc::new(AtomicBool::new(false));
         let z = zdrzat.clone();
         let server = Server::spusti(move |p, n| match p.cesta.rsplit('/').next().unwrap_or_default() {
+            _ if p.cesta.starts_with("/live/") || p.cesta.contains("/timeshift/") => vysiela(p),
+            _ if p.cesta.starts_with("/hls/") => {
+                // archív nesie čas začiatku v ceste
+                let od = p.cesta.strip_prefix("/hls/archiv-").and_then(|c| c.split_once('/')).map(|c| c.0);
+                vysielanie::hls(&p.cesta, od).map_or(ZIADNA, telo)
+            }
             "1002.mkv" => {
                 while z.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(5));
@@ -188,7 +218,7 @@ fn text(j: &Json, k: &str) -> String {
 
 fn zo_siete(d: &Dielo) -> Result<Box<dyn Kontajner>, String> {
     match &d.zdroj {
-        Zdroj::Siet(f) => f(),
+        Zdroj::Siet(f) | Zdroj::Zive(f) => f(None),
         z => panic!("má byť zo siete: {z:?}"),
     }
 }
@@ -359,7 +389,7 @@ fn chyby_a_prerusenie() {
         drop(pozeranie);
     });
     let Zdroj::Siet(f) = zdroj else { panic!() };
-    assert_eq!(f().unwrap_err(), "Prehrávanie je zrušené.");
+    assert_eq!(f(None).unwrap_err(), "Prehrávanie je zrušené.");
     assert!(od.elapsed() < Duration::from_secs(2));
     drop(f);
     // ďalší film sa otvorí, až keď sa predošlé spojenie zavrie
@@ -373,4 +403,160 @@ fn chyby_a_prerusenie() {
     zo_siete(&d).unwrap();
     assert_eq!(s.server.prudov_najviac.load(Ordering::SeqCst), 1);
     s.uprac();
+}
+
+/// Stopy zvuku: index, jazyk, predvolená.
+fn zvuky(k: &dyn Kontajner) -> Vec<(usize, String, bool)> {
+    let v = k.stopy().iter().enumerate().filter(|(_, s)| s.druh == DruhStopy::Zvuk);
+    v.map(|(i, s)| (i, s.jazyk.clone().unwrap_or_default(), s.predvolena)).collect()
+}
+
+/// Výplň prvých `n` rámcov zvuku a stopa, ktorej patria.
+fn zvuk(k: &mut dyn Kontajner, n: usize) -> (usize, u8) {
+    let od = Instant::now();
+    let mut v = Vec::new();
+    while v.len() < n {
+        match k.dalsi_paket().unwrap() {
+            Some(p) if k.stopy()[p.stopa].druh == DruhStopy::Zvuk => {
+                v.push((p.stopa, *p.data.last().unwrap()))
+            }
+            Some(_) => {}
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+        assert!(od.elapsed() < Duration::from_secs(20), "zvuk nejde");
+    }
+    assert!(v.iter().all(|x| *x == v[0]), "{v:?}");
+    v[0]
+}
+
+#[test]
+fn zive_stanice_a_jazyk() {
+    let s = Skuska::nova("stanice");
+    s.server.prudov_najviac.store(0, Ordering::SeqCst);
+    let d = s.otvor(r#"{"druh":"stanica","kluc":"x42"}"#);
+    assert_eq!((d.nazov.as_str(), d.od_ms), ("Stanica s archívom", 0));
+    assert!(matches!(d.zdroj, Zdroj::Zive(_)));
+    let mut k = zo_siete(&d).unwrap();
+    assert_eq!((k.stopy().len(), k.trvanie_ns()), (2, None));
+    assert_eq!(zvuk(&mut *k, 20).1, 0xAA);
+    // miesto živej stanice sa nepamätá
+    d.pozeranie.miesto(3_600_000, None, Chvila::Stoji);
+    assert!(!s.d.join("pamat").join("miesta.txt").exists());
+    // iná stanica: predošlé spojenie sa zavrie skôr, než sa otvorí nové
+    drop(k);
+    drop(d);
+    let d = s.otvor(r#"{"druh":"stanica","kluc":"x43"}"#);
+    let mut k = zo_siete(&d).unwrap();
+    let ponuka =
+        |cs: bool, de: bool| vec![(1, "en".into(), false), (2, "cs".into(), cs), (3, "de".into(), de)];
+    assert_eq!(zvuky(&*k), ponuka(true, false), "všetky jazyky, predvolená čeština");
+    assert_eq!(zvuk(&mut *k, 20), (2, 0xC5));
+    drop(k);
+    // človek vyberie nemčinu
+    let Zdroj::Zive(f) = &d.zdroj else { panic!() };
+    let mut k = f(Some(3)).unwrap();
+    assert_eq!(zvuky(&*k), ponuka(false, true));
+    assert_eq!(zvuk(&mut *k, 20), (3, 0xDE));
+    drop(k);
+    // ktorá adresa u služby funguje, si program pamätá pre ďalšie stanice
+    let zle = s.poziadaviek("43.ts");
+    drop(d);
+    let d = s.otvor(r#"{"druh":"stanica","kluc":"x43"}"#);
+    drop(zo_siete(&d).unwrap());
+    assert_eq!((zle, s.poziadaviek("43.ts")), (1, 1));
+    assert!(s.h.otvor(r#"{"druh":"stanica","kluc":"x99"}"#.into()).is_err());
+    s.uprac();
+}
+
+#[test]
+fn relacia_z_archivu() {
+    let s = Skuska::nova("archiv");
+    s.cakaj(r#"{"prikaz":"program","stanice":["x42"],"den":-1}"#, |o| o.zapis().contains("Neskorá relácia"));
+    s.server.prudov_najviac.store(0, Ordering::SeqCst);
+    let od = den(2026, 12, 25) + 19 * 3600;
+    let co = format!(r#"{{"druh":"relacia","stanica":"x42","od":{od}}}"#);
+    let d = s.otvor(&co);
+    assert_eq!(d.podnazov.as_deref(), Some("Stanica s archívom"));
+    assert_eq!(d.od_ms, 300_000, "päť minút pred reláciou sa dá vrátiť");
+    let mut k = zo_siete(&d).unwrap();
+    // server začal o hodinu skôr: posun sa opravil a zapamätal
+    let zaciatky = |s: &Skuska| -> Vec<String> {
+        let p = s.server.poziadavky();
+        p.iter()
+            .filter(|p| p.cesta.ends_with("/42.ts"))
+            .map(|p| p.cesta.split('/').nth(5).unwrap().into())
+            .collect()
+    };
+    let z = zaciatky(&s);
+    assert_eq!(
+        (z.first().unwrap().as_str(), z.last().unwrap().as_str()),
+        ("2026-12-25:19-55", "2026-12-25:20-55")
+    );
+    let posun = std::fs::read_to_string(s.d.join("cas-servera.txt")).unwrap();
+    assert!(posun.trim().ends_with(" 120") && !posun.contains(HESLO), "{posun}");
+    // archív má koniec a dá sa v ňom posúvať
+    assert_eq!(k.trvanie_ns(), Some(vysielanie::SEGMENTOV as i64 * 1_000_000_000));
+    assert_eq!(zvuk(&mut *k, 20), (2, 0xC5));
+    k.posun(k.zaciatok_ns().unwrap_or(0) + 4_000_000_000, Posun::KlucovyPred).unwrap();
+    let obraz = precitaj(&mut *k).iter().filter(|p| p.1.len() > 1000).count();
+    assert!((25..=50).contains(&obraz), "{obraz}");
+    drop(k);
+    // ďalšie otvorenie už žiada správny čas a začne tým istým jazykom, ktorý si človek vybral
+    let Zdroj::Siet(f) = &d.zdroj else { panic!() };
+    let mut k = f(Some(1)).unwrap();
+    assert_eq!(zvuk(&mut *k, 20), (1, 0xE7));
+    drop(k);
+    assert!(zaciatky(&s)[z.len()..].iter().all(|x| x == "2026-12-25:20-55"));
+    assert_eq!(s.server.prudov_najviac.load(Ordering::SeqCst), 1);
+
+    // miesto je v celom úseku, pozretá je relácia sama
+    d.pozeranie.miesto(900_000, None, Chvila::Stoji);
+    assert_eq!(s.otvor(&co).od_ms, 900_000);
+    d.pozeranie.miesto(300_000 + 3_300_000, None, Chvila::Stoji);
+    assert_eq!(s.otvor(&co).od_ms, 300_000, "po dopozeraní od začiatku");
+    let chyba = |co: &str| s.h.otvor(co.into()).unwrap_err();
+    assert!(
+        chyba(&format!(r#"{{"druh":"relacia","stanica":"x43","od":{od},"do":{}}}"#, od + 60))
+            .contains("nemá archív")
+    );
+    assert!(
+        chyba(&format!(r#"{{"druh":"relacia","stanica":"x42","od":{},"do":{}}}"#, T + 60, T + 120))
+            .contains("nezačala")
+    );
+    let davno = od - 10 * 86_400;
+    let stare = format!(r#"{{"druh":"relacia","stanica":"x42","od":{davno},"do":{}}}"#, davno + 60);
+    assert!(chyba(&stare).contains("Už nie je v archíve"));
+    s.uprac();
+}
+
+#[test]
+fn predvoleny_jazyk_suboru() {
+    let mut stopy: Vec<PopisStopy> = Vec::new();
+    for (jazyk, meno, predvolena) in [
+        ("eng", None, true),
+        ("slk", Some("Komentár režiséra"), false),
+        ("cze", None, false),
+        ("slk", None, false),
+    ] {
+        let mut a = PopisStopy::novy(DruhMkv::Zvuk, "A_AC3");
+        (a.jazyk, a.meno, a.predvolena) = (Some(jazyk.into()), meno.map(String::from), predvolena);
+        (a.frekvencia, a.kanalov) = (Some(48000.0), Some(2));
+        stopy.push(a);
+    }
+    let volby = VolbyMkv { zrno_uid: 77, ..VolbyMkv::default() };
+    let mut z = ZapisovacMkv::novy(Cursor::new(Vec::new()), volby, stopy).unwrap();
+    for i in 0..4 {
+        z.zapis_blok(i, 0, Some(32), true, &[0x0B, 0x77, 1, 2]).unwrap();
+    }
+    let subor = z.dokonci().unwrap().into_inner();
+    let predvolena = |jazyky: &[&str]| {
+        let k = otvor(PametovyZdroj::novy(subor.clone()), Limity::default()).unwrap();
+        let jazyky: Vec<String> = jazyky.iter().map(|j| j.to_string()).collect();
+        let v = zvuky(&*uprednostni(k, &jazyky));
+        v.into_iter().filter(|x| x.2).map(|x| x.0).collect::<Vec<_>>()
+    };
+    assert_eq!(predvolena(&["slk", "ces"]), [3], "nie komentár");
+    assert_eq!(predvolena(&["hun", "ces"]), [2]);
+    assert_eq!(predvolena(&["hun"]), [0], "ako v súbore");
+    assert_eq!(predvolena(&[]), [0]);
 }

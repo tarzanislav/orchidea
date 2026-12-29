@@ -252,6 +252,8 @@ pub struct VolbaZvuku {
     preferovany: Option<String>,
     /// H83: poradie jazykov z nastavení Domova ([`poradie_z_nastaveni`])
     poradie: Vec<String>,
+    /// vydanie, ktoré si človek vybral ([`VolbaZvuku::s_vydanim`])
+    ziadane: Option<usize>,
     stav: Mutex<StavVolby>,
     /// rýchla otázka kontajnera pri každom pakete (bez zámku)
     ziadost: AtomicBool,
@@ -272,9 +274,20 @@ impl VolbaZvuku {
 
     /// **H83:** nová voľba s poradím jazykov z nastavení Domova (prázdne = predvolené cs → sk → en → pôvodný).
     pub fn s_poradim(preferovany: Option<&str>, poradie: &[String]) -> Arc<VolbaZvuku> {
+        VolbaZvuku::zostav(preferovany, poradie, None)
+    }
+
+    /// Voľba pre nové otvorenie s vydaním `ziadane` (poradie v [`VolbaZvuku::vydania`] predošlého otvorenia); `None` =
+    /// podľa poradia jazykov. Pre prehrávač, ktorý zvuk mení novým otvorením zdroja.
+    pub fn s_vydanim(poradie: &[String], ziadane: Option<usize>) -> Arc<VolbaZvuku> {
+        VolbaZvuku::zostav(None, poradie, ziadane)
+    }
+
+    fn zostav(preferovany: Option<&str>, poradie: &[String], ziadane: Option<usize>) -> Arc<VolbaZvuku> {
         Arc::new(VolbaZvuku {
             preferovany: preferovany.map(zakladny_jazyk).filter(|j| !j.is_empty()),
             poradie: poradie_z_nastaveni(poradie),
+            ziadane,
             stav: Mutex::new(StavVolby::default()),
             ziadost: AtomicBool::new(false),
         })
@@ -287,6 +300,10 @@ impl VolbaZvuku {
     /// Zapamätaný jazyk stanice (ak bol).
     pub fn preferovany(&self) -> Option<&str> {
         self.preferovany.as_deref()
+    }
+
+    pub(crate) fn ziadane(&self) -> Option<usize> {
+        self.ziadane
     }
 
     /// H83: poradie jazykov (z nastavení alebo predvolené).

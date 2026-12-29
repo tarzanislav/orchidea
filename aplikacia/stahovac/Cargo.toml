@@ -26,6 +26,7 @@ path = "src/main.rs"
 [dependencies]
 orchidea-pomocky.workspace = true
 orchidea-media.workspace = true
+orchidea-jadro.workspace = true
 orchidea-kryptografia.workspace = true
 orchidea-siet.workspace = true
 lyra-iptv.workspace = true

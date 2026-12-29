@@ -19,7 +19,7 @@ enum Sprava {
     Prikaz(String, Sender<String>),
     Priecinok(PathBuf),
     Otvor(String, Sender<Result<Dielo, String>>),
-    Miesto(KdeSom),
+    Miesto(Box<KdeSom>),
     Zobud,
     Koniec(Sender<()>),
 }
@@ -66,7 +66,7 @@ impl Hostitel {
         let zobud = posli.clone();
         let m = posli.clone();
         let miesta: Hlas = Arc::new(move |k| {
-            let _ = m.send(Sprava::Miesto(k));
+            let _ = m.send(Sprava::Miesto(Box::new(k)));
         });
         std::thread::Builder::new().name("riadenie".into()).spawn(move || {
             let mut r = Riadenie::nova(

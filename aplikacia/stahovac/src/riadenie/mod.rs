@@ -169,6 +169,8 @@ pub struct Riadenie {
     hodiny: fn() -> i64,
     pasmo_min: i32,
     posun_servera_min: i32,
+    /// ktorá adresa živých staníc účtu funguje: 0 súvislý prúd, 1 HLS
+    adresa_stanic: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     uloz_ucet: fn(&Ucet, &Path) -> std::io::Result<()>,
     vyber_priecinka: bool,
     menovka: String,
@@ -470,6 +472,7 @@ impl Riadenie {
             hodiny: p.hodiny,
             pasmo_min: p.pasmo_min,
             posun_servera_min: 0,
+            adresa_stanic: std::sync::Arc::default(),
             uloz_ucet: p.uloz_ucet,
             vyber_priecinka: p.vyber_priecinka,
             menovka,
@@ -997,6 +1000,7 @@ impl Riadenie {
                     self.hlas("Účet sa práve používa inde (napríklad na televízore) – sťahovanie môže zlyhať, kým tam prehrávanie beží.");
                 }
                 self.posun_servera_min = st.posun_servera_min.unwrap_or(0);
+                self.adresa_stanic = std::sync::Arc::new(usize::from(st.len_hls).into());
                 self.menovka = udaje::menovka(&u.server);
                 let prvy = self.ucet.is_none();
                 self.ucet = Some(u);

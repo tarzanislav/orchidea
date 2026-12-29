@@ -219,6 +219,8 @@ pub struct VolbyHls {
     /// **H450:** titulky z vydaní HLS (`EXT-X-MEDIA:TYPE=SUBTITLES`) – po otvorení dostane vydania vybraného variantu,
     /// sťahovač a začiatok osi ([`crate::titulky_hls`]); sťahuje až na voľbu prehrávača, vo vlastnom vlákne.
     pub titulky: Option<Arc<crate::titulky_hls::VolbaTitulkovHls>>,
+    /// Pri otvorení dostane `EXT-X-PROGRAM-DATE-TIME` prvého segmentu (archív stanice: je to žiadaný čas?).
+    pub cas_programu: Option<Hlasenie>,
 }
 
 /// H75: riadok do záznamu prehrávača.
@@ -330,6 +332,7 @@ impl Default for VolbyHls {
             film: None,
             zhovievavy_rozbor: false,
             titulky: None,
+            cas_programu: None,
         }
     }
 }
@@ -867,6 +870,13 @@ impl ZvukZoznamu {
             }
         }
         self
+    }
+
+    /// Vydanie, ktoré si človek vybral: poradie medzi vydaniami s vlastným zoznamom.
+    fn vyber_vydanie(&mut self, n: usize) {
+        if let Some(i) = (0..self.skupina.len()).filter(|&i| self.skupina[i].adresa.is_some()).nth(n) {
+            (self.vybrate, self.dovod) = (Some(i), "volba");
+        }
     }
 
     /// Vybraté vydanie má vlastný zoznam (`URI`) – jeho index.
@@ -1692,6 +1702,14 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
             }
         }
     };
+    if let (Some(zz), Some(n)) = (&mut zvuk_zoznamu, volby.volba_zvuku.as_ref().and_then(|v| v.ziadane())) {
+        zz.vyber_vydanie(n);
+    }
+    if let (Some(h), Some(t)) =
+        (&volby.cas_programu, zoznam.segmenty.first().and_then(|s| s.cas_programu.as_deref()))
+    {
+        h(t);
+    }
     // H106: živý prúd – zvuk vo vlastnom vlákne, otvára sa súbežne s obrazom
     let zivy = volby.zivy_bez_konca && !zoznam.koniec;
     let adresa_vydania =

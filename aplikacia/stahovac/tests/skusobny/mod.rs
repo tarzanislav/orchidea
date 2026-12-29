@@ -4,6 +4,11 @@
 
 #![allow(dead_code)]
 
+#[path = "../../../../media/tests/spolocne/ts.rs"]
+#[allow(clippy::too_many_arguments)]
+pub mod ts;
+pub mod vysielanie;
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

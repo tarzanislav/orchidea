@@ -42,6 +42,8 @@ pub struct StavUctu {
     pub obsadeny: bool,
     /// posun miestneho času servera voči UTC v minútach (`time_now` − `timestamp_now`, po 15 min) **\[H\]**
     pub posun_servera_min: Option<i32>,
+    /// služba dáva živé stanice len ako HLS, nie súvislý prúd
+    pub len_hls: bool,
 }
 
 /// Seriál v zozname.
@@ -499,7 +501,8 @@ impl Katalog {
         }
         let obsadeny =
             matches!((u.aktivnych_spojeni, u.najviac_spojeni), (Some(a), Some(n)) if n > 0 && a >= n);
-        Ok(StavUctu { aktivny_do: u.plati_do, obsadeny, posun_servera_min: posun_servera(&b) })
+        let len_hls = u.pripona() == "m3u8";
+        Ok(StavUctu { aktivny_do: u.plati_do, obsadeny, posun_servera_min: posun_servera(&b), len_hls })
     }
 
     /// Kategórie filmov, seriálov alebo živých staníc.

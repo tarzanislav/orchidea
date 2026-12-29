@@ -2033,6 +2033,7 @@ dependencies = [
  "lyra-prud",
  "lyra-s3",
  "lyra-stiahnutie",
+ "orchidea-jadro",
  "orchidea-kryptografia",
  "orchidea-media",
  "orchidea-pismo",

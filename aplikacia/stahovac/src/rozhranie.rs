@@ -1033,7 +1033,12 @@ mod skusky {
         assert!(
             riadok_pokroku(&Udalost::Chyba { druh: DruhChyby::Siet, dovod_bez_adresy: "-".into() }).is_none()
         );
-        let st = StavUctu { aktivny_do: Some(1_830_211_200), obsadeny: false, posun_servera_min: None };
+        let st = StavUctu {
+            aktivny_do: Some(1_830_211_200),
+            obsadeny: false,
+            posun_servera_min: None,
+            len_hls: false,
+        };
         assert_eq!(text_aktivny(&st, 60), "Účet je aktívny do 31. 12. 2027.");
     }
 }

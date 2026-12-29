@@ -1,22 +1,25 @@
 //! **Prehrať**: z odkazu stránky dielo pre prehrávač ([`crate::prehravanie`]) a zapamätanie miesta, kde človek skončil.
 //!
-//! Film a diel, ktorý je stiahnutý, sa hrá z disku a server sa naň nepýta. Miesto filmu a časti seriálu ide aj do
-//! stavu spoločného s Večernicou a inými počítačmi; platí novšie z oboch.
+//! Čo je stiahnuté, sa hrá z disku a server sa naň nepýta. Miesto filmu a časti seriálu ide aj do stavu spoločného
+//! s Večernicou a inými počítačmi; platí novšie z oboch.
 
 use super::Riadenie;
 use super::filmy::{Kluc, nazov_titulu, plan_dielu, plan_titulu, relacia_dielu};
+use crate::Ucet;
 use crate::miesta::Miesto;
-use crate::prehravanie::{Chvila, Dielo, Hlas, KdeSom, Pozeranie, Zdroj, film};
+use crate::prehravanie::{
+    Archiv, Chvila, Dielo, Hlas, KdeSom, Otvarac, Polozka, Pozeranie, Zdroj, film, relacia, stanica,
+};
 use crate::rad::StavUlohy;
 use crate::tituly::{Oznacenie, ako_relacia};
-use lyra_iptv::xtream::{adresa_dielu, adresa_filmu};
+use lyra_iptv::TajnaAdresa;
+use lyra_iptv::xtream::{adresa_dielu, adresa_filmu, adresa_zivej};
 use lyra_stiahnutie::DruhTitulu;
 use orchidea_media::json::{self, Json};
 use orchidea_tv::iptv::DruhVod;
-use orchidea_tvprogram::Relacia;
-use std::path::PathBuf;
+use orchidea_tvprogram::{Druh, Relacia};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Od takéhoto podielu je titul pozretý.
 const POZRETE: f64 = 0.9;
@@ -25,13 +28,13 @@ const NAJMENEJ_MS: u64 = 60_000;
 /// Počas prehrávania sa spoločný stav mení najviac tak často (dohoda o výmene cez web).
 const STAV_KAZDYCH_S: i64 = 15 * 60;
 
+type Vysledok = Result<Dielo, String>;
+
 /// Čo sa bude hrať, kým sa z toho stane [`Dielo`].
-struct Polozka {
+struct Popis {
     nazov: String,
     podnazov: Option<String>,
-    /// kľúč ako v rade sťahovaní
-    kluc: String,
-    titul: Option<Relacia>,
+    co: Polozka,
 }
 
 fn podnazov_dielu(seria: u32, cislo: Option<u32>, meno: &str) -> Option<String> {
@@ -42,11 +45,19 @@ fn podnazov_dielu(seria: u32, cislo: Option<u32>, meno: &str) -> Option<String> 
 }
 
 impl Riadenie {
-    pub(crate) fn otvor_dielo(&mut self, co: &str, hlas: &Hlas) -> Result<Dielo, String> {
+    pub(crate) fn otvor_dielo(&mut self, co: &str, hlas: &Hlas) -> Vysledok {
         let j = json::rozober(co.as_bytes()).map_err(|_| "neplatný odkaz")?;
         let text = |k: &str| j.kluc(k).and_then(Json::text).unwrap_or_default();
+        let cas = |k: &str| j.kluc(k).and_then(Json::cele_so_znamienkom);
+        // mohlo sa stiahnuť pred chvíľou
+        self.obnov_tituly();
         match text("druh").as_str() {
             "film" | "diel" => self.film_na_prehratie(&text("kluc"), hlas),
+            "stanica" => self.stanica_na_prehratie(&text("kluc"), hlas),
+            "relacia" => {
+                let od = cas("od").ok_or("chýba začiatok relácie")?;
+                self.relacia_na_prehratie(&text("stanica"), od, cas("do"), hlas)
+            }
             "stiahnute" => {
                 let id = j.kluc("id").and_then(Json::cele).ok_or("chýba číslo položky")?;
                 self.stiahnute_na_prehratie(id, hlas)
@@ -55,98 +66,184 @@ impl Riadenie {
         }
     }
 
-    fn film_na_prehratie(&mut self, kluc: &str, hlas: &Hlas) -> Result<Dielo, String> {
-        let ucet = self.ucet.clone().ok_or("Najprv pridaj IPTV.")?;
-        let (polozka, adresa) = match Kluc::citaj(kluc).ok_or("neznámy titul")? {
+    fn ucet_na_prehratie(&self) -> Result<Ucet, String> {
+        self.ucet.clone().ok_or_else(|| "Najprv pridaj IPTV.".into())
+    }
+
+    /// Otváranie z účtu; sťahovanie z neho od tejto chvíle čaká.
+    fn otvarac(&self, ucet: &Ucet, zrus: &Arc<AtomicBool>) -> Otvarac {
+        Otvarac::novy(self.rad.vyhrad(ucet), zrus.clone(), self.nastavenia.jazyky.clone())
+    }
+
+    /// Čísla titulov platia len v rámci jedného účtu.
+    fn polozka(&self, kluc: &str, titul: Option<Relacia>) -> Polozka {
+        let ucet = self.ucet.as_ref().map_or(0, Ucet::odtlacok);
+        // bez roka aj čísla TMDB sa titul nedá spoľahlivo priradiť
+        let titul = titul.filter(|r| r.rok.is_some() || r.tmdb.is_some());
+        Polozka { kluc: format!("{ucet:016x}:{kluc}"), titul, cast_ms: None }
+    }
+
+    fn film_na_prehratie(&mut self, kluc: &str, hlas: &Hlas) -> Vysledok {
+        let ucet = self.ucet_na_prehratie()?;
+        let (plan, popis, adresa) = match Kluc::citaj(kluc).ok_or("neznámy titul")? {
             Kluc::Titul(DruhVod::Filmy, id) => {
                 let f = self.film_vod(id)?;
                 let titul = self.relacia_vod(DruhVod::Filmy, id);
-                let nazov = nazov_titulu(&f.meno, f.rok).0;
-                let podnazov = titul.as_ref().and_then(|t| t.rok).map(|r| r.to_string());
-                let p = Polozka { nazov, podnazov, kluc: plan_titulu(DruhVod::Filmy, id), titul };
-                (p, adresa_filmu(&ucet.prihlasenie(), &f))
+                let plan = plan_titulu(DruhVod::Filmy, id);
+                let p = Popis {
+                    nazov: nazov_titulu(&f.meno, f.rok).0,
+                    podnazov: titul.as_ref().and_then(|t| t.rok).map(|r| r.to_string()),
+                    co: self.polozka(&plan, titul),
+                };
+                (plan, p, adresa_filmu(&ucet.prihlasenie(), &f))
             }
             k @ Kluc::Diel(..) => {
-                let Kluc::Diel(serial, _) = &k else { return Err("neznámy titul".into()) };
                 let (nazov, diely) = self.diely_vod(&k)?;
                 let d = diely.first().ok_or("diel v zozname už nie je")?;
-                let titul = self.relacia_vod(DruhVod::Serialy, *serial).and_then(|r| relacia_dielu(&r, d));
-                let p = Polozka {
+                let Kluc::Diel(serial, _) = k else { return Err("neznámy titul".into()) };
+                let titul = self.relacia_vod(DruhVod::Serialy, serial).and_then(|r| relacia_dielu(&r, d));
+                let plan = plan_dielu(d);
+                let p = Popis {
                     nazov: nazov_titulu(&nazov, None).0,
                     podnazov: podnazov_dielu(d.sezona, d.cislo, &d.meno),
-                    kluc: plan_dielu(d),
-                    titul,
+                    co: self.polozka(&plan, titul),
                 };
-                (p, adresa_dielu(&ucet.prihlasenie(), d))
+                (plan, p, adresa_dielu(&ucet.prihlasenie(), d))
             }
             _ => return Err("Vyber jeden diel seriálu.".into()),
         };
-        // mohol sa stiahnuť pred chvíľou
-        self.obnov_tituly();
-        let zrus = Arc::new(AtomicBool::new(false));
-        let zdroj = match self.tituly_stav.subor(&polozka.kluc) {
+        let zrus = Arc::default();
+        let zdroj = match self.tituly_stav.subor(&plan) {
             Some(c) => Zdroj::Subor(c),
-            None => Zdroj::Siet(film(adresa, self.rad.vyhrad(&ucet), zrus.clone())),
+            None => Zdroj::Siet(film(self.otvarac(&ucet, &zrus), adresa)),
         };
-        Ok(self.dielo(polozka, zdroj, zrus, hlas))
+        Ok(self.dielo(popis, zdroj, zrus, hlas))
     }
 
-    fn stiahnute_na_prehratie(&mut self, id: u64, hlas: &Hlas) -> Result<Dielo, String> {
+    fn stanica_na_prehratie(&mut self, kluc: &str, hlas: &Hlas) -> Vysledok {
+        let ucet = self.ucet_na_prehratie()?;
+        let s = &self.stanice[self.most_stanica(kluc)?];
+        let teraz = self.teraz();
+        let bezi = self.program_tv.get(kluc).and_then(|v| v.iter().find(|r| r.od <= teraz && r.do_ > teraz));
+        let p = ucet.prihlasenie();
+        let adresy: [TajnaAdresa; 2] = ["ts", "m3u8"].map(|x| adresa_zivej(&p, s.id, x));
+        let zrus = Arc::default();
+        Ok(Dielo {
+            nazov: s.meno.clone(),
+            podnazov: bezi.map(|r| r.nazov.clone()),
+            od_ms: 0,
+            zdroj: Zdroj::Zive(stanica(self.otvarac(&ucet, &zrus), adresy, self.adresa_stanic.clone())),
+            jazyky: self.nastavenia.jazyky.clone(),
+            pozeranie: Pozeranie { co: None, hlas: hlas.clone(), zrus },
+        })
+    }
+
+    /// Relácia z archívu aj s kúskom vysielania okolo nej, lebo program nebýva presný. Relácia, ktorá ešte beží, sa dá
+    /// pustiť od začiatku po túto chvíľu.
+    fn relacia_na_prehratie(&mut self, kluc: &str, od: i64, do_: Option<i64>, hlas: &Hlas) -> Vysledok {
+        let ucet = self.ucet_na_prehratie()?;
+        let i = self.most_stanica(kluc)?;
+        let r = self.pc_relacia_tv(i, od);
+        let s = &self.stanice[i];
+        let teraz = self.teraz();
+        let konci =
+            r.as_ref().map(|r| r.do_).or(do_).filter(|k| *k > od).ok_or("Relácia už v programe nie je.")?;
+        let najskor = teraz - i64::from(s.archiv_dni) * 86_400;
+        if s.archiv_dni == 0 {
+            return Err(format!("{} nemá archív.", s.meno));
+        }
+        if od >= teraz {
+            return Err("Relácia sa ešte nezačala.".into());
+        }
+        let plan = format!("archiv:{}:{od}", s.id);
+        let mut popis = Popis {
+            nazov: r.as_ref().map_or_else(|| s.meno.clone(), |r| r.nazov.clone()),
+            podnazov: r.as_ref().map(|_| s.meno.clone()),
+            co: self.polozka(&plan, r.filter(|r| matches!(r.druh, Druh::Film | Druh::Serial))),
+        };
+        if let Some(c) = self.tituly_stav.subor(&plan) {
+            // súbor má inú časovú os ako archív
+            popis.co.kluc += ":subor";
+            return Ok(self.dielo(popis, Zdroj::Subor(c), Arc::default(), hlas));
+        }
+        if od < najskor {
+            return Err(format!("Už nie je v archíve stanice (uchováva {} dní).", s.archiv_dni));
+        }
+        let v = self.volby_archivu();
+        // server berie celé minúty
+        let zaciatok = (od - v.predstih_s.max(0)).max(najskor + 60).min(od).div_euclid(60) * 60;
+        let koniec = (konci + v.presah_s.max(0)).min(teraz);
+        let ms = |t: i64| u64::try_from((t - zaciatok) * 1000).unwrap_or(0);
+        popis.co.cast_ms = Some((ms(od), ms(konci)));
+        let zrus = Arc::default();
+        let (priecinok, odtlacok) = (self.priecinok.clone(), ucet.odtlacok());
+        let a = Archiv {
+            prihlasenie: ucet.prihlasenie(),
+            stanica: s.id,
+            zaciatok,
+            dlzka_min: ((koniec - zaciatok) / 60).max(1),
+            posun_min: v.posun_servera_min,
+            len_hls: self.adresa_stanic.load(Ordering::SeqCst) == 1,
+            uloz_posun: Box::new(move |m| drop(crate::cas_servera::uloz(&priecinok, odtlacok, m))),
+        };
+        let zdroj = Zdroj::Siet(relacia(self.otvarac(&ucet, &zrus), a));
+        Ok(self.dielo(popis, zdroj, zrus, hlas))
+    }
+
+    fn stiahnute_na_prehratie(&mut self, id: u64, hlas: &Hlas) -> Vysledok {
         let ulohy = self.rad.snimka();
         let u = ulohy.iter().find(|u| u.id == id && u.stav == StavUlohy::Hotova);
         let u = u.ok_or("Táto položka ešte nie je stiahnutá.")?;
-        let subor: PathBuf = u.subor();
+        let subor = u.subor();
         if !subor.is_file() {
             return Err("Súbor sa nenašiel. Bol presunutý alebo zmazaný.".into());
         }
         let titul = u.hotovy.as_ref().map(|h| h.titul.clone()).unwrap_or_default();
-        let podnazov = match titul.druh {
-            DruhTitulu::Diel { seria, diel } => podnazov_dielu(seria, diel, ""),
-            DruhTitulu::Film | DruhTitulu::Relacia => titul.rok.map(|r| r.to_string()),
-        };
-        let polozka = Polozka {
+        let mut co = self.polozka(u.kluc(), ako_relacia(&titul));
+        if u.kluc().starts_with("archiv:") {
+            co.kluc += ":subor";
+        }
+        let popis = Popis {
             nazov: if titul.nazov.is_empty() { u.nazov.clone() } else { nazov_titulu(&titul.nazov, None).0 },
-            podnazov,
-            kluc: u.kluc().to_string(),
-            titul: ako_relacia(&titul),
+            podnazov: match titul.druh {
+                DruhTitulu::Diel { seria, diel } => podnazov_dielu(seria, diel, ""),
+                DruhTitulu::Film | DruhTitulu::Relacia => titul.rok.map(|r| r.to_string()),
+            },
+            co,
         };
-        Ok(self.dielo(polozka, Zdroj::Subor(subor), Arc::default(), hlas))
+        Ok(self.dielo(popis, Zdroj::Subor(subor), Arc::default(), hlas))
     }
 
-    fn dielo(&self, p: Polozka, zdroj: Zdroj, zrus: Arc<AtomicBool>, hlas: &Hlas) -> Dielo {
-        // čísla titulov platia len v rámci jedného účtu
-        let ucet = self.ucet.as_ref().map_or(0, crate::Ucet::odtlacok);
-        let kluc = format!("{ucet:016x}:{}", p.kluc);
-        // bez roka aj čísla TMDB sa titul nedá spoľahlivo priradiť
-        let titul = p.titul.filter(|r| r.rok.is_some() || r.tmdb.is_some());
+    fn dielo(&self, p: Popis, zdroj: Zdroj, zrus: Arc<AtomicBool>, hlas: &Hlas) -> Dielo {
         Dielo {
             nazov: p.nazov,
             podnazov: p.podnazov,
-            od_ms: self.odkial(&kluc, titul.as_ref()),
+            od_ms: self.odkial(&p.co),
             zdroj,
-            pozeranie: Pozeranie { kluc, titul, hlas: hlas.clone(), zrus },
+            jazyky: self.nastavenia.jazyky.clone(),
+            pozeranie: Pozeranie { co: Some(p.co), hlas: hlas.clone(), zrus },
         }
     }
 
     /// Kde pokračovať: novšie z presného miesta na tomto počítači a zo spoločného stavu titulu.
-    fn odkial(&self, kluc: &str, titul: Option<&Relacia>) -> u64 {
-        let nase = self.miesta.miesto(kluc);
-        let Some(r) = titul else { return nase.map_or(0, |m| m.poloha_ms) };
+    fn odkial(&self, co: &Polozka) -> u64 {
+        let od_zaciatku = co.cast_ms.map_or(0, |c| c.0);
+        let nase = self.miesta.miesto(&co.kluc);
+        let Some(r) = &co.titul else { return nase.map_or(od_zaciatku, |m| m.poloha_ms) };
         match (nase, self.tituly_stav.rozpozerane(r)) {
             (Some(m), Some(s)) if m.kedy >= s.zmenene => m.poloha_ms,
-            (_, Some(s)) => (s.podiel * f64::from(s.dlzka.unwrap_or(0)) * 1000.0) as u64,
+            (_, Some(s)) => od_zaciatku + (s.podiel * f64::from(s.dlzka.unwrap_or(0)) * 1000.0) as u64,
             // medzitým pozreté alebo zrušené
-            (_, None) => 0,
+            (_, None) => od_zaciatku,
         }
     }
 
     pub(crate) fn zapis_miesto(&mut self, k: &KdeSom) {
         let mut teraz = self.teraz();
-        let trvanie = k.trvanie_ms.filter(|t| *t > 0);
-        let podiel = trvanie.map(|t| (k.poloha_ms as f64 / t as f64).clamp(0.0, 1.0));
-        if let Some(r) = &k.titul
-            && let (Some(podiel), Some(trvanie)) = (podiel, trvanie)
-        {
+        let (od, po) = k.co.cast_ms.unwrap_or((0, k.trvanie_ms.unwrap_or(0)));
+        let (pozrel, dlzka) = (k.poloha_ms.saturating_sub(od), po.saturating_sub(od));
+        let podiel = (dlzka > 0).then(|| (pozrel as f64 / dlzka as f64).min(1.0));
+        if let (Some(r), Some(podiel)) = (&k.co.titul, podiel) {
             let s = self.tituly_stav.stav(r);
             if podiel >= POZRETE {
                 if !s.pozrete || s.rozpozerane.is_some() {
@@ -154,15 +251,15 @@ impl Riadenie {
                     self.obnov_tituly();
                     self.zmena = true;
                 }
-            } else if k.poloha_ms >= NAJMENEJ_MS {
+            } else if pozrel >= NAJMENEJ_MS {
                 let nedavno = self
                     .stav_miesta
                     .as_ref()
-                    .is_some_and(|(kluc, kedy)| *kluc == k.kluc && teraz - kedy < STAV_KAZDYCH_S);
+                    .is_some_and(|(kluc, kedy)| *kluc == k.co.kluc && teraz - kedy < STAV_KAZDYCH_S);
                 if k.chvila == Chvila::Stoji || !nedavno {
-                    let dlzka_s = u32::try_from(trvanie / 1000).unwrap_or(u32::MAX);
+                    let dlzka_s = u32::try_from(dlzka / 1000).unwrap_or(u32::MAX);
                     self.tituly_stav.rozpozeraj(r, podiel, dlzka_s, teraz);
-                    self.stav_miesta = Some((k.kluc.clone(), teraz));
+                    self.stav_miesta = Some((k.co.kluc.clone(), teraz));
                     self.obnov_tituly();
                     self.zmena = true;
                     // presné miesto nesmie byť staršie než stav, ktorý z neho vznikol
@@ -171,9 +268,9 @@ impl Riadenie {
             }
         }
         if podiel.is_some_and(|p| p >= POZRETE) {
-            self.miesta.zmen(&k.kluc, None);
-        } else if k.poloha_ms >= NAJMENEJ_MS {
-            self.miesta.zmen(&k.kluc, Some(Miesto { poloha_ms: k.poloha_ms, kedy: teraz }));
+            self.miesta.zmen(&k.co.kluc, None);
+        } else if pozrel >= NAJMENEJ_MS {
+            self.miesta.zmen(&k.co.kluc, Some(Miesto { poloha_ms: k.poloha_ms, kedy: teraz }));
         }
     }
 }
