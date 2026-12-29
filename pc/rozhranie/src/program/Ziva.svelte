@@ -10,7 +10,7 @@
   import { MOJ, VSETKY, vyber } from './stanice.svelte'
   import { app, chod, menoDna, obnov, zmenMoje } from './stav.svelte'
   import { mapaStanic, relaciaTv, skupinyTv } from './tv.svelte'
-  import { ziva } from './ziva.svelte'
+  import { ziva } from './zivaUdaje.svelte'
   /* Živá TV: stránka je tá istá ako v návrhu, tu dostane skutočné stanice. Tlačidlá Prehrať pribudnú s prehrávačom. */
   const DNI = 7, DOZADU = 90 * 60
   const mapa = mapaStanic()
