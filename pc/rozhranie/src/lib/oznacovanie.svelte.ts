@@ -30,9 +30,5 @@ export function potvrd() {
   oz.rezim = null
   oznam([st && `Na stiahnutie: ${relacii(st)}`, po && `Na zhliadnutie: ${relacii(po)}`].filter(Boolean).join(' · '))
 }
-/** Relácia, ktorej karta je otvorená (raw: porovnáva sa s údajmi stanice). */
-class Karta { r = $state.raw<{ s: Stanica; r: Relacia; pri: DOMRect } | null>(null) }
-export const karta = new Karta()
-export const klik = (s: Stanica, r: Relacia, e: Event) => { if (oz.rezim) oznac(s, r); else karta.r = karta.r?.r === r ? null : { s, r, pri: (e.currentTarget as HTMLElement).getBoundingClientRect() } }
 /** Už pozretý titul; v programe je tichší. */
 export const videna = (r: Relacia) => app.ano.videne && app.pozrete.some((id) => tituly.find((t) => t.id === id)?.nazov === titulRelacie(r))

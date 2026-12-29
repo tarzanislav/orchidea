@@ -70,7 +70,7 @@ export const app = $state({
   mojProgram: ['fatra', 'luna', 'x17', 'orbis', 'vltava', 'dunaj', 'x23', 'arena'] as string[],
   /** Skupina staníc v TV programe; otvára sa Mojím programom. */
   skupinaProgramu: 'Môj program',
-  zobrazenie: 'stlpce' as 'stlpce' | 'temy' | 'zoznam',
+  zobrazenie: 'stlpce' as 'stlpce' | 'temy' | 'zoznam' | 'odporucane',
   /** Čo sa má ukazovať a robiť (Nastavenia, Čo zobraziť). Vypnuté sa ani nepočíta. */
   ano: { tv: true, kinovna: true, lyra: true, tvorba: true, temy: true, zoznam: true, farby: true, hodnotenie: true, reklamy: true, skoncene: true, videne: true, pripomenutia: true, kresby: true, uvitanie: true, pohyb: true, plagaty: true, svetlo: true, tematicke: true, interpreti: true, skladby: true, radia: true, ladenie: false, vizualizer: false, hlasitostVyrovnat: true, histra: false },
   chcem: ['orchidarium', 'hory'] as string[],

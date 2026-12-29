@@ -113,6 +113,23 @@ fn cele_rozhranie() {
         st.kluc("stanice").unwrap().prvky().iter().filter_map(|x| x.kluc("meno")?.text()).collect();
     assert_eq!(mena, ["Stanica s archívom", "Bez archívu"]);
 
+    // Môj program naraz: poradie platí, opakovaná stanica je raz, neznáma sa odmietne a nič nezmení
+    let moje = |s: &Skuska| -> Vec<String> {
+        let o = s.ok(r#"{"prikaz":"stanice"}"#);
+        let v = o.kluc("stanice").unwrap().prvky().into_iter().filter(|x| ano(x, "oblubena"));
+        let mut v: Vec<_> = v
+            .map(|x| (x.kluc("poradie").and_then(Json::cele), x.kluc("kluc").and_then(Json::text).unwrap()))
+            .collect();
+        v.sort();
+        v.into_iter().map(|x| x.1).collect()
+    };
+    s.ok(r#"{"prikaz":"moj_program","stanice":["x43","x42","x43"]}"#);
+    assert_eq!(moje(&s), ["x43", "x42"]);
+    assert!(s.prikaz(r#"{"prikaz":"moj_program","stanice":["x42","x999"]}"#).kluc("chyba").is_some());
+    assert_eq!(moje(&s), ["x43", "x42"]);
+    s.ok(r#"{"prikaz":"moj_program","stanice":[]}"#);
+    assert!(moje(&s).is_empty());
+
     // program včerajšieho dňa sa doplní na pozadí
     let program = r#"{"prikaz":"program","stanice":["x42","x43"],"den":-1}"#;
     let relacie = |o: &Json| -> Vec<Json> {
@@ -124,6 +141,8 @@ fn cele_rozhranie() {
     let o = s.cakaj(program, |o| relacie(o).len() == 2);
     let r = relacie(&o)[0].clone();
     assert_eq!(r.kluc("stav").and_then(Json::text).as_deref(), Some("stiahnut"));
+    assert!(!r.kluc("temy").unwrap().prvky().is_empty(), "každá relácia má aspoň jednu tému");
+    assert!(["film", "serial", "ine"].contains(&r.kluc("forma").and_then(Json::text).unwrap().as_str()));
     let od = r.kluc("od").and_then(Json::cele).unwrap();
     let klik = format!(r#"{{"prikaz":"relacia","stanica":"x42","od":{od},"urob":"klik"}}"#);
 

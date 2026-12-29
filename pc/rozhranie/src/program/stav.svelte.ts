@@ -1,5 +1,5 @@
 import { trvanie } from '../lib/slovnik'
-import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Stahovanie, type Stanica, type Stav, type VKinovni, type VodTitul, type Zostava } from './most'
+import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Relacia, type Stahovanie, type Stanica, type Stav, type VKinovni, type VodTitul, type Zostava } from './most'
 import { spracuj } from './stranky'
 
 /** Časti programu: karta navrchu a jej stránky v ponuke vľavo. IPTV (Televízia) a Kinovna sú oddelené, každá má vlastné
@@ -9,8 +9,8 @@ export const CASTI = [
   { id: 'tv', text: 'Televízia', ikona: 'ziva', stranky: [['program', 'TV program', 'program'], ['filmy', 'Filmy', 'film'], ['serialy', 'Seriály', 'serial']] },
 ] as const
 type Cast = (typeof CASTI)[number]
-export type Stranka = Cast['stranky'][number][0] | 'stahovanie' | 'nastavenia'
-export const castStranky = (s: Stranka) => CASTI.find((c) => c.stranky.some(([id]) => id === s))
+export type Stranka = Cast['stranky'][number][0] | 'mojprogram' | 'stahovanie' | 'nastavenia'
+export const castStranky = (s: Stranka) => CASTI.find((c) => c.stranky.some(([id]) => id === s || (id === 'program' && s === 'mojprogram')))
 export type Rezim = 'auto' | 'den' | 'noc'
 export const pamat = { citaj(k: string) { try { return localStorage.getItem(k) } catch { return null } }, pis(k: string, h: string) { try { localStorage.setItem(k, h) } catch { /* bez pamäte platí do zatvorenia */ } } }
 
@@ -21,13 +21,13 @@ export const app = $state({
   kategorie: [] as Kategoria[],
   loga: {} as Record<string, string>,
   stahovanie: null as Stahovanie | null,
-  program: null as Program | null,
   odporucania: [] as Zostava[],
-  odporucane: pamat.citaj('odporucane') !== 'skryte',
   /** deň programu voči dnešku a stanice, ktoré sú práve vidieť */
   den: 0,
   viditelne: [] as string[],
   skupina: null as string | null,
+  /** Stĺpce, Témy, Zoznam alebo Tipy */
+  zobrazenie: pamat.citaj('zobrazenie') ?? 'stlpce',
   sprava: '',
   /** otvorený film alebo seriál */
   titul: null as VodTitul | null,
@@ -39,11 +39,6 @@ export const app = $state({
 export function vzhlad(z: Partial<{ rezim: Rezim; tema: string }>) {
   Object.assign(app, z)
   for (const [k, h] of Object.entries(z)) pamat.pis(k, h)
-}
-
-export function ukazOdporucane(ano: boolean) {
-  app.odporucane = ano
-  pamat.pis('odporucane', ano ? '' : 'skryte')
 }
 
 let casovac: ReturnType<typeof setTimeout>
@@ -67,13 +62,39 @@ export async function obnovStanice() {
   const s = await prikaz<{ kategorie: Kategoria[]; stanice: Stanica[] }>('stanice')
   app.stanice = s.stanice
   app.kategorie = s.kategorie
+  if (mojeCaka) zorad(mojeCaka)
 }
+/* Môj program: zmenu je vidieť hneď, programu sa pošle, až keď človek chvíľu nič nepresúva. */
+let mojeCaka: string[] | null = null, ulozNeskor: ReturnType<typeof setTimeout>
+function zorad(kluce: string[]) {
+  const p = new Map(kluce.map((k, i) => [k, i]))
+  for (const s of app.stanice) { const i = p.get(s.kluc); s.oblubena = i !== undefined; s.poradie = i ?? null }
+}
+export function zmenMoje(kluce: string[]) {
+  mojeCaka = kluce
+  zorad(kluce)
+  clearTimeout(ulozNeskor)
+  ulozNeskor = setTimeout(async () => { await urob('moj_program', { stanice: kluce }); if (mojeCaka === kluce) mojeCaka = null }, 500)
+}
+/** Program staníc jedného dňa. Pýta sa len na tie, ktoré práve treba; ostatné ostanú, ako prišli naposledy. */
+class Plan {
+  den = $state(0)
+  stanice = $state.raw(new Map<string, Relacia[]>())
+  prijmi(den: number, p: Program) {
+    const m = this.den === den ? new Map(this.stanice) : new Map<string, Relacia[]>()
+    this.den = den
+    for (const s of p.stanice) if (s.relacie) m.set(s.kluc, s.relacie)
+    this.stanice = m
+  }
+  zabudni() { this.stanice = new Map() }
+}
+export const plan = new Plan()
 async function obnovProgram() {
   const stanice = app.viditelne, den = app.den
   if (!stanice.length) return
   const p = await prikaz<Program>('program', { stanice, den })
   // medzitým sa vybral iný deň alebo iné stanice – starú odpoveď zahodiť
-  if (den === app.den && stanice === app.viditelne) app.program = p
+  if (den === app.den && stanice === app.viditelne) plan.prijmi(den, p)
   const chybaju = app.stanice.filter((s) => s.logo && !app.loga[s.kluc] && stanice.includes(s.kluc)).map((s) => s.kluc)
   if (chybaju.length) Object.assign(app.loga, await prikaz<Record<string, string>>('loga', { stanice: chybaju }))
 }
@@ -91,6 +112,7 @@ export function obnov(): Promise<void> {
         app.stav = await prikaz<Stav>('stav')
         const zdroj = `${app.stav.server} ${app.stav.moje_stanice}`
         if (app.stav.stanice && (!app.stanice.length || nacitane !== zdroj)) {
+          if (nacitane.split(' ')[0] !== app.stav.server) plan.zabudni()
           nacitane = zdroj
           await obnovStanice()
         } else if (!app.stav.stanice) app.stanice = []
