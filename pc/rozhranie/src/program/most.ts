@@ -12,7 +12,8 @@ export interface Relacia { od: number; do: number; nazov: string; podnazov: stri
   /** z tohto počítača, z Večernice a z iných počítačov (`stiahnute_inde` = len na inom); `rozpozerane` je podiel 0 až 1 */
   stiahnute: boolean; stiahnute_inde: boolean; pozrete: boolean; chcem: boolean; rozpozerane: number | null
   /** podľa Večernice: témy, `film`, `serial` alebo `ine`, krajiny výroby, hodnotenie 0 až 10, odhad reklám v minútach */
-  temy: string[]; forma: string; krajiny: string[]; hodnotenie: number | null; reklamy: number | null }
+  temy: string[]; forma: string; krajiny: string[]; hodnotenie: number | null; reklamy: number | null
+  /** je v Na zhliadnutie */ zhliadnut: boolean }
 /** Odporúčaná relácia; bez `kluc` stanicu v programe nemáme. `den` je voči dnešku. */
 export interface Odporucana { kluc: string | null; stanica: string | null; den: number; preco: string | null; chod: string | null; relacia: Relacia }
 export interface Zostava { id: 'plagaty' | 'jedalnicek' | 'tyzden'; relacie: Odporucana[] }

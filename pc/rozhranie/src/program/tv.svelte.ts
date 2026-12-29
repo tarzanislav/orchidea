@@ -27,16 +27,17 @@ export function stanicaTv(s: Pick<Stanica, 'kluc' | 'meno' | 'archiv' | 'kategor
     get logo() { return app.loga[s.kluc] },
   }
 }
-const znacky = (x: Relacia, oznacena: boolean): ZnakTv[] => {
+const znacky = (x: Relacia, oznacena: boolean, pozriet: boolean): ZnakTv[] => {
   const z: ZnakTv[] = []
   if (x.kinovna) z.push({ ikona: 'film', text: x.kinovna === 'serial' ? 'seriál je v Kinovni' : 'máš v Kinovni', trieda: 'mas' })
   if (oznacena) z.push({ ikona: 'stiahnut', text: 'na stiahnutie' })
   else if (x.stav === 'uloha' && !vofronte(x)) z.push({ ikona: 'stiahnut', text: x.popis ?? 'sťahuje sa' })
+  if (pozriet) z.push({ ikona: 'oko', text: 'na zhliadnutie', trieda: 'poz' })
   if (x.stiahnute && x.stav !== 'uloha') z.push({ ikona: 'fajka', text: 'stiahnuté', trieda: 'poz' })
   else if (x.stiahnute_inde) z.push({ ikona: 'fajka', text: 'stiahnuté na inom počítači', trieda: 'poz' })
   if (x.rozpozerane) z.push({ ikona: 'hrat', text: `rozpozerané, ${Math.round(x.rozpozerane * 100)} %` })
   else if (x.pozrete) z.push({ ikona: 'fajka', text: 'videné', trieda: 'poz' })
-  else if (x.chcem) z.push({ ikona: 'oko', text: 'na zhliadnutie', trieda: 'poz' })
+  else if (x.chcem && !pozriet) z.push({ ikona: 'zalozkaplna', text: 'chcem vidieť', trieda: 'poz' })
   return z
 }
 function relaciaTv(s: StanicaTv, x: Relacia, d: number): Skutocna {
@@ -69,8 +70,8 @@ export function modelTv() {
     get stanice() { return stanice }, relacie: (s) => relacie.get(s.id) ?? null, strop: STROP,
     vidno(id) { if (id.join() !== app.viditelne.join()) { app.viditelne = id; void obnov() } },
     temy: TEMY, get krajiny() { return krajiny }, get zostavy() { return zostavy },
-    get rezim() { return oz.rezim }, ozn: (r) => oz.je(r as Skutocna), neda: (r) => oz.neda(r as Skutocna), oznac: (r) => oz.oznac(r as Skutocna),
-    znaky: (r) => znacky((r as Skutocna).x, oz.je(r as Skutocna)), videna: (r) => (r as Skutocna).x.pozrete && !!app.stav?.stlmit_pozrete,
+    get rezim() { return !!oz.rezim }, ozn: (r) => !!oz.rezim && oz.je(oz.rezim, r as Skutocna), neda: (r) => (oz.rezim ? oz.neda(oz.rezim, r as Skutocna) : ''), oznac: (r) => oz.oznac(r as Skutocna),
+    znaky: (r) => znacky((r as Skutocna).x, oz.je('stiahnut', r as Skutocna), oz.je('pozriet', r as Skutocna)), videna: (r) => (r as Skutocna).x.pozrete && !!app.stav?.stlmit_pozrete,
     get ano() { return { farby: true, skoncene: true, hodnotenie: true, kresby: true } },
   }
   /** Kedy skončí najbližšia relácia, ktorá práve beží; vtedy sa program obnoví, inak je v pokoji. */
