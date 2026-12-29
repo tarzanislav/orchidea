@@ -27,7 +27,9 @@
   let cast = $state(0)
   const skoky = $derived(pasy.length > 1 ? [{ id: pasy[0]!.id, nazov: 'Celý deň' }, ...pasy.filter((p) => p.id !== 'skor')] : [])
   const caka = $derived(vid.some(({ s }) => !m.relacie(s)))
-  const ZACIATOK = { pas: '', o: 52 }
+  /** výška hlavičky so stanicami */
+  const HLAVICKA = 60
+  const ZACIATOK = { pas: '', o: HLAVICKA }
   const pamat = untrack(() => (naposledy?.kluc === m.kluc && naposledy.den === m.den ? naposledy : null))
   /* Kotva: pás, ktorý je hore, a kde presne. Výška pásov sa mení so stanicami, bez nej by program pri posune do strán skákal. */
   let kotva = pamat?.kotva ?? ZACIATOK
@@ -53,9 +55,9 @@
   function skoc(i: number) {
     const id = skoky[i]!.id, c = i ? najdiPas(id) : null
     cast = i
-    kotva = { pas: id, o: 52 }
+    kotva = { pas: id, o: HLAVICKA }
     skok = performance.now() + 1500
-    platno?.scrollTo({ top: c ? c.offsetTop - 52 : 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+    platno?.scrollTo({ top: c ? c.offsetTop - HLAVICKA : 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
   }
   let prvy = true
   $effect(() => {
@@ -89,7 +91,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex – oblasť sa posúva aj šípkami -->
 <div class="stlpce posuv" class:farby={m.ano.farby} class:znacim={m.rezim} use:pripoj onscroll={posun} onscrollend={() => (skok = 0)} onwheel={() => { skok = 0; cast = 0 }} style:--n={m.stanice.length} role="region" aria-label="Program po staniciach" tabindex="0">
   <div class="roh" style:grid-area="1 / 1"></div>
-  {#each vid as { s, i } (s.id)}<button class="st" class:hra={m.hrajStanicu} style:grid-area={`1 / ${i + 2}`} onclick={() => m.hrajStanicu?.(s)} title={m.hrajStanicu ? `${S.prehrat} ${s.nazov}` : s.nazov}><LogoStanice {s} /><b class="jeden">{s.nazov}</b></button>{/each}
+  {#each vid as { s, i } (s.id)}<button class="st" class:hra={m.hrajStanicu} style:grid-area={`1 / ${i + 2}`} onclick={() => m.hrajStanicu?.(s)} title={m.hrajStanicu ? `${S.prehrat} ${s.nazov}` : s.nazov}><LogoStanice {s} v={36} p={14} /><b class="jeden">{s.nazov}</b></button>{/each}
   {#each pasy as p, j (p.id)}
     <div class="pas" data-pas={p.id} style:grid-area={`${j + 2} / 1`}><span>{p.nazov}</span></div>
     {#each vid as { s, i }, n (s.id)}
@@ -119,14 +121,14 @@
   .rad2 { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; } .rad2 .volno { flex: 1; } .skoky { display: flex; flex: none; } .skoky .tl { padding: 0 10px; } .skokyV { display: none; }
   @media (max-width: 1700px) { .vela .skoky { display: none; } .vela .skokyV { display: block; } }
   @media (max-width: 1390px) { .skoky { display: none; } .skokyV { display: block; } }
-  .ram { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 320px; } .prazdno { position: absolute; inset: 52px 0 0; display: grid; place-content: center; pointer-events: none; }
-  .stlpce { position: relative; flex: 1; min-height: 0; overflow-anchor: none; display: grid; grid-template-columns: 34px repeat(var(--n), minmax(196px, 1fr)); grid-template-rows: 52px; grid-auto-rows: max-content; border-radius: 14px; background: var(--plocha); box-shadow: 0 0 0 1px var(--ciara); }
+  .ram { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 320px; } .prazdno { position: absolute; inset: 60px 0 0; display: grid; place-content: center; pointer-events: none; }
+  .stlpce { position: relative; flex: 1; min-height: 0; overflow-anchor: none; display: grid; grid-template-columns: 34px repeat(var(--n), minmax(196px, 1fr)); grid-template-rows: 60px; grid-auto-rows: max-content; border-radius: 14px; background: var(--plocha); box-shadow: 0 0 0 1px var(--ciara); }
   .stlpce:focus-visible { outline-offset: -2px; border-radius: 14px; }
-  .roh { position: sticky; top: 0; left: 0; z-index: 4; background: var(--plocha); }
-  .st { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 12px; background: var(--plocha); box-shadow: inset 0 -1px 0 var(--ciara-2); }
-  .st:not(.hra) { cursor: default; } .st.hra:hover b { color: var(--akcent-text); } .st b { font: 750 15px var(--pismo-titul); }
+  .roh { position: sticky; top: 0; left: 0; z-index: 4; background: var(--panel); box-shadow: inset 0 -2px 0 var(--ciara-2); }
+  .st { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; height: 60px; padding: 0 6px 0 9px; background: var(--panel); box-shadow: inset 0 -2px 0 var(--ciara-2); }
+  .st:not(.hra) { cursor: default; } .st.hra:hover b { color: var(--akcent-text); } .st b { font: 800 16.5px var(--pismo-titul); letter-spacing: -0.012em; }
   .pas { position: sticky; left: 0; z-index: 2; display: flex; justify-content: center; background: var(--panel); border-top: 1px solid var(--ciara); }
-  .pas span { position: sticky; top: 60px; height: fit-content; padding: 12px 0; writing-mode: vertical-rl; transform: rotate(180deg); font-weight: 650; font-size: 13px; color: var(--text-2); white-space: nowrap; }
+  .pas span { position: sticky; top: 68px; height: fit-content; padding: 12px 0; writing-mode: vertical-rl; transform: rotate(180deg); font-weight: 650; font-size: 13px; color: var(--text-2); white-space: nowrap; }
   .bunka { display: flex; flex-direction: column; gap: 5px; padding: 8px 6px 12px; min-height: 112px; border-top: 1px solid var(--ciara); border-left: 1px solid var(--ciara); }
   .pas[data-pas='teraz'] { background: var(--akcent); } .pas[data-pas='teraz'] span { color: var(--na-akcente); }
   .rel { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 8px; padding: 9px 10px 10px 9px; border-radius: 10px; box-shadow: inset 3px 0 0 var(--f, var(--ciara-2)); transition: background-color 0.15s, opacity 0.15s; }
