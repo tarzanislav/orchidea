@@ -32,11 +32,16 @@ export function bok(): ComponentProps<typeof Bok> | undefined {
   const c = castStranky(app.stranka)
   if (!c) return undefined
   const druh = druhStranky(app.stranka), ulohy = app.stahovanie?.ulohy ?? [], bezia = ulohy.filter((u) => u.stav === 'bezi')
-  const pocet = (s: Stranka) => { const d = druhStranky(s); return d ? pocetVod(d) : s === 'ziva' ? app.stanice.length : null }
+  const pocet = (s: Stranka) => { const d = druhStranky(s); return d ? pocetVod(d) : s === 'ziva' ? app.stanice.length : s === 'pozriet' ? app.stav?.zhliadnutie : null }
+  /* Bez IPTV nie sú filmy, Môj program ani čo prehrávať. */
+  const ma = (s: Stranka) => (druhStranky(s) ? !!app.stav?.vod : s === 'oblubene' || s === 'historia' ? !!app.stav?.ucet : true)
+  const stranky = c.stranky.filter(([id]) => ma(id))
+  /* Stanice sa hľadajú v TV programe a v Živej TV; z iných stránok sa po prvom písmene otvorí Živá TV. */
+  const hladajStanicu = (t: string) => { vyber.hladat = t; if (t && app.stranka !== 'ziva' && app.stranka !== 'program') chod('ziva') }
   return {
     popis: `Ponuka ${c.text}`,
-    hladanie: druh ? { popis: druh === 'film' ? 'Hľadať film' : 'Hľadať seriál', text: vod[druh].text, zmen: (t) => hladajTitul(druh, t), potvrd: () => hladajTitul(druh, vod[druh].text, true) } : { popis: 'Hľadať stanicu', text: vyber.hladat, zmen: (t) => (vyber.hladat = t) },
-    casti: [{ nadpis: '', polozky: c.stranky.filter(([id]) => id === 'ziva' || id === 'program' || app.stav?.vod).map(([id, text, ikona]) => ({ id, text, ikona, pocet: pocet(id), je: app.stranka === id || (id === 'program' && app.stranka === 'mojprogram'), otvor: () => chod(id) })) }],
+    hladanie: druh ? { popis: druh === 'film' ? 'Hľadať film' : 'Hľadať seriál', text: vod[druh].text, zmen: (t) => hladajTitul(druh, t), potvrd: () => hladajTitul(druh, vod[druh].text, true) } : { popis: 'Hľadať stanicu', text: vyber.hladat, zmen: hladajStanicu },
+    casti: [...new Set(stranky.map((s) => s[3]))].map((nadpis) => ({ nadpis, polozky: stranky.filter((s) => s[3] === nadpis).map(([id, text, ikona]) => ({ id, text, ikona, pocet: pocet(id), je: app.stranka === id || (id === 'program' && app.stranka === 'mojprogram'), otvor: () => chod(id) })) })),
     kategorie: kategorie(druh),
     stav: stavStahovania({ bezi: bezia.length, mbs: bezia.reduce((a, u) => a + u.bajtov_s, 0) / 1e6, podiel: bezia.length ? bezia.reduce((a, u) => a + (u.podiel ?? 0), 0) / bezia.length : 0, caka: ulohy.filter((u) => u.stav === 'caka' || u.stav === 'pozastavena').length, front: app.stahovanie?.navrh.length }),
     stahovanie: () => chod('stahovanie'),

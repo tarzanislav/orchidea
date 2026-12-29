@@ -122,7 +122,11 @@ impl Riadenie {
             "relacia" => {
                 let st = self.most_stanica(&text("stanica"))?;
                 let od = cislo("od").ok_or("chýba začiatok relácie")?;
-                let r = self.pc_relacia_tv(st, od).ok_or("relácia už v programe nie je")?;
+                // relácia z Na zhliadnutie sa dá stiahnuť, aj keď program jej stanice teraz načítaný nie je
+                let r = self
+                    .pc_relacia_tv(st, od)
+                    .or_else(|| self.zhliadnuta_relacia(&text("stanica"), od))
+                    .ok_or("relácia už v programe nie je")?;
                 match text("urob").as_str() {
                     "klik" => {
                         let pred = self.navrh.len();

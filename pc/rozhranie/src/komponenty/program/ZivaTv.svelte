@@ -1,10 +1,12 @@
 <script module lang="ts">
   /** Kde bol zoznam naposledy, aby sa po návrate z inej stránky otvoril na tom istom mieste. */
   let naposledy = { kluc: '', y: 0, riadok: 0 }
+  /** Stránka sa nabudúce otvorí na vybranej stanici, nie tam, kde bol zoznam. */
+  export function ukazVybranu() { naposledy = { ...naposledy, kluc: '' } }
 </script>
 
 <script lang="ts">
-  import { untrack, type Snippet } from 'svelte'
+  import { tick, untrack, type Snippet } from 'svelte'
   import Ikona from '../Ikona.svelte'
   import Kresba from '../Kresba.svelte'
   import type { Moznost } from '../Vyber.svelte'
@@ -61,8 +63,10 @@
   $effect(() => {
     const k = kluc
     if (!plocha || otvorene === k) return
-    plocha.scrollTop = otvorene === null && naposledy.kluc === k ? naposledy.y : 0
+    const prvyRaz = otvorene === null
     otvorene = k
+    if (prvyRaz && naposledy.kluc !== k) void untrack(naVybranu)
+    else plocha.scrollTop = prvyRaz ? naposledy.y : 0
   })
   function posun() { zmeraj(); if (plocha) naposledy = { kluc, y: plocha.scrollTop, riadok } }
   /* Na to, čo beží, sa pýta, až keď sa zoznam na chvíľu zastaví. */
@@ -81,6 +85,8 @@
     if (y < plocha.scrollTop) plocha.scrollTop = y - okraj
     else if (y + krok > plocha.scrollTop + plocha.clientHeight) plocha.scrollTop = y + krok - plocha.clientHeight + 8
   }
+  /** Dva razy: až po prvom posune je vidieť, aké vysoké riadky naozaj sú. */
+  async function naVybranu() { for (let i = 0; i < 2; i++) { await tick(); zmeraj(); await tick(); ukaz(Math.max(0, stanice.findIndex((s) => s.id === vyb?.id))) } }
   function klaves(e: KeyboardEvent) {
     if (spi || e.defaultPrevented || e.target instanceof HTMLInputElement) return
     const o = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0

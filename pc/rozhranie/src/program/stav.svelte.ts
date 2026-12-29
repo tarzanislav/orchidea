@@ -5,8 +5,12 @@ import { spracuj } from './stranky'
 /** Časti programu: karta navrchu a jej stránky v ponuke vľavo. IPTV (Televízia) a Kinovna sú oddelené, každá má vlastné
     Filmy a Seriály a človek môže mať len jednu z nich. Nová časť (Domov, Kinovna, LÝRA, Tvorba) je tu jeden záznam;
     pribudne, až keď je hotová. */
+/* Stránka: označenie, názov, ikona a nadpis skupiny v ponuke. */
 export const CASTI = [
-  { id: 'tv', text: 'Televízia', ikona: 'ziva', stranky: [['ziva', 'Živá TV', 'ziva'], ['program', 'TV program', 'program'], ['filmy', 'Filmy', 'film'], ['serialy', 'Seriály', 'serial']] },
+  { id: 'tv', text: 'Televízia', ikona: 'ziva', stranky: [
+    ['ziva', 'Živá TV', 'ziva', ''], ['program', 'TV program', 'program', ''], ['filmy', 'Filmy', 'film', ''], ['serialy', 'Seriály', 'serial', ''],
+    ['oblubene', 'Obľúbené', 'hviezda', 'Moje'], ['pozriet', 'Na zhliadnutie', 'oko', 'Moje'], ['historia', 'História', 'archiv', 'Moje'],
+  ] },
 ] as const
 type Cast = (typeof CASTI)[number]
 export type Stranka = Cast['stranky'][number][0] | 'mojprogram' | 'stahovanie' | 'nastavenia'

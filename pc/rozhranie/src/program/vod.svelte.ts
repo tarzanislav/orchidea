@@ -4,7 +4,8 @@ import { app, oznam, pamat } from './stav.svelte'
 /* Filmy a seriály z IPTV. Môžu ich byť desaťtisíce, preto sa pýta len na to, čo je práve vidieť. */
 const STRANA = 60
 const PLAGATOV = 600
-export type Moje = 'oblubene' | 'chcem' | 'rozpozerane'
+/** Obľúbené majú vlastnú stránku (mojeUdaje.svelte.ts). */
+export type Moje = 'chcem' | 'rozpozerane'
 const nova = () => ({ kategorie: null as VodKategorie | null, kategoria: null as string | null, moje: null as Moje | null, text: '', hladat: '', radenie: 'pridane' as string, celkom: null as number | null, nacitava: false, chyba: '', strany: {} as Record<number, VodTitul[]>, pismena: [] as [string, number][], rozpozerane: [] as VodTitul[], posun: 0 })
 export const vod = $state({ film: nova(), serial: nova(), plagaty: {} as Record<string, string> })
 
@@ -77,7 +78,7 @@ export async function plagaty(kluce: string[]) {
 export const znovaPlagaty = () => { for (const k of pytane) if (!vod.plagaty[k]) pytane.delete(k) }
 
 /* Ponuka vľavo: hľadanie a kategórie */
-export const mojeTituly = (d: DruhVod) => ([['oblubene', 'Obľúbené', vod[d].kategorie?.oblubene ?? 0], ['chcem', 'Chcem vidieť', vod[d].kategorie?.chcem ?? 0], ['rozpozerane', 'Rozpozerané', vod[d].kategorie?.rozpozerane ?? 0]] as [Moje, string, number][]).filter(([id, , n]) => n || id === vod[d].moje)
+export const mojeTituly = (d: DruhVod) => ([['chcem', 'Chcem vidieť', vod[d].kategorie?.chcem ?? 0], ['rozpozerane', 'Rozpozerané', vod[d].kategorie?.rozpozerane ?? 0]] as [Moje, string, number][]).filter(([id, , n]) => n || id === vod[d].moje)
 let cakaj: ReturnType<typeof setTimeout>
 /** Hľadá, až keď človek prestane písať; Enter hneď. */
 export function hladajTitul(d: DruhVod, text: string, hned = false) {

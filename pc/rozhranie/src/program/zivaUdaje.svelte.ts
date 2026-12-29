@@ -31,13 +31,18 @@ class Ziva {
     clearTimeout(this.#cakaj)
     this.#cakaj = setTimeout(() => void obnov(), POCKAJ)
   }
-  async obnov() {
-    this.posun = 0
-    const kluc = this.vyb, den = this.den, v = [...new Set([...this.viditelne, ...(kluc ? [kluc] : [])])].slice(0, 200)
-    if (!v.length) return
-    const o = await prikaz<PraveBezi>('prave_bezi', { stanice: v }), m = new Map(this.#useky)
+  /** Dopýta sa, čo beží na staniciach, ktoré vidno. */
+  async nacitajPrave(kluce: string[]) {
+    if (!kluce.length) return
+    const o = await prikaz<PraveBezi>('prave_bezi', { stanice: kluce.slice(0, 200) }), m = new Map(this.#useky)
     for (const s of o.stanice) m.set(s.kluc, s)
     this.#useky = m
+  }
+  async obnov() {
+    this.posun = 0
+    const kluc = this.vyb, den = this.den, v = [...new Set([...this.viditelne, ...(kluc ? [kluc] : [])])]
+    if (!v.length) return
+    await this.nacitajPrave(v)
     if (kluc) {
       const p = await prikaz<Program>('program', { stanice: [kluc], den })
       if (kluc === this.vyb && den === this.den) this.#program = { kluc, den, relacie: p.stanice[0]?.relacie ?? null }

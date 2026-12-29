@@ -149,6 +149,16 @@ fn cele_rozhranie() {
     // klik nesťahuje, len pridá do frontu; druhý klik odoberie
     let stahovanie = r#"{"prikaz":"stahovanie"}"#;
     let dlzky = |o: &Json| (o.kluc("navrh").unwrap().prvky().len(), o.kluc("ulohy").unwrap().prvky().len());
+    // z Na zhliadnutie sa dá pridať, aj keď program stanice načítaný nie je; inak sa relácia nenájde
+    let zhliadnut = |ano| format!(r#"{{"prikaz":"zhliadnut","stanica":"x42","od":{od},"ano":{ano}}}"#);
+    s.ok(&zhliadnut(true));
+    s.ok(r#"{"prikaz":"obnov"}"#);
+    s.ok(&klik);
+    assert_eq!(dlzky(&s.ok(stahovanie)), (1, 0));
+    s.ok(&klik);
+    assert_eq!(dlzky(&s.ok(stahovanie)), (0, 0));
+    s.ok(&zhliadnut(false));
+    s.cakaj(program, |o| relacie(o).len() == 2);
     s.ok(&klik);
     let o = s.ok(stahovanie);
     assert_eq!(dlzky(&o), (1, 0));

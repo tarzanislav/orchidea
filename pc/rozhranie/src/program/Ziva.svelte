@@ -1,6 +1,6 @@
 <script lang="ts">
   import Ikona from '../komponenty/Ikona.svelte'
-  import LogoStanice from '../komponenty/program/LogoStanice.svelte'
+  import PlochaStanice from '../komponenty/program/PlochaStanice.svelte'
   import type { RelaciaTv, StanicaTv } from '../komponenty/program/tv'
   import ZivaTv from '../komponenty/program/ZivaTv.svelte'
   import { trvanie } from '../lib/slovnik'
@@ -36,16 +36,12 @@
   const je = (u: Ucel, s: Skutocna) => (u === 'stiahnut' ? vofronte(s.x) : s.x.zhliadnut)
 </script>
 
-{#snippet obraz(s: StanicaTv)}<div class="plocha" style:--farba={s.farba}><LogoStanice {s} v={104} p={38} r={25} /></div>{/snippet}
+{#snippet obraz(s: StanicaTv)}<PlochaStanice {s} />{/snippet}
 {#snippet prazdne()}<BezStanic />{/snippet}
 {#snippet akcie(t: RelaciaTv | null)}{#if t}<AkcieRelacie s={t as Skutocna} kratko />{/if}{/snippet}
 {#snippet akcieRiadku(t: RelaciaTv)}{@const s = t as Skutocna}{#each RIADOK as { u, ikona, ano, nie } (u)}{#if !oz.neda(u, s)}<button aria-pressed={je(u, s)} onclick={() => klik(u, s)} aria-label={`${je(u, s) ? nie : ano}: ${s.nazov}`} title={je(u, s) ? nie : ano}><Ikona meno={ikona} v={17} /></button>{/if}{/each}{/snippet}
 
 <ZivaTv kluc={`${vyber.skupina} ${vyber.hladat}`} {nadpis} {stanice} prave={(s) => ziva.prave(s.id)} vidno={ziva.vidno} {vyb} vyber={(s) => ziva.vyber(s.id)}
   moj={vyber.bez ? undefined : (s) => moje.has(s.id)} prepniMoj={(s) => zmenMoje(moje.has(s.id) ? [...moje].filter((k) => k !== s.id) : [...moje, s.id])}
-  pohlad={ziva.pohlad} velkost={ziva.velkost} zobraz={ziva.zobraz} skupiny={skupinyTv()} skupina={vyber.skupina} zmenSkupinu={(s) => vyber.vyber(s)} zostavit={!vyber.bez && vyber.skupina === MOJ && stanice.length ? () => chod('mojprogram') : undefined}
+  pohlad={ziva.pohlad} velkost={ziva.velkost} zobraz={ziva.zobraz} skupiny={skupinyTv()} skupina={vyber.skupina} zmenSkupinu={(s) => vyber.vyber(s)} zostavit={!vyber.bez && !vyber.hladat && vyber.skupina === MOJ && stanice.length ? () => chod('mojprogram') : undefined}
   {obraz} {r} {program} {dni} den={String(ziva.den)} zmenDen={(d) => ziva.vyber(vyb!.id, +d)} zostava={(t) => trvanie(Math.max(1, Math.round((t - ziva.teraz) / 60)))} {akcie} {akcieRiadku} {prazdne} />
-
-<style>
-  .plocha { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, color-mix(in oklab, var(--farba), white 22%), color-mix(in oklab, var(--farba), black 45%)); } .plocha > :global(.logo) { box-shadow: 0 10px 34px rgb(0 0 0 / 0.35); border-radius: 25px; }
-</style>
