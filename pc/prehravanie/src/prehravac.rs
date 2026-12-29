@@ -55,6 +55,9 @@ const NAJVIAC_POSUN_TITULKOV_NS: i64 = 60_000 * MS;
 /// vybral: stanice majú každý jazyk vo vlastnom prúde a zdroj musí otvoriť ten správny.
 pub type Zdroj = Box<dyn Fn(Option<usize>) -> Result<Box<dyn Kontajner>, NejdeOtvorit> + Send>;
 
+/// Titulky k stope zvuku s daným indexom: `Some(None)` = žiadne, `None` = nechať, ako sú.
+pub type TitulkyKZvuku = Box<dyn Fn(&[Stopa], Option<usize>) -> Option<Option<usize>> + Send>;
+
 /// Prečo sa zdroj nedá otvoriť.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NejdeOtvorit {
@@ -247,6 +250,9 @@ pub struct Slucka<D: Dekoder, P> {
     hlasitost: f32,
     /// zvolená stopa titulkov; platí aj po novom otvorení zdroja
     titulky: Option<usize>,
+    titulky_same: Option<TitulkyKZvuku>,
+    /// pri najbližšom otvorení zdroja sa titulky vyberú samy: na začiatku a po zmene zvuku
+    vybrat_titulky: bool,
     posun_titulkov_ns: i64,
     povod: Povod,
     faza: Faza,
@@ -308,6 +314,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             pauza: false,
             hlasitost: 1.0,
             titulky: None,
+            titulky_same: None,
+            vybrat_titulky: true,
             posun_titulkov_ns: 0,
             povod: Povod::Subor,
             faza: Faza::Nacitava,
@@ -327,6 +335,11 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
 
     pub fn platno(&mut self) -> &mut P {
         &mut self.platno
+    }
+
+    /// Čím sa titulky vyberú samy. Výber človeka platí, kým nezmení zvuk (rovnako ako na krabičkách).
+    pub fn nastav_titulky_same(&mut self, vyber: TitulkyKZvuku) {
+        self.titulky_same = Some(vyber);
     }
 
     /// Otvorí zdroj a začne hrať od `od_ns` (od začiatku diela).
@@ -450,6 +463,15 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             upozornenie,
             kapitoly: Arc::new(kapitoly),
         };
+        if let Some(vyber) = self.titulky_same.as_ref().filter(|_| self.vybrat_titulky) {
+            let stopy = b.p.stopy();
+            // bez zvukového výstupu platí stopa, ktorá by hrala
+            let zvuky = || stopy.iter().enumerate().filter(|(_, s)| s.druh == DruhStopy::Zvuk);
+            let hrala_by = || zvuky().find(|(_, s)| s.predvolena).or_else(|| zvuky().next()).map(|(i, _)| i);
+            let zvuk = b.p.info().zvuk.as_ref().map(|z| z.stopa).or(self.volby.stopa_zvuku).or_else(hrala_by);
+            self.titulky = vyber(stopy, zvuk).unwrap_or(self.titulky);
+        }
+        self.vybrat_titulky = false;
         b.vyber_titulky(self.titulky);
         if let Some(s) = &mut b.prud {
             let nastav = s.hlasitost(self.hlasitost).and_then(|()| s.pauza(self.pauza));
@@ -750,12 +772,14 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     /// Iná stopa zvuku z rovnakého miesta.
     pub fn vyber_zvuk(&mut self, stopa: usize, t: i64) {
         self.volby.stopa_zvuku = Some(stopa);
+        self.vybrat_titulky = true;
         self.znova(t, true);
     }
 
     /// Iné titulky alebo žiadne.
     pub fn vyber_titulky(&mut self, stopa: Option<usize>, t: i64) {
         self.titulky = stopa;
+        self.vybrat_titulky = false;
         self.platno.obrazove_titulky(ObrazoveTitulky::default());
         if let Some(b) = &mut self.beh {
             b.vyber_titulky(stopa);

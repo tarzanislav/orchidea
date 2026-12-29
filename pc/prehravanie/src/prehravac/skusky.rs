@@ -679,6 +679,38 @@ fn textove_titulky() {
     assert_eq!(x.s.stav(x.teraz.get()).titulky, None);
 }
 
+/// Titulky podľa zvuku: na začiatku a po zmene zvuku. Výber človeka medzitým platí aj po novom otvorení zdroja.
+#[test]
+fn titulky_same() {
+    let mut x = Pokus::novy(s_titulkami, vec![true; 5], None);
+    let zvuky = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let z = zvuky.clone();
+    x.s.nastav_titulky_same(Box::new(move |stopy, zvuk| {
+        assert_eq!(stopy.len(), 3);
+        z.lock().unwrap().push(zvuk);
+        Some(Some(2))
+    }));
+    x.s.vybrat_titulky = true;
+    x.s.zacni(0, x.teraz.get());
+    let zapnute = |x: &Pokus| x.s.stav(x.teraz.get()).titulky;
+    x.bez(4 * S + 500 * MS);
+    assert_eq!(zapnute(&x), Some(2));
+    assert_eq!(x.s.stav(x.teraz.get()).texty[0].text(), "veta 2");
+    x.s.vyber_titulky(None, x.teraz.get());
+    x.s.znova(x.teraz.get(), true);
+    x.bez(S);
+    assert_eq!(zapnute(&x), None, "človek ich vypol");
+    x.s.vyber_zvuk(1, x.teraz.get());
+    x.bez(S);
+    assert_eq!(zapnute(&x), Some(2));
+    assert_eq!(*zvuky.lock().unwrap(), [Some(1), Some(1)]);
+    // `None` = nechať, ako sú
+    x.s.nastav_titulky_same(Box::new(|_, _| None));
+    x.s.vyber_zvuk(1, x.teraz.get());
+    x.bez(S);
+    assert_eq!(zapnute(&x), Some(2));
+}
+
 #[test]
 fn medzi_snimkami_spi() {
     let mut x = Pokus::novy(film, vec![true], None);

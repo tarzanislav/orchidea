@@ -798,6 +798,7 @@ impl Riadenie {
             ("stlmit_pozrete", n.stlmit_pozrete.into()),
             ("dalsi_sam", n.dalsi_sam.into()),
             ("titulky_velkost", n.titulky_velkost.into()),
+            ("titulky_kedy", n.titulky_kedy.slovo().into()),
             ("vymena", self.most_vymena()),
         ])
     }
@@ -875,6 +876,10 @@ impl Riadenie {
             "odporucania" => self.nastavenia.odporucania = h == "true",
             "stlmit_pozrete" => self.nastavenia.stlmit_pozrete = h == "true",
             "dalsi_sam" => self.nastavenia.dalsi_sam = h == "true",
+            "titulky_kedy" => {
+                self.nastavenia.titulky_kedy = crate::prehravanie::KedyTitulky::zo_slova(h)
+                    .ok_or("Titulky môžu byť auto, vzdy alebo nikdy.")?;
+            }
             "titulky_velkost" => {
                 let v = h.parse().ok().filter(|p| crate::nastavenia::VELKOST_TITULKOV.contains(p));
                 self.nastavenia.titulky_velkost = v.ok_or("Veľkosť titulkov je od 70 do 160 %.")?;

@@ -16,7 +16,7 @@ use crate::dekodovanie::{Dekodovac, Dvojica, Ktorykolvek, Snimky, VlaknoDekodera
 use crate::karta_vie::KartaVie;
 use crate::obnova::Obnovy;
 pub use crate::prehravac::Prikaz;
-use crate::prehravac::{Faza, Povod, Slucka, Stav, Zdroj};
+use crate::prehravac::{Faza, Povod, Slucka, Stav, TitulkyKZvuku, Zdroj};
 use crate::softver::SoftverH264;
 use orchidea_media::prehravanie::VolbyPrehravania;
 use orchidea_media::r5::{Obnova, TokVidea};
@@ -46,6 +46,8 @@ pub struct Nastavenie {
     pub hlasitost: f32,
     pub rezim: Rezim,
     pub volby: VolbyPrehravania,
+    /// ako sa titulky vyberú samy; `None` = začne sa bez nich
+    pub titulky: Option<TitulkyKZvuku>,
     pub grafika: Grafika,
     pub plocha: Arc<Plocha>,
     /// čo má dekódovať grafická karta (výsledok jej skúšky), ostatné procesor
@@ -160,6 +162,9 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
         Slucka::nova(n.zdroj, Box::new(ZvukovkaWindows::nova(n.rezim)), Box::new(vyroba), platno, n.volby);
     s.nastav_hlasitost(n.hlasitost);
     s.nastav_povod(n.povod);
+    if let Some(vyber) = n.titulky {
+        s.nastav_titulky_same(vyber);
+    }
     Ok(s)
 }
 

@@ -8,9 +8,14 @@ use orchidea_media::json::{self, Json};
 use orchidea_media::limity::Limity;
 use orchidea_media::{kontajner, zdroj::SuborovyZdroj};
 use orchidea_prehravanie::citanie::Dopredu;
-use orchidea_prehravanie::prehravac::{Faza, NejdeOtvorit, Povod, Prikaz as Povel, Stav, zisk};
+use orchidea_prehravanie::prehravac::titulky::popis;
+use orchidea_prehravanie::prehravac::{
+    Faza, NejdeOtvorit, Povod, Prikaz as Povel, Stav, TitulkyKZvuku, zisk,
+};
 use orchidea_prehravanie::umiestnenie::Tvar;
-use orchidea_stahovac::prehravanie::{Chvila, ChybaZdroja, Dielo, Pozeranie, Zdroj, uprednostni};
+use orchidea_stahovac::prehravanie::{
+    Chvila, ChybaZdroja, Dielo, KedyTitulky, Pozeranie, Zdroj, titulky_k_zvuku, uprednostni,
+};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -39,6 +44,7 @@ pub struct Zadanie {
     pub povod: Povod,
     pub od_ns: i64,
     pub zisk: f32,
+    pub titulky: TitulkyKZvuku,
 }
 
 /// Bežiaci prehrávač; keď zanikne, prehrávanie skončí.
@@ -342,6 +348,7 @@ impl Vlakno {
         };
         let pozeranie = Arc::new(d.pozeranie);
         *zamok(&self.spolocne.pozeranie) = Some(pozeranie.clone());
+        let titulky = titulky_same(d.jazyky.clone(), d.titulky);
         let (zdroj, povod) = zdroj(d.zdroj, d.jazyky);
         self.spolocne.zmen(|o| {
             (o.nazov, o.podnazov, o.povod) = (d.nazov, d.podnazov, povod);
@@ -359,7 +366,7 @@ impl Vlakno {
         let od_ms = od_ms.unwrap_or(d.od_ms).min(i64::MAX as u64 / 1_000_000) as i64;
         let od_ns = if povod == Povod::Zive { 0 } else { od_ms * 1_000_000 };
         self.system.tvar(Tvar::Povodny);
-        let z = Zadanie { zdroj, povod, od_ns, zisk: self.zisk() };
+        let z = Zadanie { zdroj, povod, od_ns, zisk: self.zisk(), titulky };
         match self.system.pusti(z, Box::new(hlas)) {
             Ok(hra) => {
                 self.film = Some(Film {
@@ -521,6 +528,10 @@ impl Film {
 
 fn chyba(e: ChybaZdroja) -> NejdeOtvorit {
     NejdeOtvorit { text: e.text, znova: e.znova }
+}
+
+fn titulky_same(jazyky: Vec<String>, kedy: KedyTitulky) -> TitulkyKZvuku {
+    Box::new(move |stopy, zvuk| titulky_k_zvuku(stopy, zvuk, &jazyky, kedy, |s| popis(s).map(|p| p.1)))
 }
 
 /// Zdroj programu pre slučku prehrávača.

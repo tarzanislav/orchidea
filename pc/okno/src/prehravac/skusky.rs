@@ -4,8 +4,10 @@
 
 use super::super::prikazy::{Kde, Pomer};
 use super::*;
+use orchidea_jadro::Zlomok;
 use orchidea_media::json::rozober;
 use orchidea_media::kontajner::Kapitola;
+use orchidea_media::stopa::{Kodek, Stopa};
 use orchidea_prehravanie::prehravac::kapitoly::Kapitoly;
 use orchidea_prehravanie::umiestnenie::Obdlznik;
 use orchidea_stahovac::prehravanie::Sused;
@@ -374,4 +376,20 @@ fn kapitoly_v_stave() {
     // po konci časová os ostane
     hlas(hlasenie(Faza::Skoncene));
     assert_eq!(s.stav("kapitoly"), cakane);
+}
+
+/// Jazyk teletextu je v popise jeho strán, nie pri stope.
+#[test]
+fn titulky_k_zvuku_aj_z_teletextu() {
+    let ns = Zlomok::novy(1, 90_000).unwrap();
+    let mut stopy =
+        vec![Stopa::nova(1, Kodek::Ac3, ns), Stopa::nova(2, Kodek::Neznamy("teletext".into()), ns)];
+    stopy[0].jazyk = Some("eng".into());
+    stopy[1].konfiguracia = b"slk\x10\x88".to_vec();
+    let vyber = |stopy: &[Stopa], kedy| titulky_same(vec!["slk".into()], kedy)(stopy, Some(0));
+    assert_eq!(vyber(&stopy, KedyTitulky::KedTreba), Some(Some(1)));
+    assert_eq!(vyber(&stopy, KedyTitulky::Nikdy), Some(None));
+    stopy[0].jazyk = Some("slk".into());
+    assert_eq!(vyber(&stopy, KedyTitulky::KedTreba), Some(None));
+    assert_eq!(vyber(&stopy, KedyTitulky::Vzdy), Some(Some(1)));
 }

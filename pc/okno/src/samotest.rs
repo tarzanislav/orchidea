@@ -188,6 +188,7 @@ impl Samotest {
         pusti("film", f)?;
         c.cakaj("nacitava")?;
         let _ = writeln!(t, "film zo siete: hrá po {} ms", c.cakaj("hra")?);
+        let same = c.titulky()?;
         c.povedz("urob: 'posun', na_ms: 70000")?;
         spi(100);
         let _ = writeln!(t, "posun zo siete: hrá po {} ms", c.cakaj("hra")?);
@@ -195,9 +196,15 @@ impl Samotest {
         let _ = writeln!(t, "údaje {}", c.spytaj(UDAJE)?.zapis());
         c.povedz("urob: 'zastavit'")?;
         c.cakaj("nic")?;
+        c.spytaj(r#"{"prikaz":"nastav","kluc":"titulky_kedy","hodnota":"nikdy"}"#)?;
         pusti("film", f)?;
         c.cakaj("hra")?;
         let p = c.poloha()?;
+        let nikdy = c.titulky()?;
+        let _ = writeln!(t, "titulky k anglickému zvuku: samy {same:?}, nikdy {nikdy:?}");
+        if (same.as_deref(), nikdy) != (Some("Slovenčina"), None) {
+            return Err("titulky sa nevybrali podľa nastavenia".into());
+        }
         let _ = writeln!(t, "druhé pustenie filmu od {p} ms");
         c.povedz("urob: 'zastavit'")?;
         c.cakaj("nic")?;
@@ -289,6 +296,17 @@ impl Clovek<'_> {
 
     fn text_json(&self, kluc: &str) -> Result<String, String> {
         Ok(self.stav()?.kluc(kluc).map(Json::zapis).unwrap_or_default())
+    }
+
+    /// Meno zapnutých titulkov.
+    fn titulky(&self) -> Result<Option<String>, String> {
+        let s = self.stav()?;
+        let stopy = s.kluc("stopy").map(Json::prvky).unwrap_or_default().into_iter();
+        let zapnute = |x: &&Json| {
+            x.kluc("druh").and_then(Json::text).as_deref() == Some("titulky")
+                && x.kluc("oznacena").and_then(Json::logicka) == Some(true)
+        };
+        Ok(stopy.filter(zapnute).find_map(|x| x.kluc("meno").and_then(Json::text)))
     }
 
     fn poloha(&self) -> Result<u64, String> {

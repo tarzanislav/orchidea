@@ -213,6 +213,10 @@ fn cele_rozhranie() {
     );
     let stav = s.ok(r#"{"prikaz":"stav"}"#);
     assert!(stav.zapis().contains(r#""dalsi_sam":false,"titulky_velkost":125"#));
+    let kedy = |h: &str| format!(r#"{{"prikaz":"nastav","kluc":"titulky_kedy","hodnota":"{h}"}}"#);
+    let n = s.ok(&kedy("vzdy"));
+    assert_eq!(n.kluc("titulky_kedy").and_then(Json::text).as_deref(), Some("vzdy"));
+    assert!(s.prikaz(&kedy("občas")).kluc("chyba").is_some());
     let n = s.ok(r#"{"prikaz":"nastav","kluc":"jazyky","hodnota":"slk,ces,eng"}"#);
     assert_eq!(n.kluc("jazyky").and_then(Json::text).as_deref(), Some("slk, ces, eng"));
     assert!(s.prikaz(r#"{"prikaz":"nastav","kluc":"predstih_min","hodnota":"999"}"#).kluc("chyba").is_some());

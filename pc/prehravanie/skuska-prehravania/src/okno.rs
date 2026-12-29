@@ -118,6 +118,7 @@ impl Program {
             hlasitost: *zamok(&self.hlasitost),
             rezim: Rezim::Zdielany,
             volby: VolbyPrehravania::default(),
+            titulky: None,
             grafika: g,
             plocha: plocha.clone(),
             karta: *zamok(&self.karta),

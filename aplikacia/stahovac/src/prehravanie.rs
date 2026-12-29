@@ -11,6 +11,7 @@
 
 mod siet;
 mod stopy;
+mod titulky;
 mod zvuky;
 
 use orchidea_media::kontajner::Kontajner;
@@ -21,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) use siet::{Archiv, Otvarac, film, relacia, stanica};
 pub use stopy::{meno_jazyka, meno_zvuku};
+pub use titulky::{KedyTitulky, titulky_k_zvuku};
 pub use zvuky::uprednostni;
 
 /// Prečo sa dielo nedá otvoriť, slovami pre človeka a bez adresy.
@@ -74,6 +76,8 @@ pub struct Dielo {
     pub zdroj: Zdroj,
     /// jazyky zvuku od najžiadanejšieho
     pub jazyky: Vec<String>,
+    /// kedy sa titulky zapnú samy, pozri [`titulky_k_zvuku`]
+    pub titulky: KedyTitulky,
     pub predosly: Option<Sused>,
     pub dalsi: Option<Sused>,
     pub pozeranie: Pozeranie,
@@ -91,6 +95,7 @@ impl Dielo {
             od_ms: 0,
             zdroj: Zdroj::Subor(cesta),
             jazyky: Vec::new(),
+            titulky: KedyTitulky::default(),
             predosly: None,
             dalsi: None,
             pozeranie,

@@ -175,6 +175,7 @@ impl System for Obraz {
                 hlasitost: z.zisk,
                 rezim: Rezim::Zdielany,
                 volby: VolbyPrehravania::default(),
+                titulky: Some(z.titulky),
                 grafika,
                 plocha,
                 karta: karta.vie(),

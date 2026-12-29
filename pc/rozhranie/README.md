@@ -33,7 +33,7 @@ alebo `src/program/tv.svelte.ts`. Na porovnanie vedľa seba spusti skúšobný m
 - Navrchu je najviac päť modulov; ďalšie patria dovnútra Tvorby alebo existujúceho modulu.
 - Žiadna závislosť od obrazoviek televíznych krabičiek (`tv`, `sklenik`) ani od pojmov diaľkového ovládača.
 - Automatický výber je rovnaký ako na krabičkách: zvuk čeština, slovenčina, angličtina, pôvodný; titulky len k cudziemu
-  zvuku; filtre Kinovne sú žáner, krajina pôvodu, jazyk zvuku, titulkov a originálu.
+  zvuku (Nastavenia: keď treba, vždy, nikdy; pravidlo je v `aplikacia/stahovac/src/prehravanie/titulky.rs`); filtre Kinovne sú žáner, krajina pôvodu, jazyk zvuku, titulkov a originálu.
 - **Môj program** je jediný vlastný zoznam staníc; hviezdička v Živej TV mení ten istý zoznam.
 - Označovanie relácií je spoločné pre Stĺpce, Témy aj Zoznam (`src/lib/oznacovanie.svelte.ts`). Témy, Zoznam
   a označovanie sú vlastný kód podľa spôsobu ovládania vlastníkovho projektu Večernica.

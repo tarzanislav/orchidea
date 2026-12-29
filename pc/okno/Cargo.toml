@@ -25,6 +25,9 @@ orchidea-media = { path = "../../media" }
 orchidea-prehravanie = { path = "../prehravanie", features = ["ukazky"] }
 tauri = { version = "2.13.1", default-features = false, features = ["wry", "common-controls-v6", "x11"] }
 
+[dev-dependencies]
+orchidea-jadro = { path = "../../jadro" }
+
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 unwrap_used = "warn"

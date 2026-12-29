@@ -39,6 +39,11 @@ Bez poľa `urob` vráti stav (časť 3).
 | `rychlost` | `hodnota` 0,5–2 | zvuk bez zmeny výšky | 3 |
 | `vlastne_okno` | `ano` | samostatné malé okno, ktoré ostáva navrchu | 3 |
 
+**Titulky sa zapínajú samy** pri otvorení diela a po každej zmene zvuku. Kedy, hovorí nastavenie
+`{"prikaz":"nastav","kluc":"titulky_kedy","hodnota":"auto|vzdy|nikdy"}` (je aj v odpovedi `nastavenia`); zmena platí od
+ďalšieho diela. `auto` = Keď treba: k zvuku v cudzom jazyku plné titulky, k slovenskému a českému len preklad cudzích
+viet. Jazyky idú v poradí z Nastavení. Čo si človek vyberie príkazom `stopa`, platí do ďalšej zmeny zvuku.
+
 `co` je odkaz, ktorý stránka dostala od motora. Nikdy neobsahuje adresu:
 
 ```
@@ -143,7 +148,7 @@ Hotové typy v `orchidea-prehravanie` (všetko beží na vlastnom vlákne, volan
 let plocha = Arc::new(Plocha::nova(&grafika, hwnd, Sposob::Kompozicia, (1280, 720))?); // vlákno okna
 plocha.nastav_oblast(Some(cele_okno))?;   // znova pri každej zmene okna; tvar obrazu si dopočíta sama
 plocha.ukaz(true)?;
-let p = Prehravac::spusti(Nastavenie { zdroj, od_ns, povod, hlasitost, rezim, volby, grafika, plocha, karta }, |stav| …)?;
+let p = Prehravac::spusti(Nastavenie { zdroj, od_ns, povod, hlasitost, rezim, volby, titulky, grafika, plocha, karta }, |stav| …)?;
 p.prikaz(Prikaz::Pozastav(true));
 ```
 
@@ -159,6 +164,8 @@ p.prikaz(Prikaz::Pozastav(true));
   preruší alebo 10 sekúnd nič neposiela, slučka zavolá `zdroj` znova po 1, 2, 4, 8 a 15 sekundách, potom skončí chybou;
   `Stav.pokus` je číslo pokusu. `Stav.pozadu_ns` hovorí, o koľko je obraz po pozastavení za vysielaním, a `Nazivo` otvorí
   stanicu nanovo (ak je pozadu aspoň o sekundu).
+- **`titulky`** = funkcia, ktorá k stope zvuku vyberie titulky (`TitulkyKZvuku`); `None` = začne sa bez nich. Slučka ju
+  zavolá na začiatku a po každej zmene zvuku. Čo si človek vybral sám, platí dovtedy.
 - **`Prikaz`**: `Pozastav`, `Posun` (od začiatku), `PosunO`, `Nazivo`, `Hlasitost` (`prehravac::zisk` prevedie 0–100),
   `Zvuk` a `Titulky` (index stopy), `PosunZvuku` a `PosunTitulkov` (kladné = neskôr), `Stav` (ohlásiť aj bez zmeny),
   `Koniec`.
