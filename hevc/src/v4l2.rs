@@ -612,6 +612,18 @@ impl PripravaV4l2 {
         Ok(udalosti)
     }
 
+    /// Koniec paketu z kontajnera: paket nesie celý obraz, preto netreba čakať na začiatok ďalšieho.
+    pub fn koniec_paketu(&mut self) -> Vec<UdalostV4l2> {
+        let mut udalosti = Vec::new();
+        self.ukonci(&mut udalosti);
+        udalosti
+    }
+
+    /// Parametre naposledy začatého obrazu (viditeľná časť, popis farieb).
+    pub fn sps_obrazu(&self) -> Option<&Sps> {
+        self.sps_obrazu.as_ref()
+    }
+
     /// Koniec toku: posledný obraz na dekódovanie a vydanie všetkých zostávajúcich obrazov.
     pub fn koniec(&mut self) -> Vec<UdalostV4l2> {
         let mut udalosti = Vec::new();

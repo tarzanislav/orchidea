@@ -52,13 +52,14 @@ impl Riadenie {
                 .as_deref()
                 .and_then(|k| self.most_stanica(k).ok())
                 .map(|st| (st, self.stav_bunky(st, &r, teraz, &ulohy, &oznacene)));
+            let kinovna = hladac.najdi(&r, zapnute).map(slovo_kinovny);
             obj(vec![
                 ("kluc", volitelny(kluc.as_deref())),
                 ("stanica", volitelny(meno.as_deref())),
                 ("den", (televizny_den(r.od, self.pasmo_min) - dnes).into()),
                 ("preco", volitelny(x.preco)),
                 ("chod", volitelny(x.chod)),
-                ("relacia", self.relacia_json(&r, stav, hladac.najdi(&r, zapnute).map(slovo_kinovny))),
+                ("relacia", self.relacia_json(kluc.as_deref().unwrap_or_default(), &r, stav, kinovna)),
             ])
         };
         let platne = if self.nastavenia.odporucania { self.odporucane.platne(teraz) } else { Vec::new() };

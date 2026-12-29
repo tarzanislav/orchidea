@@ -848,7 +848,7 @@ impl Prehravanie {
             }
         }
         let Some(i) = index else { return true };
-        let Some(s) = self.k.stopy().get(i).filter(|s| s.druh == DruhStopy::Titulky) else { return false };
+        let Some(s) = self.k.stopy().get(i).filter(|s| s.su_titulky()) else { return false };
         let mut fronta = VecDeque::new();
         let mut zvysok = VecDeque::new();
         for (j, p) in self.zasoba_titulkov.drain(..) {
@@ -1340,6 +1340,11 @@ impl Prehravanie {
         if let Some(h) = self.hodiny.as_mut() {
             h.pokracuj(t);
         }
+    }
+
+    /// Zmení [`VolbyPrehravania::oneskorenie_obrazu_ns`] počas prehrávania – posun zvuku, ktorý si zvolí človek.
+    pub fn nastav_oneskorenie_obrazu(&mut self, ns: i64) {
+        self.sync.oneskorenie_obrazu_ns = ns;
     }
 
     /// Posun na `ciel_ns` (časová os média). Systém potom vyprázdni dekodér videa (prvý ďalší paket má

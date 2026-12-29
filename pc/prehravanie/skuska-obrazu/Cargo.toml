@@ -1,0 +1,35 @@
+# Skúška „video pod rozhraním“ (koncept produktu 2, časť 7): samostatný program, ktorý sa po rozhodnutí odloží.
+[package]
+name = "orchidea-skuska-obrazu"
+description = "ORCHIDEA – skúška obrazu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+publish = false
+
+[features]
+# Kontrola obrazovky pre CI (hľadá bliknutie). V programe pre ľudí nie je, obrazovku nikdy nečíta.
+oko = []
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", default-features = false }
+
+[dependencies]
+orchidea-prehravanie = { path = ".." }
+orchidea-media = { path = "../../../media" }
+
+[target.'cfg(windows)'.dependencies]
+tauri = { version = "2.13.1", default-features = false, features = ["wry", "common-controls-v6", "custom-protocol"] }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

@@ -1,0 +1,90 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+:root {
+  --text: #f7f3fd;
+  --tichy: #c9bfdc;
+  --hlavna: #b98cf0;
+  --sklo: #1c1429d9;
+  color-scheme: dark;
+  font: 16px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color: var(--text);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; background: transparent; overflow: hidden; user-select: none; }
+body { display: grid; place-items: center; }
+body.prazdna { background: #1c1429; }
+body.ticho { cursor: none; }
+[hidden] { display: none !important; }
+
+main { max-width: 560px; padding: 32px; text-align: center; }
+body:not(.prazdna) main { display: none; }
+h1 { margin: 0 0 10px; font-size: 30px; line-height: 1.2; }
+p { margin: 0 0 18px; }
+.tichy { margin: 18px 0 0; color: var(--tichy); font-size: 14px; }
+
+button {
+  font: inherit; font-weight: 600; padding: 12px 26px; border: 0; border-radius: 12px;
+  background: var(--hlavna); color: #1c1429; cursor: pointer;
+}
+button.tiche { padding: 8px 10px; white-space: nowrap; background: transparent; color: var(--text); font-weight: 500; }
+button.tiche:hover, button.tiche[aria-pressed="true"] { background: #ffffff24; }
+button.kruh { width: 48px; height: 48px; padding: 0; border-radius: 50%; display: grid; place-items: center; flex: none; }
+svg { width: 24px; height: 24px; fill: currentColor; }
+button.druhe { background: #ffffff1f; color: var(--text); }
+:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+
+#karta { margin-top: 28px; padding-top: 24px; border-top: 1px solid #ffffff24; }
+#karta p { margin: 14px 0; }
+#karta p:empty { display: none; }
+/* pri skúške karty ostane na stránke len ona */
+main { max-height: 100vh; overflow: auto; }
+body.skusa main > :not(#karta), body.skusa #k-spusti { display: none; }
+body.skusa #karta { margin: 0; padding: 0; border: 0; }
+body.skusa #karta h2 { display: block !important; margin: 0; font-size: 26px; }
+#k-zoznam { list-style: none; margin: 18px 0 0; padding: 0; text-align: left; }
+#k-zoznam li { display: grid; grid-template-columns: 11em 1fr; gap: 12px; padding: 5px 0; }
+#k-zoznam span { color: var(--tichy); }
+#k-zoznam li.zle b { color: #ffb4a8; }
+#k-zoznam li.ktora { display: block; padding-top: 14px; font-weight: 600; }
+
+#lista {
+  position: fixed; left: 20px; right: 20px; bottom: 20px; padding: 10px 16px; border-radius: 18px;
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 10px; align-items: center;
+  background: var(--sklo); transition: opacity .2s;
+}
+body.prazdna #lista { display: none; }
+body.ticho #lista, body.ticho #udaje { opacity: 0; pointer-events: none; }
+#cas, #trvanie { font-variant-numeric: tabular-nums; min-width: 6ch; text-align: center; }
+#os { flex: 1; min-width: 120px; }
+#zalom { flex-basis: 100%; height: 0; }
+#hlas { display: flex; align-items: center; gap: 10px; margin-right: auto; }
+#hlasitost { width: 90px; }
+input[type="range"] { accent-color: var(--hlavna); cursor: pointer; height: 28px; }
+select { font: inherit; max-width: 150px; padding: 6px 8px; border-radius: 10px; border: 0; background: #33264a; color: var(--text); }
+
+#udaje {
+  position: fixed; left: 20px; top: 20px; padding: 14px 18px; border-radius: 14px; background: var(--sklo);
+  transition: opacity .2s;
+}
+#u-vynechania { margin: 10px 0 0; padding: 10px 0 0; border-top: 1px solid #ffffff26; list-style: none; }
+dl { display: grid; grid-template-columns: auto auto; gap: 4px 18px; margin: 0; }
+dt { color: var(--tichy); }
+dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+#oznam {
+  position: fixed; top: 20px; right: 20px; max-width: 420px; margin: 0; padding: 12px 18px; border-radius: 14px;
+  background: var(--sklo);
+}
+/* titulky: čitateľné na svetlom aj tmavom obraze, bez podkladu */
+.titulok {
+  position: fixed; left: 8vw; right: 8vw; text-align: center; white-space: pre-line; pointer-events: none;
+  font-size: clamp(18px, 4.4vh, 60px); font-weight: 600; line-height: 1.3; color: #fff;
+  text-shadow: 0 0 .12em #000, 0 0 .12em #000, 0 .04em .16em #000, 0 0 .3em #000a;
+}
+#text-dole { bottom: 7vh; transition: bottom .2s; }
+#text-hore { top: 6vh; }
+body:not(.ticho) #text-dole { bottom: max(7vh, calc(var(--lista, 116px) + 40px)); }
+body.prazdna .titulok { display: none; }
+
+@media (max-width: 1080px) { #zvuky { display: none; } }
+@media (max-width: 800px) { #hlas, #ukaz-udaje, #titulky, #roh, #tvar { display: none; } button.tiche { padding: 8px; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

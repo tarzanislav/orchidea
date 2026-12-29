@@ -17,6 +17,8 @@ on:
       - "tv/**"
       - "siet/**"
       - "pc/**"
+      # kým program prehrávanie nepoužíva, má vlastné zostavenie (pc-prehravanie.yml)
+      - "!pc/prehravanie/**"
       - ".github/workflows/orchidea-windows.yml"
   workflow_dispatch:
 

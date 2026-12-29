@@ -504,6 +504,33 @@
       "verzia": "článok z 15. 7. 2017, prečítaný 5. 12. 2026"
     },
     {
+      "meno": "ETSI EN 300 743 V1.5.1 (2014-01) – Digital Video Broadcasting (DVB); Subtitling systems",
+      "trieda": "B",
+      "licencia": "norma ETSI, voľne na čítanie na etsi.org – nič sa neprevzalo (len znalosť syntaxe a hodnôt)",
+      "kde": "nie je v repozitári ani v programe – podľa normy je vlastnými slovami napísaný modul formaty/src/dvb_titulky.rs (B, prehrávanie vo Windows); cudzí kód (FFmpeg, libzvbi ani iné knižnice) sa nečítal",
+      "ucel": "obrázkové titulky televízneho vysielania: segmenty, strany, oblasti, palety, kódy bodov, predvolené palety a mapy farieb; čo norma neurčuje, je v module označené ako predpoklad a overuje ho FFmpeg ako nezávislý rozhodca (pc/prehravanie/nastroje/dvb_rozhodca.py)",
+      "posudenie_charty": "verejná telekomunikačná norma bez vojenského účelu; slúži na prístupnosť vysielania (titulky)",
+      "verzia": "V1.5.1 (2014-01), prečítaná 28. 12. 2026"
+    },
+    {
+      "meno": "ETSI EN 300 706 V1.2.1 (2003-04) – Enhanced Teletext specification a ETSI EN 300 472 V1.4.1 (2017-04) – teletext v bitových tokoch DVB",
+      "trieda": "B",
+      "licencia": "normy ETSI, voľne na čítanie na etsi.org – nič sa neprevzalo (len znalosť kódovania a hodnôt)",
+      "kde": "nie sú v repozitári ani v programe – podľa noriem je vlastnými slovami napísaný modul formaty/src/teletext.rs (B, prehrávanie vo Windows); cudzí kód (libzvbi, FFmpeg ani iné knižnice) sa nečítal",
+      "ucel": "teletextové titulky televízneho vysielania: ochranné kódy, hlavička strany, riadiace znaky, národné sady znakov a doplnky X/26; sady znakov, ktoré sú v norme len ako obrázky, overuje libzvbi cez FFmpeg ako nezávislý rozhodca (pc/prehravanie/nastroje/teletext_rozhodca.py)",
+      "posudenie_charty": "verejné telekomunikačné normy bez vojenského účelu; slúžia na prístupnosť vysielania (titulky aj pre nepočujúcich)",
+      "verzia": "V1.2.1 (2003-04) a V1.4.1 (2017-04), prečítané 28. 12. 2026"
+    },
+    {
+      "meno": "DirectX Video Acceleration Specification for H.264/AVC Decoding (Microsoft, december 2007, úprava 2010) a DirectX Video Acceleration Specification for HEVC (Microsoft)",
+      "trieda": "B",
+      "licencia": "dokumenty Microsoftu, voľne na stiahnutie; smú slúžiť ako pomôcka pri návrhu programu pre Windows, nesmú sa kopírovať ani dávať ďalej a neudeľujú patentové práva – nič sa neprevzalo (len význam polí a dohodnuté hodnoty)",
+      "kde": "nie sú v repozitári, v dokumentoch projektu ani v programe – vlastnými slovami sú podľa nich napísané moduly pc/prehravanie/src/dxva.rs, dxva_hevc.rs a windows/dekoder.rs (B, prehrávanie vo Windows)",
+      "ucel": "odovzdanie obrazu H.264 a HEVC dekodéru v grafickej karte; dekóduje karta a jej ovládač (licenciu na formát má výrobca karty), v programe softvérový dekodér HEVC nie je",
+      "posudenie_charty": "verejný opis rozhrania na prehrávanie videa bez vojenského účelu; šetrí energiu počítača",
+      "verzia": "H.264: december 2007, úprava december 2010; HEVC: vydanie dostupné 29. 12. 2026. Obidva prečítané 29. 12. 2026 so súhlasom vlastníka"
+    },
+    {
       "meno": "J. Meeus, Astronomical Algorithms (2. vyd., Willmann-Bell 1998), kap. 8 a 27; F. Espenak a J. Meeus, Polynomial Expressions for Delta T (NASA 2006)",
       "trieda": "B",
       "licencia": "publikované vzorce a koeficienty (vedecká publikácia, fakty) – kód je vlastný, nič sa neprevzalo",

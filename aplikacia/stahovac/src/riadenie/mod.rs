@@ -26,6 +26,7 @@ mod tvprogram;
 mod ucty;
 pub mod udaje;
 mod vymena;
+mod zhliadnutie;
 
 use crate::katalog::StanicaKatalogu;
 use crate::nastavenia::Nastavenia;
@@ -186,6 +187,8 @@ pub struct Riadenie {
     /// H473: označené relácie TV programu (`vyber-relacii.json`), nastavenia TV programu, program po staniciach,
     /// katalóg trvalých označení staníc a trvalé označenie staníc služby (kľúč → označenie)
     oznacene: orchidea_tvprogram::Oznacene,
+    /// relácie vybrané na pozeranie
+    zhliadnutie: orchidea_tvprogram::Oznacene,
     nastavenia_tv: orchidea_tvprogram::NastaveniaTvProgramu,
     program_tv: std::collections::HashMap<String, Vec<orchidea_tvprogram::Relacia>>,
     /// program od poskytovateľa tak, ako prišiel; `program_tv` je doplnený z Večernice
@@ -403,6 +406,7 @@ impl Riadenie {
             oblubene: Oblubene::nacitaj(&p.priecinok),
             navrh,
             oznacene: tvprogram::nacitaj_oznacene(&p.priecinok),
+            zhliadnutie: zhliadnutie::nacitaj(&p.priecinok),
             nastavenia_tv: tvprogram::nacitaj_nastavenia_tv(&p.priecinok),
             program_tv: std::collections::HashMap::new(),
             program_sluzby: std::collections::HashMap::new(),
