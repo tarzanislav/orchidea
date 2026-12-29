@@ -51,6 +51,7 @@ pub fn uloz(okno: &WebviewWindow, pamat: &Path) {
     let stare = std::fs::read_to_string(pamat).ok().and_then(|t| citaj(&t));
     // pri okne na celú obrazovku alebo na lište ostanú posledné bežné rozmery
     let r = match stare {
+        _ if okno.is_fullscreen().unwrap_or(false) => return,
         Some(s) if cele || okno.is_minimized().unwrap_or(false) => Rozmery { cele, ..s },
         _ => {
             let (Ok(p), Ok(v)) = (okno.outer_position(), okno.inner_size()) else { return };

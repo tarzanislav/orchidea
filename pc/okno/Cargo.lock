@@ -1971,6 +1971,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-h264"
+version = "0.1.0"
+dependencies = [
+ "orchidea-hevc",
+ "orchidea-jadro",
+]
+
+[[package]]
+name = "orchidea-h264-dekoder"
+version = "0.1.0"
+dependencies = [
+ "orchidea-h264",
+ "orchidea-hevc",
+ "orchidea-jadro",
+]
+
+[[package]]
+name = "orchidea-hevc"
+version = "0.1.0"
+dependencies = [
+ "orchidea-jadro",
+]
+
+[[package]]
 name = "orchidea-jadro"
 version = "0.1.0"
 
@@ -1999,6 +2023,8 @@ dependencies = [
 name = "orchidea-okno"
 version = "0.2.0"
 dependencies = [
+ "orchidea-media",
+ "orchidea-prehravanie",
  "orchidea-stahovac",
  "tauri",
  "tauri-build",
@@ -2014,6 +2040,22 @@ dependencies = [
 [[package]]
 name = "orchidea-pomocky"
 version = "0.1.0"
+
+[[package]]
+name = "orchidea-prehravanie"
+version = "0.1.0"
+dependencies = [
+ "orchidea-farba",
+ "orchidea-formaty",
+ "orchidea-h264",
+ "orchidea-h264-dekoder",
+ "orchidea-hevc",
+ "orchidea-jadro",
+ "orchidea-media",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+]
 
 [[package]]
 name = "orchidea-siet"

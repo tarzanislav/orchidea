@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Príkazy stránky `{"prikaz":"prehravac","urob":"…"}`; opis je v `pc/prehravanie/ROZHRANIE.md`, časť 2.
+
+use orchidea_media::json::Json;
+use orchidea_prehravanie::umiestnenie::{Obdlznik, Tvar};
+
+/// Kde v okne je obraz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kde {
+    /// celé okno, aj keď sa zmení jeho veľkosť
+    #[default]
+    Okno,
+    Miesto(Obdlznik),
+    Skryty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Druh {
+    Zvuk,
+    Titulky,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Prikaz {
+    Stav,
+    /// počty snímok a príčiny pre okno Údaje
+    Udaje,
+    Prehrat {
+        co: Json,
+        od_ms: Option<u64>,
+    },
+    Pozastav(bool),
+    Zastavit,
+    PosunNa(i64),
+    PosunO(i64),
+    Nazivo,
+    Stopa(Druh, Option<usize>),
+    PosunStopy(Druh, i64),
+    Hlasitost(f64),
+    Stlmit(bool),
+    Plocha {
+        kde: Kde,
+        za_ms: u32,
+    },
+    CelaObrazovka(bool),
+    Pomer(Pomer),
+}
+
+/// Tvar obrazu so slovom, ktorým ho volá stránka.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pomer {
+    #[default]
+    Povodny,
+    Vyplnit,
+    Siroky,
+    Stary,
+}
+
+impl Pomer {
+    const VSETKY: [Self; 4] = [Self::Povodny, Self::Vyplnit, Self::Siroky, Self::Stary];
+
+    pub fn slovo(self) -> &'static str {
+        match self {
+            Self::Povodny => "povodny",
+            Self::Vyplnit => "vyplnit",
+            Self::Siroky => "16:9",
+            Self::Stary => "4:3",
+        }
+    }
+
+    pub fn tvar(self) -> Tvar {
+        match self {
+            Self::Povodny => Tvar::Povodny,
+            Self::Vyplnit => Tvar::Vyplnit,
+            Self::Siroky => Tvar::Pomer(16, 9),
+            Self::Stary => Tvar::Pomer(4, 3),
+        }
+    }
+}
+
+fn kde(j: &Json) -> Option<Kde> {
+    match j {
+        Json::Null => Some(Kde::Skryty),
+        Json::Text(t) if t == "okno" => Some(Kde::Okno),
+        Json::Objekt(_) => {
+            // stránka násobí mierkou obrazovky, výsledok nemusí byť celé číslo
+            let c = |k: &str| j.kluc(k).and_then(Json::desatinne).map(f64::round);
+            let (sirka, vyska) = (c("sirka")?, c("vyska")?);
+            if sirka < 1.0 || vyska < 1.0 {
+                return Some(Kde::Skryty);
+            }
+            let (x, y) = (c("x")? as i32, c("y")? as i32);
+            Some(Kde::Miesto(Obdlznik { x, y, sirka: sirka as u32, vyska: vyska as u32 }))
+        }
+        _ => None,
+    }
+}
+
+impl Prikaz {
+    /// Chyba je text pre človeka, ktorý píše stránku.
+    pub fn citaj(j: &Json) -> Result<Self, String> {
+        let text = |k: &str| j.kluc(k).and_then(Json::text).unwrap_or_default();
+        let cislo = |k: &str| j.kluc(k).and_then(Json::desatinne);
+        let ms = |k: &str| cislo(k).map(|c| c.round() as i64);
+        let ano = || j.kluc("ano").and_then(Json::logicka).unwrap_or(true);
+        let druh = || match text("druh").as_str() {
+            "zvuk" => Ok(Druh::Zvuk),
+            "titulky" => Ok(Druh::Titulky),
+            _ => Err("druh stopy je zvuk alebo titulky"),
+        };
+        Ok(match text("urob").as_str() {
+            "" => Self::Stav,
+            "udaje" => Self::Udaje,
+            "prehrat" => {
+                let co = j.kluc("co").filter(|c| matches!(c, Json::Objekt(_))).ok_or("chýba, čo prehrať")?;
+                Self::Prehrat { co: co.clone(), od_ms: ms("od_ms").and_then(|m| u64::try_from(m).ok()) }
+            }
+            "pozastavit" => Self::Pozastav(true),
+            "pokracovat" => Self::Pozastav(false),
+            "zastavit" => Self::Zastavit,
+            "posun" => match (ms("na_ms"), ms("o_ms")) {
+                (Some(na), _) => Self::PosunNa(na.max(0)),
+                (None, Some(o)) => Self::PosunO(o),
+                _ => return Err("chýba na_ms alebo o_ms".into()),
+            },
+            "nazivo" => Self::Nazivo,
+            "stopa" => {
+                let id = match j.kluc("id") {
+                    None | Some(Json::Null) => None,
+                    Some(i) => Some(i.cele().and_then(|i| usize::try_from(i).ok()).ok_or("neznáma stopa")?),
+                };
+                match (druh()?, id) {
+                    (Druh::Zvuk, None) => return Err("zvuk sa vypína stlmením".into()),
+                    (d, id) => Self::Stopa(d, id),
+                }
+            }
+            "posun_stopy" => Self::PosunStopy(druh()?, ms("o_ms").ok_or("chýba o_ms")?),
+            "hlasitost" => Self::Hlasitost(cislo("hodnota").ok_or("chýba hodnota")?.clamp(0.0, 100.0)),
+            "stlmit" => Self::Stlmit(ano()),
+            "plocha" => Self::Plocha {
+                kde: j.kluc("kde").and_then(kde).ok_or("neznáme miesto obrazu")?,
+                za_ms: ms("za_ms").map_or(0, |m| m.clamp(0, 2_000) as u32),
+            },
+            "cela_obrazovka" => Self::CelaObrazovka(ano()),
+            "pomer" => {
+                let h = text("hodnota");
+                let p = Pomer::VSETKY.into_iter().find(|p| p.slovo() == h);
+                Self::Pomer(p.ok_or("neznámy pomer strán")?)
+            }
+            u => return Err(format!("prehrávač nevie: {u}")),
+        })
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use orchidea_media::json::rozober;
+
+    fn p(t: &str) -> Result<Prikaz, String> {
+        let t = format!(r#"{{"prikaz":"prehravac",{t}}}"#);
+        Prikaz::citaj(&rozober(t.as_bytes()).map_err(|e| e.to_string())?)
+    }
+
+    #[test]
+    fn prikazy_stranky() {
+        let ma = |t: &str, c: Prikaz| assert_eq!(p(t), Ok(c), "{t}");
+        ma(r#""x":0"#, Prikaz::Stav);
+        ma(r#""urob":"pokracovat""#, Prikaz::Pozastav(false));
+        ma(r#""urob":"posun","na_ms":1500.4"#, Prikaz::PosunNa(1500));
+        ma(r#""urob":"posun","o_ms":-10000"#, Prikaz::PosunO(-10_000));
+        ma(r#""urob":"stopa","druh":"titulky","id":null"#, Prikaz::Stopa(Druh::Titulky, None));
+        ma(r#""urob":"stopa","druh":"zvuk","id":2"#, Prikaz::Stopa(Druh::Zvuk, Some(2)));
+        ma(r#""urob":"hlasitost","hodnota":140"#, Prikaz::Hlasitost(100.0));
+        ma(r#""urob":"pomer","hodnota":"16:9""#, Prikaz::Pomer(Pomer::Siroky));
+        ma(r#""urob":"cela_obrazovka","ano":false"#, Prikaz::CelaObrazovka(false));
+        ma(r#""urob":"plocha","kde":"okno","za_ms":220"#, Prikaz::Plocha { kde: Kde::Okno, za_ms: 220 });
+        ma(r#""urob":"plocha","kde":null"#, Prikaz::Plocha { kde: Kde::Skryty, za_ms: 0 });
+        let o = Obdlznik { x: -3, y: 21, sirka: 1280, vyska: 720 };
+        ma(
+            r#""urob":"plocha","kde":{"x":-3.2,"y":20.5,"sirka":1280.4,"vyska":720}"#,
+            Prikaz::Plocha { kde: Kde::Miesto(o), za_ms: 0 },
+        );
+        let Ok(Prikaz::Prehrat { co, od_ms }) =
+            p(r#""urob":"prehrat","co":{"druh":"film","kluc":"f1"},"od_ms":0"#)
+        else {
+            unreachable!()
+        };
+        assert_eq!((co.zapis().as_str(), od_ms), (r#"{"druh":"film","kluc":"f1"}"#, Some(0)));
+    }
+
+    #[test]
+    fn nezmysly_maju_vetu() {
+        for t in [
+            r#""urob":"tancuj""#,
+            r#""urob":"prehrat""#,
+            r#""urob":"posun""#,
+            r#""urob":"stopa","druh":"zvuk","id":null"#,
+            r#""urob":"stopa","druh":"obraz","id":1"#,
+            r#""urob":"plocha","kde":{"x":1}"#,
+            r#""urob":"pomer","hodnota":"21:9""#,
+        ] {
+            assert!(p(t).is_err_and(|e| !e.is_empty()), "{t}");
+        }
+    }
+}

@@ -4,22 +4,30 @@
 //! Stránka je súčasťou programu, nič nesťahuje z internetu a k systému nemá prístup – vie len poslať príkaz motoru
 //! (`most`) a čakať na jeho udalosti (`udalost`). Heslo ani kľúče z motora do stránky nejdú.
 
-#![cfg_attr(windows, windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
+mod prehravac;
 mod rozmery;
+mod samotest;
 mod system;
 
+use orchidea_media::json::{self, Json};
 use orchidea_stahovac::hostitel::{Hostitel, prostredie};
+use orchidea_stahovac::prehravanie::Dielo;
 use orchidea_stahovac::riadenie::ZiadostOkna;
+use prehravac::{Obraz, Riadic};
+use samotest::Samotest;
 use std::error::Error;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
-use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::webview::{Color, NewWindowResponse, PageLoadEvent};
+use tauri::{
+    AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 
 /// Názov okna (podľa neho sa pozná už spustený program).
 const NAZOV: &str = "ORCHIDEA";
@@ -27,6 +35,9 @@ const NAZOV_SKUSKY: &str = "ORCHIDEA – skúšobné údaje";
 const OKNO: &str = "hlavne";
 /// Čakanie stránky na udalosť; potom sa spýta znova.
 const CAKANIE: Duration = Duration::from_secs(20);
+
+/// Takto sa začína udalosť prehrávača.
+const STAV_PREHRAVACA: &str = r#"{"prehravac":"#;
 
 /// Udalosti motora, na ktoré stránka čaká.
 #[derive(Default)]
@@ -38,6 +49,15 @@ struct Udalosti {
 impl Udalosti {
     fn pridaj(&self, t: String) {
         self.rad.lock().unwrap_or_else(PoisonError::into_inner).push(t);
+        self.nova.notify_all();
+    }
+
+    /// Stav prehrávača: starší, ktorý stránka ešte nedostala, už netreba.
+    fn prehravac(&self, t: String) {
+        let mut q = self.rad.lock().unwrap_or_else(PoisonError::into_inner);
+        q.retain(|x| !x.starts_with(STAV_PREHRAVACA));
+        q.push(t);
+        drop(q);
         self.nova.notify_all();
     }
 
@@ -53,14 +73,35 @@ impl Udalosti {
 
 struct Program {
     hostitel: Hostitel,
+    /// vznikne hneď po okne
+    prehravac: OnceLock<Riadic>,
     udalosti: Arc<Udalosti>,
     /// koľko príkazov stránky motor vybavil (samotest)
     prikazov: AtomicU32,
 }
 
+impl Program {
+    /// Príkaz `{"prikaz":"prehravac"}` nejde motoru, ale prehrávaču; ten ho len zaradí a nečaká. `None` = iný príkaz.
+    fn pre_prehravac(&self, prikaz: &str) -> Option<String> {
+        if !prikaz.contains(r#""prehravac""#) {
+            return None;
+        }
+        let j = json::rozober(prikaz.as_bytes()).ok()?;
+        if j.kluc("prikaz").and_then(Json::text).as_deref() != Some("prehravac") {
+            return None;
+        }
+        let v = self.prehravac.get().ok_or("program sa ešte spúšťa".to_string()).and_then(|p| p.prikaz(&j));
+        let (kluc, v) = v.map_or_else(|e| ("chyba", Json::from(e)), |v| ("ok", v));
+        Some(Json::Objekt(vec![(kluc.into(), v)]).zapis())
+    }
+}
+
 #[tauri::command]
 async fn most(prikaz: String, program: State<'_, Program>) -> Result<String, String> {
     program.prikazov.fetch_add(1, Ordering::Relaxed);
+    if let Some(odpoved) = program.pre_prehravac(&prikaz) {
+        return Ok(odpoved);
+    }
     let h = program.hostitel.clone();
     tauri::async_runtime::spawn_blocking(move || h.prikaz(prikaz)).await.map_err(|e| e.to_string())
 }
@@ -99,12 +140,12 @@ fn main() {
     if !system::smie_bezat(nazov()) {
         return;
     }
-    let samotest = (volba.as_deref() == Some("--samotest")).then(|| args.next()).flatten();
+    let samotest = (volba.as_deref() == Some("--samotest")).then(|| Samotest::z_volieb(args)).flatten();
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![most, udalost, okno])
         .setup(move |app| {
             // chybu odtiaľto by Tauri ohlásilo tam, kde ju pri programe s oknom nik neuvidí
-            if let Err(e) = priprav(app.handle(), samotest.map(PathBuf::from)) {
+            if let Err(e) = priprav(app.handle(), samotest) {
                 zlyhanie(&*e);
             }
             Ok(())
@@ -129,12 +170,12 @@ fn zlyhanie(e: &dyn Error) -> ! {
     std::process::exit(1)
 }
 
-fn priprav(app: &AppHandle, samotest: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+fn priprav(app: &AppHandle, samotest: Option<Samotest>) -> Result<(), Box<dyn Error>> {
     let mut p = prostredie().ok_or("Nepoznám priečinok pre nastavenia (chýba premenná APPDATA).")?;
     if samotest.is_some() {
-        p.verejne = Box::new(vymyslena_stranka);
+        p.verejne = Box::new(samotest::vymyslena_stranka);
     }
-    let pamat = p.priecinok.join("okno.txt");
+    let priecinok = p.priecinok.clone();
     let udalosti = Arc::new(Udalosti::default());
     // žiadosti motora na okno (dialóg, Prieskumník) vybaví hlavné vlákno
     let ciel: Arc<OnceLock<Hostitel>> = Arc::default();
@@ -149,10 +190,22 @@ fn priprav(app: &AppHandle, samotest: Option<PathBuf>) -> Result<(), Box<dyn Err
         },
     )?;
     let _ = ciel.set(hostitel.clone());
-    app.manage(Program { hostitel, udalosti, prikazov: AtomicU32::new(0) });
-    otvor(app, pamat)?;
-    if let Some(subor) = samotest {
-        spusti_samotest(app.clone(), subor);
+    let (h, u, film) = (hostitel.clone(), udalosti.clone(), samotest.as_ref().and_then(Samotest::film));
+    app.manage(Program { hostitel, prehravac: OnceLock::new(), udalosti, prikazov: AtomicU32::new(0) });
+    let okno = otvor(app, priecinok.join("okno.txt"))?;
+    let otvor_dielo = move |co: String| match film.clone() {
+        Some(f) if co.contains(samotest::DIELO) => Ok(Dielo::zo_suboru(f)),
+        _ => h.otvor(co),
+    };
+    let r = Riadic::spusti(
+        Arc::new(Obraz::novy(&okno, &priecinok)),
+        Box::new(otvor_dielo),
+        move |t| u.prehravac(t),
+        priecinok.join("prehravac.txt"),
+    );
+    let _ = app.state::<Program>().prehravac.set(r);
+    if let Some(s) = samotest {
+        s.spusti(app.clone());
     }
     Ok(())
 }
@@ -171,7 +224,7 @@ fn ziadost(app: &AppHandle, z: ZiadostOkna, hostitel: Option<&Hostitel>) {
     }
 }
 
-fn otvor(app: &AppHandle, pamat: PathBuf) -> Result<(), Box<dyn Error>> {
+fn otvor(app: &AppHandle, pamat: PathBuf) -> Result<WebviewWindow, Box<dyn Error>> {
     let okno = WebviewWindowBuilder::new(app, OKNO, WebviewUrl::App("program.html".into()))
         .title(nazov())
         .inner_size(1480.0, 900.0)
@@ -180,6 +233,8 @@ fn otvor(app: &AppHandle, pamat: PathBuf) -> Result<(), Box<dyn Error>> {
         // rám je v stránke podľa návrhu; meniť veľkosť za okraj a prichytiť okno (Win + šípky) ide ďalej
         .decorations(false)
         .shadow(true)
+        // okno je čierne a nepriehľadné, stránka smie byť priehľadná: vidno cez ňu film, nikdy nie plochu počítača
+        .background_color(Color(0, 0, 0, 0))
         .visible(false)
         .disable_drag_drop_handler()
         // stránka nikam neodchádza – je len v programe
@@ -202,45 +257,11 @@ fn otvor(app: &AppHandle, pamat: PathBuf) -> Result<(), Box<dyn Error>> {
     okno.on_window_event(move |u| {
         if matches!(u, WindowEvent::CloseRequested { .. }) {
             rozmery::uloz(&zdroj, &pamat);
-        }
-    });
-    Ok(())
-}
-
-/// Samotest nikdy nesťahuje skutočný program staníc: jedna stránka s vymyslenými reláciami, ostatné mlčia.
-fn vymyslena_stranka(adresa: &str) -> Result<(u16, String), String> {
-    let den =
-        adresa.split_once("joj.sk").and_then(|(_, a)| a.split_once("date=")).ok_or("v samoteste nie")?.1;
-    let v: Vec<_> = (0..23)
-        .map(|h| {
-            format!(
-                r#"{{"title":"Vymyslená relácia {h}","description":"Skúšobný opis.","start_at":"{den}T{h:02}:00:00Z","end_at":"{den}T{:02}:00:00Z"}}"#,
-                h + 1
-            )
-        })
-        .collect();
-    Ok((200, format!(r#"{{"1":[{0}],"2":[{0}],"3":[{0}]}}"#, v.join(","))))
-}
-
-/// Samotest v CI (`--samotest <súbor>`): stránka sa v skutočnom okne načíta, spýta sa motora a bez IPTV ukáže program
-/// zo stránok staníc (vymyslených); výsledok do súboru, okno ostane chvíľu otvorené na snímku.
-fn spusti_samotest(app: AppHandle, subor: PathBuf) {
-    thread::spawn(move || {
-        let (mut n, mut program) = (0, false);
-        for _ in 0..160 {
-            thread::sleep(Duration::from_millis(250));
-            let p = app.state::<Program>();
-            n = p.prikazov.load(Ordering::Relaxed);
-            program = p.hostitel.prikaz(r#"{"prikaz":"stav"}"#.into()).contains(r#""stanice":true"#);
-            if n >= 2 && program {
-                break;
+            // prehrávač musí skončiť, kým okno ešte žije
+            if let Some(r) = zdroj.state::<Program>().prehravac.get() {
+                r.ukonci();
             }
         }
-        let ok = n >= 2 && program;
-        let slovo = if ok { "ok" } else { "chyba" };
-        let _ =
-            std::fs::write(&subor, format!("samotest: {slovo} (príkazov {n}, program bez IPTV {program})\n"));
-        thread::sleep(Duration::from_secs(8));
-        app.exit(i32::from(!ok));
     });
+    Ok(okno)
 }

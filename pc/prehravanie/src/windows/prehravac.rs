@@ -15,6 +15,7 @@ use super::zvuk::{Com, Rezim, ZvukovkaWindows};
 use crate::dekodovanie::{Dekodovac, Dvojica, Ktorykolvek, Snimky, VlaknoDekodera, Vyroba};
 use crate::karta_vie::KartaVie;
 use crate::obnova::Obnovy;
+pub use crate::prehravac::Prikaz;
 use crate::prehravac::{Faza, Povod, Slucka, Stav, Zdroj};
 use crate::softver::SoftverH264;
 use orchidea_media::prehravanie::VolbyPrehravania;
@@ -35,31 +36,6 @@ const PO_OBNOVE_NS: i64 = 500_000;
 const OHLASIT_NS: i64 = 60_000_000_000;
 /// Ako často si overiť rytmus obrazovky.
 const RYTMUS_NS: i64 = 250_000_000;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Prikaz {
-    Pozastav(bool),
-    /// od začiatku diela
-    Posun(i64),
-    /// dopredu alebo dozadu
-    PosunO(i64),
-    /// po pozastavení späť na živé vysielanie
-    Nazivo,
-    /// zosilnenie 0,0 – 1,0
-    Hlasitost(f32),
-    /// index stopy zvuku
-    Zvuk(usize),
-    /// index stopy titulkov alebo žiadne
-    Titulky(Option<usize>),
-    /// zvuk o toľko neskôr (kladné) alebo skôr
-    PosunZvuku(i64),
-    PosunTitulkov(i64),
-    /// ohlásiť stav aj bez zmeny
-    Stav,
-    /// vytvoriť obraz znova, akoby zmizla grafická karta (skúška)
-    ObnovObraz,
-    Koniec,
-}
 
 /// Čo a ako prehrať.
 pub struct Nastavenie {

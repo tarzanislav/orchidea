@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Vlákno, ktoré prehrávač vlastní: púšťa a ukončuje diela, posiela príkazy a pamätá si miesto. Stránka ani okno naň
+//! nikdy nečakajú. V pokoji spí.
+
+use super::prikazy::{Druh, Kde, Pomer, Prikaz};
+use super::stav::{Ohlasene, obj};
+use orchidea_media::json::Json;
+use orchidea_media::limity::Limity;
+use orchidea_media::{kontajner, zdroj::SuborovyZdroj};
+use orchidea_prehravanie::citanie::Dopredu;
+use orchidea_prehravanie::prehravac::{Faza, NejdeOtvorit, Povod, Prikaz as Povel, Stav, zisk};
+use orchidea_prehravanie::umiestnenie::Tvar;
+use orchidea_stahovac::prehravanie::{Chvila, Dielo, Pozeranie, Zdroj, uprednostni};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Pri rýchlom prepínaní staníc sa otvorí až tá, na ktorej človek chvíľu ostane; server tak dostane jednu požiadavku.
+const PREPINANIE: Duration = Duration::from_millis(200);
+/// Dve stanice do takejto chvíle po sebe = človek prepína.
+const PREPINA: Duration = Duration::from_millis(900);
+/// Hlasitosť sa uloží, až keď sa posuvník ustáli.
+const USTALENIE: Duration = Duration::from_secs(1);
+/// Miesto sa počas hrania ohlási raz za minútu; slučka sa sama ozve o čosi skôr alebo neskôr.
+const MIESTO: Duration = Duration::from_secs(50);
+/// Pri zatvorení programu sa na koniec prehrávania čaká najviac takto dlho.
+const UKONCENIE: Duration = Duration::from_secs(2);
+
+pub type Hlas = Box<dyn Fn(Stav) + Send>;
+
+/// Čo pustiť.
+pub struct Zadanie {
+    pub zdroj: orchidea_prehravanie::prehravac::Zdroj,
+    pub povod: Povod,
+    pub od_ns: i64,
+    pub zisk: f32,
+}
+
+/// Bežiaci prehrávač; keď zanikne, prehrávanie skončí.
+pub trait Hra: Send {
+    fn prikaz(&self, p: Povel);
+    fn poloha_ns(&self) -> i64;
+}
+
+/// Obraz, zvuk a okno počítača.
+pub trait System: Send + Sync + 'static {
+    fn pusti(&self, z: Zadanie, hlas: Hlas) -> Result<Box<dyn Hra>, String>;
+    /// Prehrávač skončil: obraz zmizne a karta sa uvoľní.
+    fn zhasni(&self);
+    fn umiestni(&self, kde: Kde, za_ms: u32);
+    fn tvar(&self, t: Tvar);
+    /// Vráti, či okno po zmene naozaj je na celej obrazovke.
+    fn cela_obrazovka(&self, ano: bool) -> bool;
+}
+
+type Otvor = Box<dyn Fn(String) -> Result<Dielo, String> + Send>;
+
+enum Uloha {
+    Prehrat {
+        poradie: u64,
+        co: Json,
+        od_ms: Option<u64>,
+    },
+    Zastav,
+    Prikaz(Prikaz),
+    /// slučka diela s týmto poradím ohlásila stav
+    Faza(u64, Faza),
+    Koniec(Sender<()>),
+}
+
+/// Spoločné pre stránku, vlákno riadenia a vlákno prehrávača.
+struct Spolocne {
+    ohlasene: Mutex<Ohlasene>,
+    /// poradie posledného `prehrat` alebo `zastavit`; čo patrí staršiemu, už neplatí
+    poradie: AtomicU64,
+    /// dielo, ktorého otváranie môže práve čakať na server
+    pozeranie: Mutex<Option<Arc<Pozeranie>>>,
+    udalost: Box<dyn Fn(String) + Send + Sync>,
+}
+
+fn zamok<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Spolocne {
+    fn plati(&self, poradie: u64) -> bool {
+        self.poradie.load(Ordering::SeqCst) == poradie
+    }
+
+    /// Zmení, čo stránka vidí, a povie jej to.
+    fn zmen(&self, f: impl FnOnce(&mut Ohlasene)) {
+        let j = {
+            let mut o = zamok(&self.ohlasene);
+            f(&mut o);
+            o.json()
+        };
+        (self.udalost)(obj(vec![("prehravac", j)]).zapis());
+    }
+
+    /// Nová požiadavka človeka: predošlé otváranie nemá na čo čakať.
+    fn dalsie(&self) -> u64 {
+        let p = self.poradie.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(x) = zamok(&self.pozeranie).as_ref() {
+            x.prerus();
+        }
+        p
+    }
+}
+
+/// Prehrávač programu.
+pub struct Riadic {
+    posli: Sender<Uloha>,
+    spolocne: Arc<Spolocne>,
+}
+
+impl Riadic {
+    /// `otvor` urobí z odkazu stránky dielo, `udalost` dostane text JSON po každej zmene, `pamat` je súbor s hlasitosťou.
+    pub fn spusti(
+        system: Arc<dyn System>,
+        otvor: Otvor,
+        udalost: impl Fn(String) + Send + Sync + 'static,
+        pamat: PathBuf,
+    ) -> Self {
+        let (posli, prijmi) = channel();
+        let (hlasitost, stlmene) = nacitaj(&std::fs::read_to_string(&pamat).unwrap_or_default());
+        let spolocne = Arc::new(Spolocne {
+            ohlasene: Mutex::new(Ohlasene { hlasitost, stlmene, ..Ohlasene::default() }),
+            poradie: AtomicU64::new(0),
+            pozeranie: Mutex::default(),
+            udalost: Box::new(udalost),
+        });
+        let v = Vlakno {
+            system,
+            otvor,
+            spolocne: spolocne.clone(),
+            posli: posli.clone(),
+            film: None,
+            pamat,
+            neulozene: false,
+            pustene: None,
+        };
+        thread::spawn(move || v.bez(&prijmi));
+        Self { posli, spolocne }
+    }
+
+    /// Príkaz stránky; odpoveď je stav alebo `null`, výsledok príde ako udalosť.
+    pub fn prikaz(&self, j: &Json) -> Result<Json, String> {
+        let p = Prikaz::citaj(j)?;
+        let u = match p {
+            Prikaz::Stav => return Ok(zamok(&self.spolocne.ohlasene).json()),
+            Prikaz::Udaje => return Ok(zamok(&self.spolocne.ohlasene).udaje()),
+            Prikaz::Prehrat { co, od_ms } => {
+                let poradie = self.spolocne.dalsie();
+                // odpoveď na klik je vidieť hneď, aj keď sa predošlé dielo ešte zatvára
+                self.spolocne.zmen(|o| o.nove(co.clone()));
+                Uloha::Prehrat { poradie, co, od_ms }
+            }
+            Prikaz::Zastavit => {
+                self.spolocne.dalsie();
+                Uloha::Zastav
+            }
+            p => Uloha::Prikaz(p),
+        };
+        self.posli.send(u).map_err(|_| "program sa práve zatvára")?;
+        Ok(Json::Null)
+    }
+
+    /// Ukončí prehrávanie a uloží miesto; volať pri zatvorení okna.
+    pub fn ukonci(&self) {
+        self.spolocne.dalsie();
+        let (tx, rx) = channel();
+        if self.posli.send(Uloha::Koniec(tx)).is_ok() {
+            let _ = rx.recv_timeout(UKONCENIE);
+        }
+    }
+}
+
+/// Riadok `hlasitosť stlmené`.
+fn nacitaj(t: &str) -> (f64, bool) {
+    let mut c = t.split_whitespace();
+    let h = c.next().and_then(|h| h.parse().ok()).filter(|h| (0.0..=100.0).contains(h));
+    (h.unwrap_or(100.0), c.next() == Some("1"))
+}
+
+/// Hrajúce dielo. Poradie je dôležité: prehrávač musí skončiť skôr, ako zanikne pozeranie.
+struct Film {
+    hra: Box<dyn Hra>,
+    pozeranie: Arc<Pozeranie>,
+    poradie: u64,
+    faza: Faza,
+    /// aspoň raz už bolo niečo vidno alebo počuť
+    hralo: bool,
+    /// človek sa posunul a nové miesto ešte nie je ohlásené
+    posunute: bool,
+    ohlasene: Instant,
+}
+
+struct Vlakno {
+    system: Arc<dyn System>,
+    otvor: Otvor,
+    spolocne: Arc<Spolocne>,
+    posli: Sender<Uloha>,
+    film: Option<Film>,
+    pamat: PathBuf,
+    neulozene: bool,
+    /// kedy sa naposledy púšťalo
+    pustene: Option<Instant>,
+}
+
+impl Vlakno {
+    fn bez(mut self, prijmi: &Receiver<Uloha>) {
+        let mut odlozena = None;
+        loop {
+            let u = match odlozena.take() {
+                Some(u) => Ok(u),
+                None if self.neulozene => prijmi.recv_timeout(USTALENIE),
+                None => prijmi.recv().map_err(RecvTimeoutError::from),
+            };
+            match u {
+                Ok(Uloha::Prehrat { poradie, co, od_ms }) => {
+                    if !self.spolocne.plati(poradie) {
+                        continue;
+                    }
+                    self.skonci();
+                    let stanica = co.kluc("druh").and_then(Json::text).as_deref() == Some("stanica");
+                    let prepina = self.pustene.replace(Instant::now()).is_some_and(|p| p.elapsed() < PREPINA);
+                    if stanica
+                        && prepina
+                        && let Ok(dalsia) = prijmi.recv_timeout(PREPINANIE)
+                    {
+                        // prišiel ďalší príkaz; keď to nie je nové dielo, pustí sa toto
+                        odlozena = Some(dalsia);
+                        if !self.spolocne.plati(poradie) {
+                            continue;
+                        }
+                    }
+                    self.pusti(poradie, &co, od_ms);
+                }
+                Ok(Uloha::Zastav) => {
+                    self.skonci();
+                    self.spolocne.zmen(Ohlasene::nic);
+                }
+                Ok(Uloha::Prikaz(p)) => self.vykonaj(p),
+                Ok(Uloha::Faza(poradie, faza)) => self.zmena(poradie, faza),
+                Err(RecvTimeoutError::Timeout) => self.uloz(),
+                Ok(Uloha::Koniec(hotovo)) => {
+                    self.skonci();
+                    self.uloz();
+                    let _ = hotovo.send(());
+                    return;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    fn uloz(&mut self) {
+        if std::mem::take(&mut self.neulozene) {
+            let o = zamok(&self.spolocne.ohlasene);
+            let _ = std::fs::write(&self.pamat, format!("{} {}\n", o.hlasitost, u8::from(o.stlmene)));
+        }
+    }
+
+    fn pusti(&mut self, poradie: u64, co: &Json, od_ms: Option<u64>) {
+        let zlyhalo = |s: &Spolocne, e: String| {
+            if s.plati(poradie) {
+                let stav = Stav { faza: Faza::Chyba(e), da_sa_znova: true, ..Stav::default() };
+                s.zmen(|o| o.prijmi(stav));
+            }
+        };
+        let d = match (self.otvor)(co.zapis()) {
+            Ok(d) => d,
+            Err(e) => return zlyhalo(&self.spolocne, e),
+        };
+        let pozeranie = Arc::new(d.pozeranie);
+        *zamok(&self.spolocne.pozeranie) = Some(pozeranie.clone());
+        let (zdroj, povod) = zdroj(d.zdroj, d.jazyky);
+        self.spolocne.zmen(|o| (o.nazov, o.podnazov, o.povod) = (d.nazov, d.podnazov, povod));
+        let (s, posli) = (self.spolocne.clone(), self.posli.clone());
+        let hlas = move |stav: Stav| {
+            if !s.plati(poradie) {
+                return;
+            }
+            let faza = stav.faza.clone();
+            s.zmen(|o| o.prijmi(stav));
+            let _ = posli.send(Uloha::Faza(poradie, faza));
+        };
+        let od_ms = od_ms.unwrap_or(d.od_ms).min(i64::MAX as u64 / 1_000_000) as i64;
+        let od_ns = if povod == Povod::Zive { 0 } else { od_ms * 1_000_000 };
+        self.system.tvar(Tvar::Povodny);
+        let z = Zadanie { zdroj, povod, od_ns, zisk: self.zisk() };
+        match self.system.pusti(z, Box::new(hlas)) {
+            Ok(hra) => {
+                self.film = Some(Film {
+                    hra,
+                    pozeranie,
+                    poradie,
+                    faza: Faza::Nacitava,
+                    hralo: false,
+                    posunute: false,
+                    ohlasene: Instant::now(),
+                });
+            }
+            Err(e) => {
+                *zamok(&self.spolocne.pozeranie) = None;
+                self.system.zhasni();
+                zlyhalo(&self.spolocne, e);
+            }
+        }
+    }
+
+    /// Ukončí hrajúce dielo a uloží jeho miesto.
+    fn skonci(&mut self) {
+        let Some(f) = self.film.take() else { return };
+        if f.hralo {
+            f.miesto(&self.spolocne, Chvila::Stoji);
+        }
+        // slučka môže práve čakať na server a jej koniec by čakal tiež
+        f.pozeranie.prerus();
+        *zamok(&self.spolocne.pozeranie) = None;
+        drop(f);
+        self.system.zhasni();
+    }
+
+    fn zmena(&mut self, poradie: u64, faza: Faza) {
+        let Some(f) = self.film.as_mut().filter(|f| f.poradie == poradie) else { return };
+        let predtym = std::mem::replace(&mut f.faza, faza);
+        match f.faza {
+            Faza::Hra => {
+                if !std::mem::replace(&mut f.hralo, true) {
+                    f.ohlasene = Instant::now();
+                } else if std::mem::take(&mut f.posunute) {
+                    f.ohlas(&self.spolocne, Chvila::Stoji);
+                } else if f.ohlasene.elapsed() >= MIESTO {
+                    f.ohlas(&self.spolocne, Chvila::Hra);
+                }
+            }
+            Faza::Pozastavene if predtym != Faza::Pozastavene || f.posunute => {
+                (f.hralo, f.posunute) = (true, false);
+                f.ohlas(&self.spolocne, Chvila::Stoji);
+            }
+            // spojenie, zvuk aj karta sa uvoľnia; stránka vidí posledný stav ďalej
+            Faza::Skoncene | Faza::Chyba(_) => self.skonci(),
+            _ => {}
+        }
+    }
+
+    fn zisk(&self) -> f32 {
+        let o = zamok(&self.spolocne.ohlasene);
+        if o.stlmene { 0.0 } else { zisk(o.hlasitost) }
+    }
+
+    fn povel(&self, p: Povel) {
+        if let Some(f) = &self.film {
+            f.hra.prikaz(p);
+        }
+    }
+
+    fn vykonaj(&mut self, p: Prikaz) {
+        match p {
+            // vybavené už pri príchode
+            Prikaz::Stav | Prikaz::Udaje | Prikaz::Prehrat { .. } | Prikaz::Zastavit => {}
+            Prikaz::Pozastav(ano) if self.film.is_some() => self.povel(Povel::Pozastav(ano)),
+            Prikaz::Pozastav(ano) => {
+                if !ano {
+                    self.znova(None);
+                }
+            }
+            Prikaz::PosunNa(na) => self.posun(na, Povel::Posun(na * 1_000_000)),
+            Prikaz::PosunO(o) => {
+                let na = zamok(&self.spolocne.ohlasene).poloha_ns() / 1_000_000 + o;
+                self.posun(na, Povel::PosunO(o * 1_000_000));
+            }
+            Prikaz::Nazivo => self.povel(Povel::Nazivo),
+            Prikaz::Stopa(Druh::Zvuk, Some(i)) => self.povel(Povel::Zvuk(i)),
+            Prikaz::Stopa(Druh::Zvuk, None) => {}
+            Prikaz::Stopa(Druh::Titulky, i) => self.povel(Povel::Titulky(i)),
+            Prikaz::PosunStopy(Druh::Zvuk, o) => self.povel(Povel::PosunZvuku(o * 1_000_000)),
+            Prikaz::PosunStopy(Druh::Titulky, o) => self.povel(Povel::PosunTitulkov(o * 1_000_000)),
+            Prikaz::Hlasitost(h) => self.hlasitost(|o| (o.hlasitost, o.stlmene) = (h, false)),
+            Prikaz::Stlmit(ano) => self.hlasitost(|o| o.stlmene = ano),
+            Prikaz::Plocha { kde, za_ms } => self.system.umiestni(kde, za_ms),
+            Prikaz::CelaObrazovka(ano) => {
+                let ano = self.system.cela_obrazovka(ano);
+                self.spolocne.zmen(|o| o.cela_obrazovka = ano);
+            }
+            Prikaz::Pomer(p) => self.pomer(p),
+        }
+    }
+
+    fn pomer(&self, p: Pomer) {
+        self.system.tvar(p.tvar());
+        self.spolocne.zmen(|o| o.pomer = p);
+    }
+
+    fn hlasitost(&mut self, f: impl FnOnce(&mut Ohlasene)) {
+        self.spolocne.zmen(f);
+        self.povel(Povel::Hlasitost(self.zisk()));
+        self.neulozene = true;
+    }
+
+    fn posun(&mut self, na_ms: i64, p: Povel) {
+        match &mut self.film {
+            Some(f) => {
+                f.posunute = true;
+                f.hra.prikaz(p);
+            }
+            None => self.znova(Some(na_ms.max(0).unsigned_abs())),
+        }
+    }
+
+    /// Skončené alebo pokazené dielo ešte raz; `None` = po konci od začiatku, po chybe od miesta, kde sa skončilo.
+    fn znova(&mut self, na_ms: Option<u64>) {
+        let (co, od_ms) = {
+            let o = zamok(&self.spolocne.ohlasene);
+            let od = if o.stav.faza == Faza::Skoncene { Some(0) } else { None };
+            (o.co.clone(), na_ms.or(od))
+        };
+        let Some(co) = co else { return };
+        let poradie = self.spolocne.dalsie();
+        self.spolocne.zmen(|o| o.nove(co.clone()));
+        self.pusti(poradie, &co, od_ms);
+    }
+}
+
+impl Film {
+    fn ohlas(&mut self, s: &Spolocne, chvila: Chvila) {
+        self.ohlasene = Instant::now();
+        self.miesto(s, chvila);
+    }
+
+    fn miesto(&self, s: &Spolocne, chvila: Chvila) {
+        let trvanie = zamok(&s.ohlasene).stav.trvanie_ns;
+        let poloha = match (&self.faza, trvanie) {
+            (Faza::Skoncene, Some(t)) => t,
+            _ => self.hra.poloha_ns(),
+        };
+        let ms = |ns: i64| (ns.max(0) / 1_000_000).unsigned_abs();
+        self.pozeranie.miesto(ms(poloha), trvanie.map(ms), chvila);
+    }
+}
+
+/// Zdroj programu pre slučku prehrávača.
+fn zdroj(z: Zdroj, jazyky: Vec<String>) -> (orchidea_prehravanie::prehravac::Zdroj, Povod) {
+    match z {
+        Zdroj::Subor(cesta) => {
+            let otvor = move |_: Option<usize>| {
+                let chyba = |_| {
+                    NejdeOtvorit::from("Súbor sa nedá otvoriť. Možno je poškodený alebo ho niekto presunul.")
+                };
+                let z = SuborovyZdroj::otvor(&cesta).map_err(chyba)?;
+                Ok(uprednostni(
+                    kontajner::otvor(Dopredu::novy(z), Limity::default()).map_err(chyba)?,
+                    &jazyky,
+                ))
+            };
+            (Box::new(otvor), Povod::Subor)
+        }
+        Zdroj::Siet(o) => (Box::new(move |i| o(i).map_err(NejdeOtvorit::from)), Povod::Siet),
+        Zdroj::Zive(o) => (Box::new(move |i| o(i).map_err(NejdeOtvorit::from)), Povod::Zive),
+    }
+}
+
+#[cfg(test)]
+#[path = "skusky.rs"]
+mod skusky;

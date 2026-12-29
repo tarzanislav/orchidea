@@ -93,6 +93,32 @@ pub enum Faza {
     Chyba(String),
 }
 
+/// Čo môže program od bežiaceho prehrávača chcieť.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Prikaz {
+    Pozastav(bool),
+    /// od začiatku diela
+    Posun(i64),
+    /// dopredu alebo dozadu
+    PosunO(i64),
+    /// po pozastavení späť na živé vysielanie
+    Nazivo,
+    /// zosilnenie 0,0 – 1,0
+    Hlasitost(f32),
+    /// index stopy zvuku
+    Zvuk(usize),
+    /// index stopy titulkov alebo žiadne
+    Titulky(Option<usize>),
+    /// zvuk o toľko neskôr (kladné) alebo skôr
+    PosunZvuku(i64),
+    PosunTitulkov(i64),
+    /// ohlásiť stav aj bez zmeny
+    Stav,
+    /// vytvoriť obraz znova, akoby zmizla grafická karta (skúška)
+    ObnovObraz,
+    Koniec,
+}
+
 /// Čo o prehrávaní vie povedať slučka.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Stav {

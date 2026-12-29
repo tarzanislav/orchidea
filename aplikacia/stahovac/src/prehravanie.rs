@@ -10,6 +10,7 @@
 //!   prúd (HLS), prehrávač vidí všetky, číta sa však len jeden; iný sa zvolí novým otvorením ([`Otvor`]).
 
 mod siet;
+mod stopy;
 mod zvuky;
 
 use orchidea_media::kontajner::Kontajner;
@@ -19,6 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) use siet::{Archiv, Otvarac, film, relacia, stanica};
+pub use stopy::{meno_jazyka, meno_zvuku};
 pub use zvuky::uprednostni;
 
 /// Otvorí dielo od začiatku. `Some` = index stopy zvuku, ktorú si človek vybral, v `stopy()` predošlého otvorenia.
@@ -56,6 +58,16 @@ pub struct Dielo {
     /// jazyky zvuku od najžiadanejšieho
     pub jazyky: Vec<String>,
     pub pozeranie: Pozeranie,
+}
+
+impl Dielo {
+    /// Súbor z disku, o ktorom program nič nevie; miesto sa pri ňom nepamätá.
+    pub fn zo_suboru(cesta: PathBuf) -> Self {
+        let nazov = cesta.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let co = Polozka { kluc: String::new(), titul: None, cast_ms: None, historia: None, zive_od: None };
+        let pozeranie = Pozeranie { co, hlas: Arc::new(|_| ()), zrus: Arc::default() };
+        Self { nazov, podnazov: None, od_ms: 0, zdroj: Zdroj::Subor(cesta), jazyky: Vec::new(), pozeranie }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

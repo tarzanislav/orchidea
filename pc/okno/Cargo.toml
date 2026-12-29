@@ -20,6 +20,9 @@ tauri-build = { version = "2.8.1", default-features = false }
 
 [dependencies]
 orchidea-stahovac = { path = "../../aplikacia/stahovac" }
+orchidea-media = { path = "../../media" }
+# prehrávač: zvuk, obraz pod stránkou, dekódovanie grafickou kartou; s umelými ukážkami na jej skúšku
+orchidea-prehravanie = { path = "../prehravanie", features = ["ukazky"] }
 tauri = { version = "2.13.1", default-features = false, features = ["wry", "common-controls-v6", "x11"] }
 
 [lints.clippy]
@@ -33,3 +36,8 @@ codegen-units = 4
 lto = "thin"
 strip = true
 overflow-checks = true
+
+# bez kontroly pretečenia a s celým dekodérom naraz stojí H.264 procesorom asi o dve pätiny menej
+[profile.release.package.orchidea-h264-dekoder]
+codegen-units = 1
+overflow-checks = false
