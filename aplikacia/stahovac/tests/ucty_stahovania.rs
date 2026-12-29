@@ -367,10 +367,14 @@ fn dva_ucty_polozka_len_na_druhom_subezne_a_chyba_prveho_dalsi() {
         ],
         2,
     );
+    // chybný ide sám ako prvý: keby bol prvý účet práve obsadený, vzal by ho rovno druhý
+    pridaj_film(&r, &prvy, &videa, 604, "Chybný film", None);
+    cakaj("prvý účet skúsil a dostal 404", || {
+        s1.poziadavky().iter().any(|p| p.cesta.ends_with("/14.avi"))
+    });
     pridaj_film(&r, &prvy, &videa, 601, "Len na druhom", None);
     pridaj_film(&r, &prvy, &videa, 602, "Javorový film", None);
     pridaj_film(&r, &prvy, &videa, 603, "Lipový film", None);
-    pridaj_film(&r, &prvy, &videa, 604, "Chybný film", None);
     cakaj("všetky hotové", || hotove(&r));
     let snimka = r.snimka();
     for u in &snimka {
@@ -383,7 +387,6 @@ fn dva_ucty_polozka_len_na_druhom_subezne_a_chyba_prveho_dalsi() {
     assert_eq!(subor("vod:film:601"), videa.join("MOVIES").join("Len na druhom").join("Len.Na.Druhom.avi"));
     assert_eq!(std::fs::read(subor("vod:film:601")).unwrap(), obsah(21));
     assert_eq!(std::fs::read(subor("vod:film:604")).unwrap(), obsah(24));
-    assert!(s1.poziadavky().iter().any(|p| p.cesta.ends_with("/14.avi")), "prvý účet skúsil a dostal 404");
     // súbežne dva súbory (dva účty), každý účet najviac jedno spojenie
     assert_eq!(nm.load(Ordering::SeqCst), 2, "súbežne dve sťahovania");
     assert_eq!(s1.naraz_najviac.load(Ordering::SeqCst), 1);

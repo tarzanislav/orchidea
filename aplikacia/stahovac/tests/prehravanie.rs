@@ -149,7 +149,7 @@ impl Skuska {
                 }
                 po_castiach(p, mkv())
             }
-            "1001.mkv" | "9001.mkv" => po_castiach(p, mkv()),
+            "1001.mkv" | "9001.mkv" | "9002.mkv" => po_castiach(p, mkv()),
             "1004.mkv" => Odpoved { stav: 403, ..Odpoved::default() },
             "1005.mkv" => Odpoved { stav: 200, telo: b"<html>".to_vec(), ..Odpoved::default() },
             _ if p.akcia() == Some("get_vod_streams") => Odpoved::json(&filmy()),
@@ -307,6 +307,37 @@ fn film_ma_prednost_pred_stahovanim() {
         matches!(s.otvor(r#"{"druh":"film","kluc":"f1002"}"#).zdroj, Zdroj::Siet(_)),
         "zmazaný znova zo siete"
     );
+    s.uprac();
+}
+
+/// Po stiahnutom diele ide ďalší stiahnutý, aj bez servera; čo stiahnuté nie je, sa neponúkne.
+#[test]
+fn dalsi_stiahnuty_diel() {
+    let s = Skuska::nova("dalsi");
+    s.cakaj(r#"{"prikaz":"vod_zoznam","druh":"serial"}"#, |o| !ano(o, "nacitava"));
+    s.cakaj(r#"{"prikaz":"vod_detail","kluc":"s77"}"#, |o| !ano(o, "nacitava"));
+    for id in ["9002", "9001"] {
+        s.ok(&format!(r#"{{"prikaz":"vod_stiahni","kluc":"d77.{id}"}}"#));
+        s.cakaj(r#"{"prikaz":"stahovanie"}"#, |o| o.kluc("navrh").unwrap().zapis().contains(id));
+        s.ok(&format!(r#"{{"prikaz":"navrh","urob":"stiahnut","kluc":"vod:diel:{id}"}}"#));
+    }
+    let hotove = |o: &Json| {
+        let u = o.kluc("ulohy").unwrap().prvky();
+        u.len() == 2 && u.iter().all(|u| text(u, "stav") == "hotova")
+    };
+    let o = s.cakaj(r#"{"prikaz":"stahovanie"}"#, hotove);
+    let ulohy = o.kluc("ulohy").unwrap().prvky();
+    let co = |i: usize| format!(r#"{{"druh":"stiahnute","id":{}}}"#, ulohy[i].kluc("id").unwrap().zapis());
+    let (druhy, prvy) = (co(0), co(1));
+    let d = s.otvor(&prvy);
+    assert_eq!(d.predosly, None);
+    let dalsi = d.dalsi.clone().unwrap();
+    assert_eq!((dalsi.nazov.as_str(), &dalsi.co), ("1. séria, 2. diel · Druhý", &druhy));
+    let d = s.otvor(&dalsi.co);
+    assert_eq!((d.predosly.unwrap().co, d.dalsi), (prvy.clone(), None), "druhá séria stiahnutá nie je");
+    let Zdroj::Subor(subor) = d.zdroj else { panic!("má byť z disku") };
+    std::fs::remove_file(subor).unwrap();
+    assert_eq!(s.otvor(&prvy).dalsi, None, "zmazaný súbor sa neponúkne");
     s.uprac();
 }
 

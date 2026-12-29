@@ -31,6 +31,9 @@ pub const VZHLADY: [(&str, &str, usize); 5] = [
     ("kontrast", "vysoký kontrast", 4),
 ];
 
+/// Dovolená veľkosť titulkov v percentách.
+pub const VELKOST_TITULKOV: std::ops::RangeInclusive<u32> = 70..=160;
+
 /// Nastavenia aplikácie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nastavenia {
@@ -48,6 +51,10 @@ pub struct Nastavenia {
     /// ukazovať odporúčania z Večernice a v TV programe stlmiť, čo už človek videl
     pub odporucania: bool,
     pub stlmit_pozrete: bool,
+    /// po konci dielu pustiť ďalší (odpočet a zrušenie rieši stránka)
+    pub dalsi_sam: bool,
+    /// veľkosť titulkov v prehrávači v percentách (70 – 160)
+    pub titulky_velkost: u32,
     pub kinovna_filmy: bool,
     pub kinovna_serialy: bool,
     pub posun_servera_min: Option<i32>,
@@ -81,6 +88,8 @@ impl Default for Nastavenia {
             zvukovy_opis: false,
             odporucania: true,
             stlmit_pozrete: true,
+            dalsi_sam: true,
+            titulky_velkost: 100,
             kinovna_filmy: true,
             kinovna_serialy: true,
             posun_servera_min: None,
@@ -137,9 +146,11 @@ impl Nastavenia {
             u8::from(self.kinovna_serialy)
         ));
         t.push_str(&format!(
-            "odporucania={}\nstlmit_pozrete={}\n",
+            "odporucania={}\nstlmit_pozrete={}\ndalsi_sam={}\ntitulky_velkost={}\n",
             u8::from(self.odporucania),
-            u8::from(self.stlmit_pozrete)
+            u8::from(self.stlmit_pozrete),
+            u8::from(self.dalsi_sam),
+            self.titulky_velkost
         ));
         if let Some(p) = self.posun_servera_min {
             t.push_str(&format!("posun_servera_min={p}\n"));
@@ -177,6 +188,10 @@ impl Nastavenia {
                 "kinovna_serialy" => n.kinovna_serialy = v != "0",
                 "odporucania" => n.odporucania = v != "0",
                 "stlmit_pozrete" => n.stlmit_pozrete = v != "0",
+                "dalsi_sam" => n.dalsi_sam = v != "0",
+                "titulky_velkost" => {
+                    n.titulky_velkost = v.parse().ok().filter(|p| VELKOST_TITULKOV.contains(p)).unwrap_or(100)
+                }
                 "sluzba_sledovania" if !v.is_empty() => n.sluzba_sledovania = Some(v.to_string()),
                 "kapitoly" => n.kapitoly = v != "0",
                 "kapitoly_min" => n.kapitoly_min = v.parse().unwrap_or(n.kapitoly_min).clamp(1, 240),
@@ -227,6 +242,8 @@ mod skusky {
             len_moje_titulky: true,
             odporucania: false,
             stlmit_pozrete: false,
+            dalsi_sam: false,
+            titulky_velkost: 130,
             kinovna_filmy: false,
             kinovna_serialy: true,
             posun_servera_min: Some(60),
@@ -241,7 +258,8 @@ mod skusky {
         };
         assert_eq!(Nastavenia::z_textu(&n.text()), n);
         assert_eq!(jazyky_z_textu("SLK, ces;x1, eng  de"), ["slk", "ces", "eng", "de"]);
-        let z = Nastavenia::z_textu("predstih_min=9999\nnezname=1\n");
+        let z = Nastavenia::z_textu("predstih_min=9999\nnezname=1\ntitulky_velkost=900\n");
+        assert_eq!((z.titulky_velkost, z.dalsi_sam), (100, true));
         assert_eq!(z.predstih_min, 120);
         assert_eq!(z.presah_min, 10);
         assert_eq!(z.tempo, 4, "predvolene nie naplno");
