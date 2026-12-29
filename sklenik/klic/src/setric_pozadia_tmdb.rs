@@ -866,7 +866,7 @@ impl Zberac {
 
     /// **H484:** pozadia prijaté cez [`prijmi`] na kartu a do priebehu (najviac toľko, koľko dovolia limity).
     fn prijmi_cakajuce(&mut self, dir: &Path, den: u32) {
-        let prijate = std::mem::take(&mut *PRIJATE.lock().unwrap_or_else(|e| e.into_inner()));
+        let prijate = s_prijatymi(std::mem::take);
         let mut zmena = false;
         for p in prijate {
             if self.stat.na_karte >= NAJVIAC_SUBOROV
@@ -951,7 +951,22 @@ pub struct PrijatePozadie {
 }
 
 /// Čakajúce prijaté pozadia (najviac [`NAJVIAC_PRIJATYCH`]).
+#[cfg(not(test))]
 static PRIJATE: Mutex<Vec<PrijatePozadie>> = Mutex::new(Vec::new());
+#[cfg(test)]
+thread_local! {
+    /// Každá skúška má svoju frontu – bežia naraz a brali by si pozadia navzájom.
+    static PRIJATE: Mutex<Vec<PrijatePozadie>> = const { Mutex::new(Vec::new()) };
+}
+
+fn s_prijatymi<T>(f: impl FnOnce(&mut Vec<PrijatePozadie>) -> T) -> T {
+    let sprav = |q: &Mutex<Vec<PrijatePozadie>>| f(&mut q.lock().unwrap_or_else(|e| e.into_inner()));
+    #[cfg(not(test))]
+    return sprav(&PRIJATE);
+    #[cfg(test)]
+    PRIJATE.with(sprav)
+}
+
 /// Najviac čakajúcich prijatých pozadí (RAM).
 pub const NAJVIAC_PRIJATYCH: usize = 20;
 
@@ -966,12 +981,13 @@ pub fn prijmi(p: PrijatePozadie) -> bool {
         && p.meno.starts_with(&format!("tmdb-{}-{}-", if p.serial { "s" } else { "f" }, p.tmdb))
         && p.data.len() <= NAJVIAC_BAJTOV_OBRAZKA
         && orchidea_formaty::rozpoznaj(&p.data) == Some(orchidea_formaty::Format::Jpeg);
-    let mut q = PRIJATE.lock().unwrap_or_else(|e| e.into_inner());
-    if !ok || q.len() >= NAJVIAC_PRIJATYCH {
-        return false;
-    }
-    q.push(p);
-    true
+    s_prijatymi(|q| {
+        let miesto = ok && q.len() < NAJVIAC_PRIJATYCH;
+        if miesto {
+            q.push(p);
+        }
+        miesto
+    })
 }
 
 /// Chyba otázky na TMDB.
