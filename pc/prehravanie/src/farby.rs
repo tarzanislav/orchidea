@@ -15,12 +15,24 @@ pub enum Hlbka {
     Desat,
 }
 
-/// Kód prenosovej charakteristiky HLG (ITU-R BT.2100).
-pub const HLG: u8 = 18;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DruhHdr {
+    /// filmy: prenosová charakteristika PQ (SMPTE ST 2084)
+    Hdr10,
+    /// vysielanie (ITU-R BT.2100)
+    Hlg,
+}
 
-/// Prenosová charakteristika PQ (SMPTE ST 2084, kód 16): obraz je HDR10.
-pub fn je_hdr10(p: &PopisObrazu) -> bool {
-    p.farby.is_some_and(|f| f.1 == 16)
+const PQ: u8 = 16;
+const HLG: u8 = 18;
+
+/// Je obraz v HDR? `None` = bežný obraz.
+pub fn hdr(p: &PopisObrazu) -> Option<DruhHdr> {
+    match p.farby?.1 {
+        PQ => Some(DruhHdr::Hdr10),
+        HLG => Some(DruhHdr::Hlg),
+        _ => None,
+    }
 }
 
 /// Popis obrazu doplnený o to, čo o farbách hovorí súbor. Rovnako ako na krabičkách má súbor prednosť: jeho údaje sa
@@ -34,7 +46,10 @@ pub fn s_udajmi_suboru(p: PopisObrazu, f: &FarbaVidea) -> PopisObrazu {
         return PopisObrazu { plny_rozsah, ..p };
     }
     let (z, r, m) = p.farby.unwrap_or((2, 2, 2));
+    let hlg = r == HLG;
     let [z, r, m] = std::array::from_fn(|i| if znama(&ma[i]) { ma[i] } else { [z, r, m][i] });
+    // vysielanie HLG sa starým prijímačom tvári ako bežný obraz a súbor tento údaj len opíše
+    let r = if hlg && matches!(r, 1 | 6 | 14 | 15) { HLG } else { r };
     PopisObrazu { farby: Some((z, r, m)), plny_rozsah, ..p }
 }
 
@@ -47,12 +62,13 @@ pub enum Matica {
 }
 
 impl Matica {
-    /// Podľa toku; keď ju tok neuvádza, vysielacia prax: SD má BT.601, HD a viac BT.709.
+    /// Podľa toku; keď ju tok neuvádza, vysielacia prax: HDR má BT.2020, SD BT.601, HD a viac BT.709.
     pub fn vyber(p: &PopisObrazu, vyska: u32) -> Self {
         match p.farby.map(|f| f.2) {
             Some(1) => Self::Bt709,
             Some(4..=6) => Self::Bt601,
             Some(9 | 10) => Self::Bt2020,
+            _ if hdr(p).is_some() => Self::Bt2020,
             _ if vyska >= 720 => Self::Bt709,
             _ => Self::Bt601,
         }
@@ -124,6 +140,7 @@ mod skusky {
         assert_eq!(Matica::vyber(&popis(None), 1080), Matica::Bt709);
         assert_eq!(Matica::vyber(&popis(None), 576), Matica::Bt601);
         assert_eq!(Matica::vyber(&popis(Some(2)), 576), Matica::Bt601, "2 = neurčené");
+        assert_eq!(Matica::vyber(&PopisObrazu::nove(Some((2, 18, 2)), false, None), 2160), Matica::Bt2020);
     }
 
     #[test]
@@ -134,7 +151,10 @@ mod skusky {
         let hdr = subor(9, 16, 9, Some(false));
         // obraz o farbách mlčí
         assert_eq!(s_udajmi_suboru(obraz(None, false), &hdr), obraz(Some((9, 16, 9)), false));
-        assert!(je_hdr10(&s_udajmi_suboru(obraz(Some((2, 2, 2)), false), &hdr)));
+        assert_eq!(super::hdr(&s_udajmi_suboru(obraz(Some((2, 2, 2)), false), &hdr)), Some(DruhHdr::Hdr10));
+        // vysielanie HLG, ktoré súbor uvádza ako bežné
+        let hlg = obraz(Some((9, 18, 9)), false);
+        assert_eq!(s_udajmi_suboru(hlg, &subor(9, 14, 9, None)), hlg);
         // súbor mlčí
         let p = obraz(Some((9, 16, 9)), false);
         assert_eq!(s_udajmi_suboru(p, &FarbaVidea::default()), p);

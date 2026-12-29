@@ -675,9 +675,17 @@
       "meno": "ITU-R BT.2020 a BT.2100 (matica Y'CbCr s nekonštantným jasom – Kr = 0,2627, Kb = 0,0593; krivka PQ = SMPTE ST 2084 a krivka HLG – konštanty m1, m2, c1–c3 a a, b, c) a správa ITU-R BT.2408 (referenčná biela HDR 203 cd/m² = 58 % signálu PQ a 75 % signálu HLG – jas grafiky a titulkov v obraze HDR)",
       "trieda": "B",
       "licencia": "odporúčania a správa ITU-R – voľne dostupné; v repozitári len konštanty a rovnice, žiadny text normy",
-      "kde": "sklenik/jadro-ovladace/sklenik-hdmi-hdr.patch (tabuľka csc_coeff_rgb_out_bt2020 – H325), sklenik/klic/src/hdr_vystup.rs (tabulka_osd – H325)",
-      "ucel": "H325: správne farby obrazu HDR na výstupe HDMI (prevod Y'CbCr → R'G'B' maticou BT.2020) a jas ponuky a titulkov pri výstupe HDR",
+      "kde": "sklenik/jadro-ovladace/sklenik-hdmi-hdr.patch (tabuľka csc_coeff_rgb_out_bt2020 – H325), sklenik/klic/src/hdr_vystup.rs (tabulka_osd – H325), farba/src/hdr.rs a pc/prehravanie/src/windows/obraz/programy.rs (HLG na bežnú obrazovku)",
+      "ucel": "H325: správne farby obrazu HDR na výstupe HDMI (prevod Y'CbCr → R'G'B' maticou BT.2020) a jas ponuky a titulkov pri výstupe HDR; prehrávač vo Windows: prevod vysielania HLG cez obrazovku s jasom 1000 cd/m² (gama 1,2), skúška podľa menovitých úrovní z tabuľky 1 správy BT.2408-9",
       "posudenie_charty": "verejné normy televízneho obrazu bez vojenského účelu; len konštanty a rovnice, žiadny cudzí kód"
+    },
+    {
+      "meno": "ETSI TS 101 154 (HLG10 vo vysielaní HEVC: prenos 14 vo VUI a skutočný prenos 18 v správe SEI alternative transfer characteristics) a ITU-T H.265 (typ správy 147)",
+      "trieda": "B",
+      "licencia": "normy ETSI a ITU-T – voľne dostupné; v repozitári len čísla a pravidlá, žiadny text normy",
+      "kde": "hevc/src/hdr.rs (SEI_PRENOS), pc/prehravanie/src/farby.rs, pc/prehravanie/src/windows/hevc.rs",
+      "ucel": "prehrávač vo Windows rozozná vysielanie HDR, ktoré sa starým prijímačom tvári ako bežný obraz",
+      "posudenie_charty": "verejné normy televízneho vysielania bez vojenského účelu; pri hľadaní 29. 12. 2026 sa vo výsledkoch vyhľadávača ukázali krátke úryvky kódu FFmpegu a balíka colour-science, nič z nich sa nepoužilo"
     },
     {
       "meno": "Kinovna – ikona aplikácie (Kinovna/kinovna-sdk, brand/png/icon-256.png, commit 9b3d0de1)",

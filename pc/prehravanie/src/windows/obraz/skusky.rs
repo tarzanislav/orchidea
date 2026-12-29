@@ -181,10 +181,10 @@ fn nehybny_obraz_ostane_ostry() {
     }
 }
 
-/// HDR10: karta dá to isté ako presný výpočet na procesore (`farba::hdr`).
+/// HDR10 aj HLG: karta dá to isté ako presný výpočet na procesore (`farba::hdr`).
 #[test]
-fn hdr10_na_beznej_obrazovke() {
-    use orchidea_farba::hdr::{Eetf, ycbcr10_na_ycbcr8};
+fn hdr_na_beznej_obrazovke() {
+    use orchidea_farba::hdr::{Eetf, bod, bod_hlg};
     // plochy 8 × 8 bodov; stred plochy nemá susedov inej farby
     let (s, v) = (128usize, 128usize);
     let plocha = |x: usize, y: usize| {
@@ -202,27 +202,26 @@ fn hdr10_na_beznej_obrazovke() {
             })
             .collect(),
     );
-    let popis = PopisObrazu::nove(Some((9, 16, 9)), false, None);
     let g = Grafika::nova().unwrap();
     let mut k = KresleneVideo::z_pamate(&Kreslenie::nove(&g).unwrap(), (128, 128), Hlbka::Desat).unwrap();
     k.nahraj_z_pamate(Roviny { jas: &jas, krok_jasu: 256, farba: &farba, krok_farby: 256 }, false).unwrap();
-    for max_zdroja in [1000.0, 4000.0] {
+    let presne = Matica::Bt2020.cisla(false, Hlbka::Desat).map(|r| r.map(f64::from));
+    for (prenos, max_zdroja) in [(16, 1000.0), (16, 4000.0), (18, 1000.0)] {
+        let popis = PopisObrazu::nove(Some((9, prenos, 9)), false, None);
         let pre = Parametre { max_zdroja, ..Parametre::default() };
-        k.nastav_hdr(pre).unwrap();
+        k.priprav_hdr(&popis, Some(pre)).unwrap();
         let b = body(&g, (128, 128), |c| k.kresli(c, [0, 0, 128, 128], &popis, None));
         let (e, m) = (Eetf::nova(&pre), PrevodHdr::novy(&pre).matica().map(|r| r.map(f64::from)));
         for y in (4..128).step_by(8) {
             for x in (4..128).step_by(8) {
                 let kod = plocha(x, y);
-                // presný výpočet dáva Y′CbCr BT.709 v 8-bitových jednotkách bez zaokrúhlenia
-                let ycc = ycbcr10_na_ycbcr8(kod, &e, &pre, &m).map(|v| v / 255.0);
-                let treba = Matica::Bt709.cisla(false, Hlbka::Osem).map(|r| {
-                    let v: f64 = (0..3).map(|i| f64::from(r[i]) * ycc[i]).sum::<f64>() + f64::from(r[3]);
-                    v.clamp(0.0, 1.0) * 255.0
-                });
+                let v = kod.map(|v| f64::from(v << 6) / 65_535.0);
+                let rgb = presne.map(|r| (r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3]).clamp(0.0, 1.0));
+                let prevod = if prenos == 16 { bod } else { bod_hlg };
+                let treba = prevod(rgb, &e, &pre, &m).map(|v| v * 255.0);
                 let ma = b[y * s + x];
                 let sedi = ma.iter().zip(&treba).all(|(a, b)| (f64::from(*a) - b).abs() < 1.6);
-                assert!(sedi, "{max_zdroja} {kod:?}: {ma:?} namiesto {treba:?}");
+                assert!(sedi, "{prenos} {max_zdroja} {kod:?}: {ma:?} namiesto {treba:?}");
             }
         }
     }
@@ -256,10 +255,10 @@ fn textura_dekodera_sa_kresli_rovnako() {
         }
         let mut dve = KresleneVideo::z_pamate(&k, rozmer, hlbka).unwrap();
         dve.nahraj_z_pamate(Roviny { jas, krok_jasu: krok, farba, krok_farby: krok }, false).unwrap();
-        for prenos in [1, 16] {
+        for prenos in [1, 16, 18] {
             let popis = PopisObrazu::nove(Some((9, prenos, 9)), false, None);
             let nakresli = |x: &mut KresleneVideo| {
-                x.nastav_hdr(Parametre::default()).unwrap();
+                x.priprav_hdr(&popis, None).unwrap();
                 body(&g, (100, 80), |c| x.kresli(c, [8, 4, 100, 80], &popis, None))
             };
             let (a, b) = (nakresli(&mut jedna), nakresli(&mut dve));

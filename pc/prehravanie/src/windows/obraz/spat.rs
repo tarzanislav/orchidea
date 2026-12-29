@@ -72,7 +72,7 @@ fn porovnaj(g: &Grafika, s: &SnimkaKarty, k: &Kreslenie, z_karty: KresleneVideo)
     let mut z_pamate = KresleneVideo::z_pamate(k, (z.sirka, z.vyska), v.hlbka)?;
     z_pamate.nahraj_z_pamate(Roviny { jas, krok_jasu: krok, farba, krok_farby: krok }, false)?;
     let nakresli = |mut k: KresleneVideo| {
-        k.nastav_hdr(v.hdr.unwrap_or_default())?;
+        k.priprav_hdr(&v.popis, v.hdr)?;
         body(g, (v.okno[2], v.okno[3]), |c| k.kresli(c, v.okno, &v.popis, None))
     };
     let (a, b) = (nakresli(z_karty)?, nakresli(z_pamate)?);

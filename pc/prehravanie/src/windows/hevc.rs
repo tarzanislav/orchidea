@@ -10,7 +10,6 @@ use crate::dxva_hevc::{matice_hevc, obraz_hevc};
 use crate::farby::Hlbka;
 use crate::karta_vie::KartaVie;
 use orchidea_farba::hdr;
-use orchidea_hevc::PopisObrazu;
 use orchidea_hevc::hdr::MetadataSei;
 use orchidea_hevc::nal::jednotky_annex_b;
 use orchidea_hevc::parametre::Sps;
@@ -31,8 +30,24 @@ pub struct DekoderHevc {
     pamat: Pamat,
     snimky: HashMap<u32, Vlastnosti>,
     hdr: MetadataSei,
+    prenos: PlatnostPrenosu,
     chyb: u64,
     vie: KartaVie,
+}
+
+/// Dokedy platí skutočný prenos zo správy SEI (HLG). Vysielanie ju opakuje pri každom samostatnom obraze, a keď pri
+/// ňom chýba, začal sa bežný program. Súbor ju môže mať len raz na začiatku.
+#[derive(Default)]
+struct PlatnostPrenosu {
+    opakuje_sa: bool,
+}
+
+impl PlatnostPrenosu {
+    /// `predtym` = prenos pred týmto obrazom, `novy` = zo správy pri ňom. Vráti, čo platí.
+    fn po_obraze(&mut self, predtym: Option<u8>, novy: Option<u8>, samostatny: bool) -> Option<u8> {
+        self.opakuje_sa |= samostatny && predtym.is_some() && novy.is_some();
+        novy.or(predtym.filter(|_| !(samostatny && self.opakuje_sa)))
+    }
 }
 
 /// Číslo snímky pre [`Pamat`]: číslo paketu, náhrady chýbajúcich snímok sa od neho líšia najvyšším bitom.
@@ -52,7 +67,7 @@ fn vlastnosti(s: &Sps, m: &MetadataSei) -> Vlastnosti {
     let min_zdroja = if m.mastering { f64::from(m.min_jas) / 10_000.0 } else { 0.0 };
     Vlastnosti {
         okno: [l, h, s.sirka - l - p, s.vyska - h - d],
-        popis: PopisObrazu::z_vui(s.vui.as_ref()),
+        popis: m.popis(s.vui.as_ref()),
         hlbka: if s.bity_jasu > 8 { Hlbka::Desat } else { Hlbka::Osem },
         horne_skor: None,
         hdr: Some(hdr::Parametre { max_zdroja, min_zdroja, ..hdr::Parametre::default() }),
@@ -67,6 +82,7 @@ impl DekoderHevc {
             pamat: Pamat::nova(g),
             snimky: HashMap::new(),
             hdr: MetadataSei::default(),
+            prenos: PlatnostPrenosu::default(),
             chyb: 0,
             vie,
         }
@@ -149,10 +165,12 @@ impl Dekodovac for DekoderHevc {
         von: &mut Vec<(u64, SnimkaKarty)>,
     ) -> std::result::Result<(), String> {
         let mut udalosti = Vec::new();
+        let (predtym, mut samostatny) = (self.hdr.prenos.take(), false);
         for n in jednotky_annex_b(data) {
             if self.hdr.pridaj_nal(n) {
                 continue;
             }
+            samostatny |= n.first().is_some_and(|h| (16..=21).contains(&(h >> 1 & 63)));
             match self.priprava.nal_s_id(n, id) {
                 Ok(u) => udalosti.extend(u),
                 Err(e @ Chyba::MimoRozsahu(_)) => return Err(e.to_string()),
@@ -160,6 +178,7 @@ impl Dekodovac for DekoderHevc {
                 Err(_) => self.chyb += 1,
             }
         }
+        self.hdr.prenos = self.prenos.po_obraze(predtym, self.hdr.prenos, samostatny);
         // parametre platia pre obraz tohto paketu, kým nepríde ďalší
         if let Some(s) = self.priprava.sps_obrazu() {
             if !matches!((s.bity_jasu, s.bity_farby), (8, 8) | (10, 10)) || s.chroma_format_idc != 1 {
@@ -193,7 +212,7 @@ impl Dekodovac for DekoderHevc {
 #[allow(clippy::unwrap_used)]
 mod skusky {
     use super::*;
-    use crate::farby::je_hdr10;
+    use crate::farby::{DruhHdr, hdr};
     use crate::windows::platno::ukazovany;
 
     /// Čo dekodér zistí z prvého obrazu toku, kým ho pošle karte.
@@ -208,13 +227,37 @@ mod skusky {
     }
 
     #[test]
-    fn jas_a_farby_hdr10_z_toku() {
+    fn vysielanie_prepina_hlg_a_bezny_obraz() {
+        const H: Option<u8> = Some(18);
+        let prejdi = |obrazy: &[(Option<u8>, bool)]| {
+            let (mut p, mut teraz) = (PlatnostPrenosu::default(), None);
+            let mut plati = |&(novy, samostatny): &(Option<u8>, bool)| {
+                teraz = p.po_obraze(teraz, novy, samostatny);
+                teraz.is_some()
+            };
+            obrazy.iter().map(&mut plati).collect::<Vec<_>>()
+        };
+        // správa pri každom samostatnom obraze, potom bežný program a znova HLG
+        let v = [(H, true), (None, false), (H, true), (None, false), (None, true), (None, false), (H, true)];
+        assert_eq!(prejdi(&v), [true, true, true, true, false, false, true]);
+        // súbor ju má len na začiatku
+        assert_eq!(prejdi(&[(H, true), (None, true), (None, false), (None, true)]), [true; 4]);
+    }
+
+    #[test]
+    fn jas_a_farby_hdr_z_toku() {
         let v = z_toku(include_bytes!("../../skusky/hdr/hdr10.265"));
-        assert!(je_hdr10(&v.popis));
+        assert_eq!(hdr(&v.popis), Some(DruhHdr::Hdr10));
         assert_eq!((v.okno, v.hlbka, v.popis.farby), ([0, 0, 64, 64], Hlbka::Desat, Some((9, 16, 9))));
         let h = v.hdr.unwrap();
         assert_eq!((h.max_zdroja, h.min_zdroja), (4000.0, 0.005), "jas prípravy má prednosť pred obsahom");
         assert_eq!(ukazovany(&v).to_string(), "64 × 64, 10 bitov, HDR10 (4000 cd/m²)");
+        // vysielanie: starým prijímačom sa tvári ako bežný obraz (14), skutočný prenos je v osobitnej správe
+        let v = z_toku(include_bytes!("../../skusky/hdr/hlg.265"));
+        assert_eq!(
+            (v.popis.farby, ukazovany(&v).to_string()),
+            (Some((9, 18, 9)), "64 × 64, 10 bitov, HLG".into())
+        );
         // o farbách mlčí, jas pozná len z najjasnejšieho bodu
         let v = z_toku(include_bytes!("../../skusky/hdr/bez-farieb.265"));
         assert_eq!((v.popis.farby, v.hdr.unwrap().max_zdroja), (None, 600.0));
