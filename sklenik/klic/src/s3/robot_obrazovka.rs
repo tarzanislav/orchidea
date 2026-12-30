@@ -96,6 +96,15 @@ pub fn po_kroku(r: Option<&RelaciaS3>) {
     let _ = std::fs::write(SUBOR, t);
 }
 
+/// Skúšky robota na skutočných obrazovkách (H488): relácia so zabudovanými verejnými zoznamami v daný deň.
+#[cfg(test)]
+pub fn s_tematickymi(r: &mut RelaciaS3, den: orchidea_lokalizacia::kalendar::Den) {
+    let zoznamy = crate::s3_tematicke::verejne().viditelne();
+    r.tematicke =
+        crate::s3_tematicke::TematickeS3::na_skusku(Some(Default::default()), zoznamy, None, Some(den));
+    r.prestav_menu(&mut super::VysledokS3::nic());
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;

@@ -578,7 +578,7 @@ fn rad_nenajdeny_vynecha_a_zapise() {
     let (r, _, _) = den("7:30,-,-,-,-", |_| None, m, 10_000);
     assert_eq!(pocet(&r, "ukon=pokracovat krok=10 vysledok=vynechane dovod=rad_nenajdeny"), 1, "{r:#?}");
     assert!(pocet(&r, "blok=rano uspesnych=2 vynechanych=1 filmov=0 min=") == 1, "{r:#?}");
-    assert!(pocet(&r, "dovody=rad_nenajdeny:1") == 1, "{r:#?}");
+    assert!(pocet(&r, "dovody=pokracovat_rad_nenajdeny:1") == 1, "{r:#?}");
 }
 
 /// Teplo: núdza uprostred filmu – robot film zastaví (Stop, Domov) a úkon vynechá; ďalší úkon po chladnutí.
@@ -693,4 +693,30 @@ fn rezim_napajanie_prebudenie_a_cec() {
     n.kanal_pouzivatel_skuska = Some(false);
     n.uplatni_rezim_pouzivatela();
     assert_ne!(rezim(Some(&n), None, true, true).1, "robot_meranie");
+}
+
+/// H488: robot na diaľku (HYFA.TXT) bez zmeny karty; veto na karte platí, u používateľa nikdy.
+#[test]
+fn robot_na_dialku_bez_zmeny_karty() {
+    use sklenik_korene::hyfa::RezimHyfy as R;
+    let mut n = sklenik_karta::NastavenieZariadenia::default();
+    assert_eq!(rezim(Some(&n), Some(R::Robot), true, false), (R::Plna, "robot_meranie"));
+    assert_eq!(argument().as_deref(), Some("--meranie=predvolene"));
+    assert_eq!(rezim(Some(&n), Some(R::RobotSkuska), true, false).1, "robot_meranie");
+    assert_eq!(argument().as_deref(), Some("--meranie=skuska"));
+    // koniec skúšky v HYFA.TXT = bežná Hýfa
+    assert_eq!(rezim(Some(&n), Some(R::Plna), true, true), (R::Plna, "dialka_hyfa_krabicky"));
+    assert!(argument().is_none());
+    n.robot_meranie = Some(false);
+    assert_eq!(rezim(Some(&n), Some(R::Robot), true, true).0, R::Sledovanie);
+    n.robot_meranie = None;
+    n.robot = Some(false);
+    assert_eq!(rezim(Some(&n), Some(R::Robot), true, true).0, R::Vypnuta);
+    n.robot = None;
+    n.pouzivatel = true;
+    n.uplatni_rezim_pouzivatela();
+    assert_eq!(rezim(Some(&n), Some(R::Robot), true, true).0, R::Sledovanie);
+    n.kanal_pouzivatel_skuska = Some(true);
+    assert_eq!(rezim(Some(&n), Some(R::RobotSkuska), true, true).0, R::Sledovanie);
+    assert!(argument().is_none());
 }

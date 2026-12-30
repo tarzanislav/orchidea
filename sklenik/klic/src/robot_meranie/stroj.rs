@@ -4,7 +4,10 @@
 
 use super::obrazovka::Obrazovka;
 use super::scenar::{Ciel, CielPanela, Dlzka, Krok, PlanFilmu, Podm, Ukon};
-use super::{BLOK_NOC, BLOK_RESTART, BLOKY, DLZKA_BLOKU_MIN, OKNO_ZACIATKU_MIN, RESTART_PO_BEHU_S};
+use super::{
+    BLOK_NOC, BLOK_RESTART, BLOK_SKUSKA, BLOKY, DLZKA_BLOKU_MIN, DLZKA_SKUSKY_MIN, OKNO_ZACIATKU_MIN,
+    RESTART_PO_BEHU_S,
+};
 use crate::hyfa::{Kluc, Signal, Stav, Vystup};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -167,7 +170,9 @@ pub struct Stroj {
     stav: Stav,
     nahoda: Nahoda,
     vystup: Vec<Vystup>,
-    hotove: [Option<i64>; 6],
+    hotove: [Option<i64>; 7],
+    /// krátka skúška namiesto rozvrhu (H488)
+    skuska: bool,
     beh: Option<Beh>,
     posledny_stav: u64,
     obr: Option<Obrazovka>,
@@ -175,6 +180,8 @@ pub struct Stroj {
     kluc_ms: u64,
     beh_s: Option<u64>,
     den: Option<(i64, Suhrn)>,
+    /// prvok Domova, na ktorom kurzor naposledy stál
+    zameranie: Option<String>,
 }
 
 fn hhmm(m: u32) -> String {
@@ -245,7 +252,8 @@ impl Stroj {
                 "HYFA ROBOT_MERANIE start rozvrh={} (H462) – typický deň, požiadavky ako človek",
                 rozvrh.iter().map(|m| m.map_or("-".into(), hhmm)).collect::<Vec<_>>().join(",")
             ))],
-            hotove: [None; 6],
+            hotove: [None; 7],
+            skuska: false,
             beh: None,
             posledny_stav: 0,
             obr: None,
@@ -253,6 +261,7 @@ impl Stroj {
             kluc_ms: 0,
             beh_s: None,
             den: None,
+            zameranie: None,
         }
     }
 
@@ -275,6 +284,11 @@ impl Stroj {
     /// Ako dlho krabička beží (s) – reštart len po hodine behu, pohotovosť na noc len po reštarte.
     pub fn nastav_beh_s(&mut self, s: Option<u64>) {
         self.beh_s = s;
+    }
+
+    /// **H488:** krátka skúška – raz po štarte krabičky (hotové bloky v `/run`) namiesto rozvrhu dňa.
+    pub fn nastav_skusku(&mut self, s: bool) {
+        self.skuska = s;
     }
 
     /// Nový stav obrazovky Kinovne (proces TV).
@@ -401,6 +415,9 @@ impl Stroj {
 
     fn domov(&mut self, r: &str, teraz: u64) {
         let sig = crate::hyfa::signal(r);
+        if let Some(Signal::Zameranie(z)) = &sig {
+            self.zameranie = Some(z.clone());
+        }
         let Some(u) = self.beh.as_mut().and_then(|b| b.ukon.as_mut()) else { return };
         if u.film.is_some() {
             self.film_signal(sig, teraz);
@@ -547,7 +564,7 @@ impl Stroj {
         let pauza = self.nahoda.medzi(60_000, 120_000);
         if let Some(b) = self.beh.as_mut() {
             b.ukon = None;
-            b.suhrn.vynechaj(&dovod);
+            b.suhrn.vynechaj(&format!("{meno}_{dovod}"));
             b.dalsi = teraz + pauza;
         }
     }
@@ -579,6 +596,11 @@ impl Stroj {
         if !self.stav.smie || self.stav.film {
             return;
         }
+        if self.skuska && self.hotove[BLOK_SKUSKA].is_none() {
+            self.hotove[BLOK_SKUSKA] = Some(den);
+            self.zacni_blok(BLOK_SKUSKA, den, m, DLZKA_SKUSKY_MIN, teraz);
+            return;
+        }
         let okno = |i: usize| if i == BLOK_RESTART { OKNO_RESTARTU_MIN } else { OKNO_ZACIATKU_MIN };
         let Some(i) = (0..self.rozvrh.len())
             .find(|&i| self.hotove[i] != Some(den) && self.rozvrh[i].is_some_and(|s| v_okne(m, s, okno(i))))
@@ -601,6 +623,10 @@ impl Stroj {
             .filter_map(|j| self.rozvrh[j].map(|s| (s + 1440 - start) % 1440))
             .filter(|&d| d > 0)
             .fold(DLZKA_BLOKU_MIN[i], u32::min);
+        self.zacni_blok(i, den, start, dlzka, teraz);
+    }
+
+    fn zacni_blok(&mut self, i: usize, den: i64, start: u32, dlzka: u32, teraz: u64) {
         self.nahoda = Nahoda((den as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (i as u64 + 1) | 1);
         let ukony: VecDeque<Ukon> = super::scenar::ukony(i, den).into();
         self.riadok(format!(
@@ -744,6 +770,15 @@ impl Stroj {
                 if o.obrazovka != "domov" {
                     return Some(Dyn::Zlyhalo("nie_domov_kinovne"));
                 }
+                if o.menu {
+                    // po otvorení Kinovne je zameranie v ľavom menu (H224) – najprv ▶ do obsahu
+                    return Some(Dyn::Rozvin(vec![
+                        Krok::Klavesy(vec![Kluc::Vpravo]),
+                        Krok::Stav(Podm::Menu(false), 6_000),
+                        Krok::Pauza(1_000, 2_000),
+                        Krok::RadNa(idy),
+                    ]));
+                }
                 let Some(i) = o.rady.iter().position(|r| idy.contains(&r.as_str())) else {
                     return Some(Dyn::Zlyhalo("rad_nenajdeny"));
                 };
@@ -833,7 +868,14 @@ impl Stroj {
             Some(Cakanie::Do(t)) if teraz < *t => return,
             Some(Cakanie::Na { do_ms, .. }) if teraz < *do_ms => return,
             Some(Cakanie::Na { ciel, mozno: false, .. }) => {
-                let c = format!("bez_odozvy_{ciel:?}");
+                let mut c = format!("bez_odozvy_{ciel:?}");
+                if *ciel == Ciel::ZameranieS3 {
+                    // kde kurzor stál, inak sa z čiernej skrinky nedá zistiť, čo robotovi vadilo
+                    c += &match &self.zameranie {
+                        Some(z) => format!("_na_{z}"),
+                        None => "_bez_riadku".into(),
+                    };
+                }
                 self.vynechaj(&c, teraz);
                 return;
             }

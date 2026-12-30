@@ -897,6 +897,21 @@ fn zamer_s3(d: &mut Domov) -> Akcia {
     d.zamer(orchidea_tv::PrvokDomova::Aplikacia(Aplikacia::MedialnyServer))
 }
 
+/// Kláves na Domove. **H488** (30. 12. 2026): kláves Domov od robota na meranie skončí na dlaždici Kinovne. Pre človeka
+/// ide na prvý prvok, a ten je podľa rozloženia LÝRA alebo Počasie; robot s Počasím nerátal a 29. 12. Kinovnu ani raz
+/// neotvoril.
+pub(crate) fn kluc_domova_tv(d: &mut Domov, k: Kluc, robot: bool) -> Akcia {
+    let akcia = d.udalost(Udalost::Kluc(k));
+    if !robot || k != Kluc::Domov {
+        return akcia;
+    }
+    match (akcia, zamer_s3(d)) {
+        (Akcia::Prekresli(a), Akcia::Prekresli(b)) => Akcia::Prekresli(zjednot(a, b)),
+        (a, Akcia::Nic) => a,
+        (_, b) => b,
+    }
+}
+
 /// H37: koniec Domova – čítanie balíka zastaviť a počkať naň (oddiel karty sa odpojí, nič neostane pripojené).
 fn zastav_citanie_balika() {
     ZRUSIT_BALIK.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -919,7 +934,7 @@ fn meniny_domova(t: &TabulkyMien, datum: Datum, kalendar: KalendarMien) -> Vec<M
 
 /// Údaje Domova pre tento okamih: hodiny, meniny (A16), zdroje, aplikácie a posledné počasie z vlákna `pocasie`
 /// (pokračovanie doplní A14).
-fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
+pub(crate) fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
     let (datum, cas) = miestny_cas(teraz_unix_ms().div_euclid(1000));
     let usb = !oddiely_usb().is_empty();
     let kalendar =
@@ -8747,7 +8762,8 @@ fn beh(
                     continue;
                 }
                 let zamerany_pred = d.zamerany();
-                let mut akcia = d.udalost(Udalost::Kluc(k_domova.unwrap_or(k)));
+                let robot = k == Kluc::Domov && crate::s3_strazca::robot_merania();
+                let mut akcia = kluc_domova_tv(&mut d, k_domova.unwrap_or(k), robot);
                 // H70 (vlastník 7. 12.: „občas musím dvakrát kliknúť“): kláves bez odozvy na Domove do záznamu –
                 // šípka na okraji, Späť, číslica … (pri ďalšej skúške je vidieť, či prišiel a na ktorom prvku)
                 if akcia == Akcia::Nic {

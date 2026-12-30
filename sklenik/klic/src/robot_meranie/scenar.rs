@@ -264,6 +264,18 @@ pub fn restart() -> Ukon {
     }
 }
 
+/// **H488:** všetky úkony domácnosti za sebou, z každého filmu len 2 min (cesty a požiadavky tie isté).
+fn kratka_skuska(den: i64) -> Vec<Ukon> {
+    let mut v: Vec<Ukon> = (0..super::BLOK_RESTART).flat_map(|b| ukony(b, den)).collect();
+    v.retain(|u| !matches!(u.meno, "prebud" | "pohotovost"));
+    for k in v.iter_mut().flat_map(|u| &mut u.kroky) {
+        if let Krok::Film(p) = k {
+            *p = PlanFilmu::kratko(2);
+        }
+    }
+    v
+}
+
 /// Úkony bloku `blok` (index [`super::BLOKY`]) v deň `den` (dni od 1970 – pojem a žáner sa striedajú). Bloky dňa
 /// začínajú prebudením a končia pohotovosťou.
 pub fn ukony(blok: usize, den: i64) -> Vec<Ukon> {
@@ -437,8 +449,9 @@ pub fn ukony(blok: usize, den: i64) -> Vec<Ukon> {
                 ]),
             },
         ],
-        4 => return vec![restart()],
-        5 => return vec![pohotovost()],
+        super::BLOK_RESTART => return vec![restart()],
+        super::BLOK_NOC => return vec![pohotovost()],
+        super::BLOK_SKUSKA => kratka_skuska(den),
         _ => return Vec::new(),
     };
     v.insert(0, prebud());

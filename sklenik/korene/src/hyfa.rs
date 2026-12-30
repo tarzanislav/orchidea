@@ -37,7 +37,8 @@
 //!
 //! **H334 – Hýfa na diaľku** (`hyfa_krabicky=`): čísla krabičiek zo zoznamu zariadení zberača (`_zariadenia.txt`,
 //! MAC → číslo), pri čísle voliteľne `:sledovanie` (Hýfa len sleduje a hlási – žiadne skúšobné filmy ani scenáre)
-//! alebo `:plna` (predvolené). Zberač z čísla krabičky, ktorá sa pýta, vypočíta [`RezimHyfy`] a pošle ho v pokyne
+//! alebo `:plna` (predvolené); **H488** `:robot` (robot na meranie – typický deň) a `:robot-skuska` (krátka skúška,
+//! asi hodina po zapnutí), aby sa kvôli meraniu nemenila karta krabičky. Zberač z čísla krabičky, ktorá sa pýta, vypočíta [`RezimHyfy`] a pošle ho v pokyne
 //! ([`Pokyn::hyfa_rezim`]); KLÍČ krabičky Hýfu spustí alebo zastaví. Krabička, ktorá v zozname nie je, má Hýfu
 //! vypnutú na diaľku – `hyfa=ano` na karte platí ďalej a **`hyfa=nie` na karte má vždy prednosť** (miestne veto).
 //! Chýba riadok = na diaľku sa nič nezapína (len karta). Chybný riadok sa celý preskočí (bezpečná strana: Hýfa
@@ -253,6 +254,10 @@ pub enum RezimHyfy {
     Sledovanie,
     /// Hýfa beží a smie púšťať skúšobné filmy (v rámci koordinácie zberača)
     Plna,
+    /// **H488:** robot na meranie (ako `robot_meranie=ano` na karte) – typický deň domácnosti v Kinovni
+    Robot,
+    /// **H488:** krátka skúška robota (ako `robot_rozvrh=skuska`) – raz po zapnutí, asi hodina, potom pohotovosť
+    RobotSkuska,
 }
 
 impl RezimHyfy {
@@ -261,6 +266,8 @@ impl RezimHyfy {
             RezimHyfy::Vypnuta => "vypnuta",
             RezimHyfy::Sledovanie => "sledovanie",
             RezimHyfy::Plna => "plna",
+            RezimHyfy::Robot => "robot",
+            RezimHyfy::RobotSkuska => "robot-skuska",
         }
     }
 
@@ -269,6 +276,8 @@ impl RezimHyfy {
             "vypnuta" | "vypnutá" => Some(RezimHyfy::Vypnuta),
             "sledovanie" => Some(RezimHyfy::Sledovanie),
             "plna" | "plná" => Some(RezimHyfy::Plna),
+            "robot" => Some(RezimHyfy::Robot),
+            "robot-skuska" | "robot-skúška" => Some(RezimHyfy::RobotSkuska),
             _ => None,
         }
     }
@@ -868,6 +877,10 @@ mod skusky {
         let n = Nastavenie::z_textu(t);
         assert_eq!(n.prikazy.len(), 3, "{:?}", n.chyby);
         assert_eq!(n.chyby.len(), 2, "{:?}", n.chyby);
+        // H488: robot na meranie na diaľku
+        use RezimHyfy as R;
+        assert_eq!(hyfa_krabicky("05:robot-skuska,03:robot"), Some(vec![(5, R::RobotSkuska), (3, R::Robot)]));
+        assert!([R::Robot, R::RobotSkuska].iter().all(|r| R::z_mena(r.meno()) == Some(*r)));
         assert!(n.chyby[0].contains("plati_od nie je pred plati_do"), "{:?}", n.chyby);
         assert!(n.chyby[1].contains("chybný dátum plati_od"), "{:?}", n.chyby);
         assert_eq!(n.prikazy[0].plati_od, Some(((2026, 12, 21), 480)));
