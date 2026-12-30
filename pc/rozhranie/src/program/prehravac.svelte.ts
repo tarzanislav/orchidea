@@ -75,6 +75,7 @@ export function prehravacProgramu() {
         ...(titulky.length ? [{ nazov: 'Veľkosť titulkov', text: `${app.stav?.titulky_velkost ?? 100} %`, zmen: (o: number) => { const n = Math.max(70, Math.min(160, (app.stav?.titulky_velkost ?? 100) + o * 10)); if (app.stav) app.stav.titulky_velkost = n; void urob('nastav', { kluc: 'titulky_velkost', hodnota: String(n) }) } }] : []),
         ...posunStopy('titulky', 'Titulky neskôr', titulky, 100, 60000, (n) => `${(n / 1000).toLocaleString('sk')} s`), ...posunStopy('zvuk', 'Zvuk neskôr', zvuky, 50, 2000, (n) => `${n} ms`),
       ],
+      prepinace: [{ id: 'vyrovnat', nazov: 'Vyrovnať hlasitosť', opis: 'Tiché dialógy hlasnejšie, výbuchy tichšie', je: s.vyrovnanie, zmen: (ano) => hra.posli('vyrovnanie', { ano }), kde: 'zvuk' }],
       volby: [
         { id: 'pomer', nazov: 'Obraz', moznosti: POMERY, vybrane: s.pomer, zmen: (x) => hra.posli('pomer', { hodnota: x }) },
         { id: 'vypnut', nazov: vypnut?.zostava_min ? `Vypnúť prehrávanie, o ${trvanie(vypnut.zostava_min)}` : 'Vypnúť prehrávanie', vybrane: !vypnut ? '' : vypnut.po_dieli ? 'diel' : vypnutie, moznosti: [{ id: '', text: 'Nevypínať' }, ...(diel ? [{ id: 'diel', text: 'Po tomto diele' }] : []), ...CASY.map(([id, text]) => ({ id, text }))],

@@ -4,7 +4,8 @@ import { stavStahovania, type Karta, type Kategoria } from '../komponenty/kostra
 import type { DruhVod } from './most'
 import { MOJ, S_ARCHIVOM, VSETKY, vyber } from './stanice.svelte'
 import { CASTI, app, castStranky, chod, otvorCast, type Stranka } from './stav.svelte'
-import { hladajTitul, mojeTituly, pocetVod, vod, vyberKategoriu } from './vod.svelte'
+import { hladanie } from './hladanie.svelte'
+import { mojeTituly, pocetVod, vod, vyberKategoriu } from './vod.svelte'
 /* Skutočné údaje pre spoločnú kostru okna (src/komponenty/Kostra.svelte). */
 export const karty = (): Karta[] => CASTI.map((c) => ({ id: c.id, text: c.text, ikona: c.ikona, je: castStranky(app.stranka) === c, otvor: () => otvorCast(c) }))
 export const vrade = () => (app.stav?.v_rade ?? 0) + (app.stav?.navrh ?? 0)
@@ -12,7 +13,7 @@ const druhStranky = (s: Stranka): DruhVod | null => (s === 'filmy' ? 'film' : s 
 
 function kategorie(druh: DruhVod | null): Kategoria[] {
   if (druh) {
-    const k = vod[druh], je = (id: string | null, m: string | null = null) => !k.hladat.trim() && k.kategoria === id && k.moje === m
+    const k = vod[druh], je = (id: string | null, m: string | null = null) => k.kategoria === id && k.moje === m
     return [
       { id: '~vsetky', text: 'Všetky', pocet: k.kategorie?.vsetky ?? null, je: je(null), vyber: () => vyberKategoriu(druh, {}) },
       ...mojeTituly(druh).map(([id, text, pocet]) => ({ id: `~${id}`, text, pocet, je: je(null, id), vyber: () => vyberKategoriu(druh, { moje: id }) })),
@@ -20,7 +21,7 @@ function kategorie(druh: DruhVod | null): Kategoria[] {
     ]
   }
   if ((app.stranka !== 'program' && app.stranka !== 'ziva') || !app.stanice.length) return []
-  const p = (id: string, text: string, pocet: number): Kategoria => ({ id, text, pocet, je: !vyber.hladat && vyber.skupina === id, vyber: () => vyber.vyber(id) })
+  const p = (id: string, text: string, pocet: number): Kategoria => ({ id, text, pocet, je: vyber.skupina === id, vyber: () => vyber.vyber(id) })
   return [
     ...(vyber.bez ? [] : [{ ...p(MOJ, 'Môj program', vyber.moje.length), uprav: { text: 'Zostaviť Môj program', urob: () => chod('mojprogram') } }]), p(VSETKY, 'Všetky', app.stanice.length),
     ...(vyber.bez ? [] : [p(S_ARCHIVOM, 'S archívom', app.stanice.filter((s) => s.archiv > 0).length)]),
@@ -36,11 +37,9 @@ export function bok(): ComponentProps<typeof Bok> | undefined {
   /* Bez IPTV nie sú filmy, Môj program ani čo prehrávať. */
   const ma = (s: Stranka) => (druhStranky(s) ? !!app.stav?.vod : s === 'oblubene' || s === 'historia' ? !!app.stav?.ucet : true)
   const stranky = c.stranky.filter(([id]) => ma(id))
-  /* Stanice sa hľadajú v TV programe a v Živej TV; z iných stránok sa po prvom písmene otvorí Živá TV. */
-  const hladajStanicu = (t: string) => { vyber.hladat = t; if (t && app.stranka !== 'ziva' && app.stranka !== 'program') chod('ziva') }
   return {
     popis: `Ponuka ${c.text}`,
-    hladanie: druh ? { popis: druh === 'film' ? 'Hľadať film' : 'Hľadať seriál', text: vod[druh].text, zmen: (t) => hladajTitul(druh, t), potvrd: () => hladajTitul(druh, vod[druh].text, true) } : { popis: 'Hľadať stanicu', text: vyber.hladat, zmen: hladajStanicu },
+    hladanie: { popis: app.stav?.vod ? 'Hľadať v televízii' : 'Hľadať stanicu', text: app.hladane, zmen: hladanie.zmen, potvrd: hladanie.potvrd },
     casti: [...new Set(stranky.map((s) => s[3]))].map((nadpis) => ({ nadpis, polozky: stranky.filter((s) => s[3] === nadpis).map(([id, text, ikona]) => ({ id, text, ikona, pocet: pocet(id), je: app.stranka === id || (id === 'program' && app.stranka === 'mojprogram'), otvor: () => chod(id) })) })),
     kategorie: kategorie(druh),
     stav: stavStahovania({ bezi: bezia.length, mbs: bezia.reduce((a, u) => a + u.bajtov_s, 0) / 1e6, podiel: bezia.length ? bezia.reduce((a, u) => a + (u.podiel ?? 0), 0) / bezia.length : 0, caka: ulohy.filter((u) => u.stav === 'caka' || u.stav === 'pozastavena').length, front: app.stahovanie?.navrh.length }),

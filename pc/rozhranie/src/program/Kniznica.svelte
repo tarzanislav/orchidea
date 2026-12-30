@@ -17,8 +17,8 @@
   let { druh }: { druh: DruhVod } = $props()
   const k = $derived(vod[druh])
   const film = $derived(druh === 'film')
-  const vsetko = $derived(!k.hladat.trim() && !k.moje && !k.kategoria)
-  const nadpis = $derived(k.hladat.trim() ? `Nájdené pre „${k.hladat.trim()}“` : ((k.moje ? mojeTituly(druh).find(([id]) => id === k.moje)?.[1] : k.kategorie?.kategorie.find((x) => x.id === k.kategoria)?.meno) ?? (film ? 'Filmy' : 'Seriály')))
+  const vsetko = $derived(!k.moje && !k.kategoria)
+  const nadpis = $derived((k.moje ? mojeTituly(druh).find(([id]) => id === k.moje)?.[1] : k.kategorie?.kategorie.find((x) => x.id === k.kategoria)?.meno) ?? (film ? 'Filmy' : 'Seriály'))
   const rozpozerane = $derived(vsetko ? k.rozpozerane : [])
   let mriezka: Mriezka | undefined = $state()
   let koren: HTMLElement | undefined = $state()
@@ -48,7 +48,7 @@
   /* Nový výber začína hore. */
   let vyber = ''
   $effect(() => {
-    const v = JSON.stringify([k.kategoria, k.moje, k.hladat, k.radenie])
+    const v = JSON.stringify([k.kategoria, k.moje, k.radenie])
     if (vyber && v !== vyber) plocha?.scrollTo(0, 0)
     vyber = v
   })
@@ -91,7 +91,6 @@
       {:else if app.stav?.bez_spojenia}<PrazdneMiesto ikona="pozor" kresba="bez-internetu" nadpis="Server neodpovedá" text="Skontroluj internet, skúšam sa pripojiť znova." />
       {:else if k.chyba}<PrazdneMiesto ikona="pozor" kresba="bez-internetu" nadpis={film ? 'Filmy sa nenačítali' : 'Seriály sa nenačítali'} text={k.chyba}><button class="tl" onclick={() => { void nacitajKategorie(druh, true); vyberZ(druh, {}, true) }}>Skúsiť znova</button></PrazdneMiesto>
       {:else if k.celkom === null || k.nacitava}<PrazdneMiesto ikona="film" kresba="nacitavam-program" nadpis={`Načítavam ${film ? 'filmy' : 'seriály'} …`} caka />
-      {:else if k.hladat.trim()}<PrazdneMiesto ikona="hladat" kresba="nic-sa-nenaslo" nadpis={`Taký ${film ? 'film' : 'seriál'} tu nie je`} text="Skús kratšie slovo."><button class="tl" onclick={() => vyberKategoriu(druh, {})}>Zobraziť všetko</button></PrazdneMiesto>
       {:else}<PrazdneMiesto ikona="hviezda" kresba="prazdny-stol" nadpis="Tu zatiaľ nič nie je">{#if !vsetko}<button class="tl" onclick={() => vyberKategoriu(druh, {})}>Zobraziť všetko</button>{/if}</PrazdneMiesto>{/if}
     </div>
   {/if}

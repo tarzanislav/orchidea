@@ -77,7 +77,7 @@ export function modelTv() {
   const odporucana = (o: Odporucana) => relaciaTv((o.kluc && podla.get(o.kluc)) || { ...stanicaTv({ kluc: `~${o.stanica}`, meno: o.stanica ?? 'Stanica nie je v zozname', archiv: 0, kategoria: null }, kategorie), logo: undefined, pod: '' }, o.relacia, o.den)
   const zostavy = $derived(app.odporucania.map((z): ZostavaTv => ({ id: z.id, nazov: NAZVY[z.id], relacie: z.relacie.map((o) => ({ r: odporucana(o), preco: [o.chod && CHODY[o.chod], o.preco && DOVODY[o.preco]].filter(Boolean).join(' · ') })) })).filter((z) => z.relacie.length))
   const m: ModelTv = {
-    get kluc() { return `${vyber.skupina} ${vyber.hladat}` }, get den() { return String(app.den) },
+    get kluc() { return vyber.skupina }, get den() { return String(app.den) },
     get stanice() { return stanice }, relacie: (s) => relacie.get(s.id) ?? null, strop: STROP,
     hrajStanicu: vyber.bez ? undefined : (s) => hrajStanicu(s),
     vidno(id) { if (id.join() !== app.viditelne.join()) { app.viditelne = id; void obnov() } },
