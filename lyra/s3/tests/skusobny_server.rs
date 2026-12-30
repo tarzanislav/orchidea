@@ -1102,15 +1102,49 @@ fn opatovne_pouzitie_obnovovacieho_tokenu_odhlasi() {
     assert!(matches!(k.domov(), Err(Chyba::Nesparovane)));
     assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY", "R-ZRUS"]);
 
-    // 502 bez Retry-After – neisté (sprostredkovateľ mohol požiadavku odovzdať), token sa už nepošle
-    server.stav().pretazenie.push((502, None));
-    let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R-502"));
+    // iné 5xx bez Retry-After (501) – neisté, token sa už nepošle
+    server.stav().pretazenie.push((501, None));
+    let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R-501"));
     let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
     let e = k.domov().unwrap_err();
-    assert!(matches!(e, Chyba::Odhlasene(Some(_))) && e.stav() == Some(502), "{e:?}");
+    assert!(matches!(e, Chyba::Odhlasene(Some(_))) && e.stav() == Some(501), "{e:?}");
     assert_eq!(p.tokeny(), None);
     assert!(matches!(k.obnov(), Err(Chyba::Nesparovane)));
-    assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY", "R-ZRUS", "R-502"]);
+    assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY", "R-ZRUS", "R-501"]);
+}
+
+/// H493: server sa reštartuje a sprostredkovateľ pred ním odpovedá 502 – jedna taká odpoveď na obnovu tokenu nesmie
+/// zariadenie odhlásiť (krabička aj počítač by potrebovali nové párovanie).
+#[test]
+fn restart_servera_pri_obnove_neodhlasi() {
+    for stav in [500, 502, 504] {
+        let server = spusti();
+        server.stav().obnovovaci = "R5".into();
+        server.stav().pretazenie.push((stav, None));
+        let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R5"));
+        let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+        let e = k.domov().unwrap_err();
+        assert!(matches!(e, Chyba::Server(_)) && e.stav() == Some(stav), "{e:?}");
+        assert_eq!(p.tokeny(), Some(tokeny("STARY-A", "R5")), "token platí, značka zrušená");
+        assert_eq!(k.dovod_odhlasenia(), None);
+        // ďalší pokus až po odklade, server sa nezahltí
+        assert!(matches!(k.domov(), Err(Chyba::Odlozene(o)) if o <= Duration::from_secs(5)));
+        assert_eq!(server.stav().prijate_obnovovacie, ["R5"]);
+        // nový klient (ďalšie spustenie programu) odklad nepozná a obnova prejde
+        let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+        assert_eq!(k.domov().unwrap().bloky.len(), 2);
+        assert_eq!(p.tokeny(), Some(tokeny("A1", "R1")));
+
+        // ak server obnovu predsa stihol, povie to pri ďalšom pokuse a až vtedy sa zariadenie odhlási
+        let server = spusti();
+        server.stav().pouzite.push("R0".into());
+        server.stav().pretazenie.push((stav, None));
+        let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R0"));
+        let k = |p: &PametTokenov| Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+        assert!(matches!(k(&p).domov(), Err(Chyba::Server(_))));
+        assert!(matches!(k(&p).domov(), Err(Chyba::Odhlasene(Some(_)))));
+        assert_eq!(p.tokeny(), None);
+    }
 }
 
 #[test]

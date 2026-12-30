@@ -38,7 +38,7 @@ pub const PLATFORMA: &str = "linux";
 pub const NAJVIAC_BAJTOV_JSON: usize = 16 << 20;
 /// Najväčšie čítané telo chybovej odpovede.
 const NAJVIAC_BAJTOV_CHYBY: usize = 64 << 10;
-/// Prvý odklad obnovy tokenov po odpovedi 429 alebo 503 bez `Retry-After` (potom dvojnásobok).
+/// Prvý odklad obnovy tokenov po odpovedi 429, 500, 502, 503 alebo 504 bez `Retry-After` (potom dvojnásobok).
 const PRVY_ODKLAD: Duration = Duration::from_secs(5);
 /// Najdlhší odklad obnovy bez `Retry-After`.
 const NAJDLHSI_ODKLAD: Duration = Duration::from_secs(300);
@@ -438,8 +438,8 @@ pub enum DovodOdhlasenia {
     /// v úložisku značka „obnova odoslaná“ bez uloženej odpovede – program (tento po štarte alebo iný klient)
     /// skončil uprostred obnovy; token sa už nepošle
     Znacka,
-    /// odpoveď na obnovu sa stratila, je nečitateľná alebo neistá (5xx bez `Retry-After`) – token je minutý alebo
-    /// neznámy
+    /// odpoveď na obnovu sa stratila, je nečitateľná alebo neistá (iné 5xx než 500, 502, 503 a 504, bez
+    /// `Retry-After`) – token je minutý alebo neznámy
     StratenaOdpoved,
     /// server obnovovací token odmietol (4xx) – kód problému (`refresh_token_reused` …), ak ho server dal
     ServerOdmietol(Option<String>),
@@ -507,9 +507,9 @@ enum VUlozisku {
 /// **Tokeny:** prístupový token ide v poli `Authorization: Bearer`; pri odpovedi 401 klient raz obnoví tokeny
 /// a požiadavku raz zopakuje. Obnova: (1) trvalá značka „obnova odoslaná“, (2) odoslanie obnovovacieho tokenu,
 /// (3) nová dvojica sa **uloží skôr, ako sa použije**. Výsledok obnovy:
-/// - spojenie sa nenadviazalo, alebo server odpovedal 429, 503 či iným 5xx s `Retry-After` (požiadavku
-///   nespracoval) → starý token platí ďalej; po 429 a 5xx sa ďalšia obnova odloží ([`Chyba::Odlozene`]) podľa
-///   `Retry-After`, inak 5 s, 10 s … najviac 5 min,
+/// - spojenie sa nenadviazalo, alebo server odpovedal 429, 500, 502, 503, 504 či iným 5xx s `Retry-After`
+///   (požiadavku nespracoval) → starý token platí ďalej; po 429 a 5xx sa ďalšia obnova odloží
+///   ([`Chyba::Odlozene`]) podľa `Retry-After`, inak 5 s, 10 s … najviac 5 min,
 /// - odpoveď sa stratila (spojenie spadlo po odoslaní) alebo je neistá (iné 5xx) → token je minutý alebo
 ///   neznámy: nikdy sa nepošle znova (ani po páde programu – značka), tokeny sa zabudnú a treba nové párovanie
 ///   ([`Chyba::Odhlasene`]) – radšej to ako odhlásenie celého zariadenia serverom,
@@ -959,8 +959,10 @@ impl Klient {
         };
         let stav = o.stav();
         let retry_after = o.hlavicka.pole("retry-after").is_some();
-        if stav == 429 || stav == 503 || (stav >= 500 && retry_after) {
-            // server požiadavku nespracoval (RFC 6585 4, RFC 9110 15.6.4 a 10.2.3) – token platí, skúsiť neskôr
+        if matches!(stav, 429 | 500 | 502 | 503 | 504) || (stav >= 500 && retry_after) {
+            // server požiadavku nespracoval (RFC 6585 4, RFC 9110 15.6.4 a 10.2.3) – token platí, skúsiť neskôr.
+            // H493: aj 500, 502 a 504 bez Retry-After (reštart servera za sprostredkovateľom). Ak ju predsa spracoval,
+            // na starý token odpovie 4xx a zariadenie sa odhlási vtedy – horšie než odhlásiť hneď to nie je
             let p = o.problem();
             let cakaj = match p.opakovat_po_s {
                 Some(s) => Duration::from_secs(s).min(NAJDLHSI_RETRY_AFTER),
