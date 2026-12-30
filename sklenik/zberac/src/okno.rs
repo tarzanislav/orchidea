@@ -35,6 +35,7 @@ use crate::grafy;
 use crate::namaha;
 use crate::prehlad::{self, Sledovany};
 use orchidea_pismo::Farba;
+use sklenik_merania::okno_zberaca;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -484,39 +485,6 @@ unsafe extern "system" {
     ) -> isize;
 }
 
-/// Dialóg „Uložiť ako“ (comdlg32, OPENFILENAMEW) – export zostáv (vlastník 29. 11.: export do PDF, Excelu, Wordu).
-#[repr(C)]
-struct OpenFileNameW {
-    velkost: u32,
-    vlastnik: Hwnd,
-    instancia: isize,
-    filter: *const u16,
-    vlastny_filter: *mut u16,
-    max_vlastny: u32,
-    index_filtra: u32,
-    subor: *mut u16,
-    max_subor: u32,
-    nazov_suboru: *mut u16,
-    max_nazov: u32,
-    pociatocny: *const u16,
-    nadpis: *const u16,
-    priznaky: u32,
-    posun_suboru: u16,
-    posun_pripony: u16,
-    pripona: *const u16,
-    data: isize,
-    hak: *const std::ffi::c_void,
-    sablona: *const u16,
-    rezerva_ptr: *mut std::ffi::c_void,
-    rezerva: u32,
-    priznaky_ex: u32,
-}
-
-#[link(name = "comdlg32")]
-unsafe extern "system" {
-    fn GetSaveFileNameW(o: *mut OpenFileNameW) -> i32;
-}
-
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetModuleHandleW(meno: *const u16) -> isize;
@@ -732,7 +700,7 @@ const SM_CXSMICON: i32 = 49;
 // prvky okna – stále viditeľné
 const ID_PAS_TEXT: i32 = 101;
 const ID_PAS_RADA: i32 = 102;
-const ID_PAS_TLACIDLO: i32 = 103;
+const ID_PAS_TLACIDLO: i32 = okno_zberaca::TLACIDLO_NAINSTALOVAT;
 const ID_STAV: i32 = 104;
 const ID_TEMA_TMAVA: i32 = 106;
 const ID_TEMA_SVETLA: i32 = 107;
@@ -922,7 +890,7 @@ const KARTA_SERVER: usize = 5;
 const KARTA_DENNIK: usize = 6;
 
 /// Trieda hlavného okna (podľa nej druhé spustenie nájde bežiaci zberač).
-const TRIEDA: &str = "OrchideaZberacOkno";
+const TRIEDA: &str = okno_zberaca::TRIEDA;
 const TRIEDA_PRIECINKA: &str = "OrchideaZberacPriecinok";
 const TRIEDA_SLEDOVANIA: &str = "OrchideaZberacSledovanie";
 const TRIEDA_GRAFU: &str = "OrchideaZberacGraf";
@@ -3956,6 +3924,21 @@ fn ukonci(hwnd: Hwnd) {
     }
 }
 
+/// Povel z okna zberača v programe ORCHIDEA pre Windows (H491): ukončiť s otázkou ako z ponuky ikony, alebo hneď
+/// (program zberač znova spustí s iným priečinkom meraní). Odpoveď je verzia povelov.
+fn povel(hwnd: Hwnd, co: usize) -> isize {
+    match co {
+        okno_zberaca::POVEL_UKONCIT => ukonci(hwnd),
+        okno_zberaca::POVEL_UKONCIT_HNED => {
+            s_stavom(odober_ikonu);
+            // SAFETY: naše okno – WM_DESTROY ukončí slučku správ.
+            unsafe { DestroyWindow(hwnd) };
+        }
+        _ => {}
+    }
+    okno_zberaca::POVELY
+}
+
 // ---------------------------------------------------------------- príkazy
 
 /// Uloží spotrebu z poľa okna; vráti uložený riadok alebo chybu pre používateľa.
@@ -3978,54 +3961,13 @@ fn exportuj(hwnd: Hwnd, koren: &Path) {
         ("Webová stránka (*.html)", "html"),
         ("CSV – tabuľka (*.csv)", "csv"),
     ];
-    let mut filter: Vec<u16> = Vec::new();
-    for (popis, pripona) in FORMATY {
-        filter.extend(popis.encode_utf16().chain([0]));
-        filter.extend(format!("*.{pripona}").encode_utf16().chain([0]));
-    }
-    filter.push(0);
     let c = prehlad::miestny(prehlad::teraz_s());
-    let mut buf = [0u16; 1024];
-    let predvolene: Vec<u16> =
-        format!("ORCHIDEA merania {}-{:02}-{:02}.pdf", c.0, c.1, c.2).encode_utf16().collect();
-    buf[..predvolene.len()].copy_from_slice(&predvolene);
-    let (nadpis, pripona) = (w("Exportovať zostavu meraní"), w("pdf"));
-    let mut o = OpenFileNameW {
-        velkost: std::mem::size_of::<OpenFileNameW>() as u32,
-        vlastnik: hwnd,
-        instancia: 0,
-        filter: filter.as_ptr(),
-        vlastny_filter: std::ptr::null_mut(),
-        max_vlastny: 0,
-        index_filtra: 1,
-        subor: buf.as_mut_ptr(),
-        max_subor: buf.len() as u32,
-        nazov_suboru: std::ptr::null_mut(),
-        max_nazov: 0,
-        pociatocny: std::ptr::null(),
-        nadpis: nadpis.as_ptr(),
-        // prepísať len so súhlasom, bez „len na čítanie“, nemeniť aktuálny priečinok, cesta musí byť, nový vzhľad
-        priznaky: 0x2 | 0x4 | 0x8 | 0x800 | 0x8_0000,
-        posun_suboru: 0,
-        posun_pripony: 0,
-        pripona: pripona.as_ptr(),
-        data: 0,
-        hak: std::ptr::null(),
-        sablona: std::ptr::null(),
-        rezerva_ptr: std::ptr::null_mut(),
-        rezerva: 0,
-        priznaky_ex: 0,
-    };
+    let predvolene = format!("ORCHIDEA merania {}-{:02}-{:02}.pdf", c.0, c.1, c.2);
     // H25: počas výberu súboru a ukladania zostavy sa zberač sám neaktualizuje
     let _dialog = crate::aktualizacia::OtvorenyDialog::novy();
-    // SAFETY: štruktúra a vyrovnávacie pamäte žijú počas modálneho dialógu.
-    if unsafe { GetSaveFileNameW(&mut o) } == 0 {
-        return;
-    }
-    let n = buf.iter().position(|&z| z == 0).unwrap_or(buf.len());
-    let mut ciel = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+    let vybrane = okno_zberaca::uloz_ako(hwnd, "Exportovať zostavu meraní", &predvolene, &FORMATY);
+    let Some((mut ciel, i)) = vybrane else { return };
     if Format::z_cesty(&ciel).is_none() {
-        let i = (o.index_filtra.max(1) as usize - 1).min(FORMATY.len() - 1);
         let mut s = ciel.into_os_string();
         s.push(format!(".{}", FORMATY[i].1));
         ciel = PathBuf::from(s);
@@ -4267,6 +4209,7 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
             s_stavom(ukaz);
             0
         }
+        okno_zberaca::SPRAVA_POVELU => povel(hwnd, wp),
         WM_SKUSKA => {
             skuska(hwnd);
             0

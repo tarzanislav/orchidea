@@ -1,0 +1,23 @@
+[package]
+name = "sklenik-merania"
+description = "Čítanie priečinka meraní ORCHIDEA OS – denníky, merania, aktualizácie, námaha servera, počasie a nastavenie služby sledovania; spoločné pre zberač meraní a pre okno zberača v programe ORCHIDEA pre Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# schopnosť (vrstva 2) ako zberač, z ktorého je vyčlenená: len číta, čo zberač zapísal
+vrstva = 2
+
+[dependencies]
+orchidea-pomocky.workspace = true
+orchidea-siet.workspace = true
+sklenik-korene.workspace = true
+# overenie osobného tokenu služby sledovania pozretého (GET /auth/me)
+lyra-pozrete.workspace = true
+
+[lints]
+workspace = true

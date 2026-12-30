@@ -19,6 +19,8 @@ path = "src/main.rs"
 [dependencies]
 orchidea-pomocky.workspace = true
 sklenik-korene.workspace = true
+# čítanie priečinka meraní – spoločné s oknom zberača v programe ORCHIDEA pre Windows (H491)
+sklenik-merania.workspace = true
 orchidea-siet.workspace = true
 # A272: SHA-256 obrazov kariet z vydaní GitHub (vlastný kód)
 orchidea-kryptografia.workspace = true

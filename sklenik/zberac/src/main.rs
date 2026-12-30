@@ -41,9 +41,6 @@ mod aktualizacia;
 mod chyby;
 // H162: meno a ikona dlaždíc S2 a S3 na Domove z priečinka `_domov` – balík PC → server → krabičky
 mod domov;
-// H91: karta Prehľad – ako krabička naozaj beží (súhrn denníka servera po krabičkách)
-#[cfg(any(windows, test))]
-mod beh;
 mod export;
 #[cfg(any(windows, test))]
 mod farby;
@@ -54,14 +51,11 @@ mod hlasenia;
 // H306: merač internetu domácnosti, HYFA.TXT a koordinácia Hýfy (SIET_INTERNET_*)
 mod internet;
 // H477: hlásenia problému z krabičiek v domácej sieti (text a fotka do `_problemy`)
-#[cfg(any(windows, test))]
-mod namaha;
 mod nasadenie;
 #[cfg(windows)]
 mod okno;
 mod pocasie;
 mod podpis;
-mod prehlad;
 mod problemy;
 mod siet;
 mod sklad;
@@ -97,6 +91,14 @@ mod rozvrh;
 mod robot;
 mod zoznam;
 
+// čítanie priečinka meraní je v spoločnej knižnici – to isté číta okno zberača v programe ORCHIDEA pre Windows
+#[cfg(any(not(windows), test))]
+use sklenik_merania::cas::stredoeuropsky_posun_s;
+use sklenik_merania::cas::{dni_od_1970, unix_s, z_unix};
+use sklenik_merania::prehlad;
+#[cfg(windows)]
+use sklenik_merania::{beh, namaha};
+
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -114,48 +116,10 @@ fn cas() -> sklad::Cas {
     }
 }
 
-#[cfg_attr(windows, allow(dead_code))]
-fn unix_s() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-/// Posun stredoeurópskeho času voči UTC (s): SEČ +1 h, letný čas SELČ +2 h od poslednej nedele v marci 1:00 UTC do
-/// poslednej nedele v októbri 1:00 UTC (smernica 2000/84/ES). Hodiny pred nastavením zo siete (rok 1970) bez posunu.
-#[cfg_attr(windows, allow(dead_code))]
-fn stredoeuropsky_posun_s(s: u64) -> u64 {
-    let (r, ..) = z_unix(s);
-    if r < 2000 {
-        return 0;
-    }
-    // posledná nedeľa mesiaca m (31 dní) o 1:00 UTC v sekundách od 1970
-    let posledna_nedela = |m: u32| -> u64 {
-        let d31 = dni_od_1970(r, m, 31);
-        let den_tyzdna = (d31 + 4).rem_euclid(7); // 1. 1. 1970 bol štvrtok (4), nedeľa = 0
-        ((d31 - den_tyzdna) * 86_400 + 3600) as u64
-    };
-    if s >= posledna_nedela(3) && s < posledna_nedela(10) { 7200 } else { 3600 }
-}
-
-/// Počet dní od 1. 1. 1970 (algoritmus H. Hinnanta „days from civil“).
-#[cfg_attr(windows, allow(dead_code))]
-fn dni_od_1970(r: i32, m: u32, d: u32) -> i64 {
-    orchidea_pomocky::datum::dni_z_datumu(i64::from(r), m, d)
-}
-
 /// Čas UTC zo systémových hodín (skúšky).
 #[cfg_attr(not(test), allow(dead_code))]
 fn utc() -> sklad::Cas {
     z_unix(unix_s())
-}
-
-/// Občiansky dátum a čas zo sekúnd od 1970.
-#[cfg_attr(windows, allow(dead_code))]
-fn z_unix(s: u64) -> sklad::Cas {
-    let (dni, sek) = ((s / 86_400) as i64, s % 86_400);
-    // občiansky dátum z počtu dní (spoločný balík pomôcok, H423)
-    let (r, m, d) = orchidea_pomocky::datum::datum_z_dni(dni);
-    let r = r as i32;
-    (r, m, d, (sek / 3600) as u32, (sek / 60 % 60) as u32, (sek % 60) as u32)
 }
 
 #[cfg(windows)]
@@ -189,7 +153,7 @@ mod windows {
 }
 
 /// R266: denník zberača v priečinku MERANIA – každý riadok okna aj s dátumom, priebežne (relácia A ho číta).
-const DENNIK: &str = "_dennik-zberaca.txt";
+const DENNIK: &str = sklenik_merania::subory::DENNIK_ZBERACA;
 /// Pri tejto veľkosti sa denník premenuje na `_dennik-zberaca-RRRR-MM-DD_HH-MM-SS.txt` a začne sa nový.
 /// **H327:** starší denník sa **nikdy nemaže** (v priečinku meraní sa nič nemaže) – predtým ostával len jeden
 /// `_dennik-zberaca-stary.txt` a každý ďalší presun zmazal ten predošlý.

@@ -19,11 +19,9 @@
 //! Každý údaj má značku **dobré / pozor / zlé** ([`Znacka`]); hranice sú v konštantách tohto modulu, teplota podľa
 //! teplotného profilu krabičky ([`profil`] – rovnaký ako strážca KLÍČA: TV krabičky cieľ 55 °C, strop 65 °C).
 
-#![cfg_attr(not(windows), allow(dead_code))]
-
+use crate::cas::Cas;
 use crate::farby::Ton;
 use crate::prehlad::{self, Den};
-use crate::sklad::Cas;
 use crate::zoznam::Zariadenie;
 use std::collections::HashMap;
 
@@ -719,12 +717,18 @@ pub struct StavKrabicky {
 }
 
 impl StavKrabicky {
+    /// Krabička bez jediného riadku (meno „02 X96 Max Plus“ zo zoznamu zariadení).
+    pub fn nova(meno: String) -> StavKrabicky {
+        StavKrabicky { cislo: prehlad::cislo_zariadenia(&meno), meno, ..StavKrabicky::default() }
+    }
+
     /// Posledné začaté prehrávanie (skúška A6 alebo z Domova).
     fn posledne(&mut self) -> Option<&mut Prehravanie> {
         if self.posledna_a6 { self.skuska_a6.as_mut() } else { self.prehravanie.as_mut() }
     }
 
-    fn pridaj(&mut self, cas: Cas, u: Udalost) {
+    /// Pripočíta udalosť ďalšieho riadku denníka (riadky idú od najstaršieho).
+    pub fn pridaj(&mut self, cas: Cas, u: Udalost) {
         let hra = if self.posledna_a6 { self.skuska_a6.as_mut() } else { self.prehravanie.as_mut() }
             .filter(|p| p.koniec.is_none());
         match u {
@@ -846,11 +850,7 @@ pub fn suhrn(dennik: &str, zoznam: &[Zariadenie]) -> Vec<StavKrabicky> {
         };
         let Some(u) = udalost(hlasenie) else { continue };
         let meno = mena.entry(kto).or_insert_with(|| prehlad::meno_krabicky(kto, zoznam)).clone();
-        let k = m.entry(meno.clone()).or_insert_with(|| StavKrabicky {
-            cislo: prehlad::cislo_zariadenia(&meno),
-            meno,
-            ..StavKrabicky::default()
-        });
+        let k = m.entry(meno.clone()).or_insert_with(|| StavKrabicky::nova(meno));
         k.pridaj(cas, u);
     }
     let mut v: Vec<StavKrabicky> = m.into_values().collect();

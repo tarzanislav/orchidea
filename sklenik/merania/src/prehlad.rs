@@ -7,9 +7,7 @@
 //!
 //! Čas sa počíta ako v zberači: stredoeurópsky (SEČ, letný SELČ) zo sekúnd od 1970.
 
-#![cfg_attr(not(windows), allow(dead_code))]
-
-use crate::sklad::Cas;
+use crate::cas::Cas;
 use crate::zoznam::Zariadenie;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -33,12 +31,12 @@ pub const TICHO_MIN: u64 = 15;
 
 /// Sekundy od 1970 teraz.
 pub fn teraz_s() -> u64 {
-    crate::unix_s()
+    crate::cas::unix_s()
 }
 
 /// Miestny čas (SEČ/SELČ ako zberač) zo sekúnd od 1970.
 pub fn miestny(s: u64) -> Cas {
-    crate::z_unix(s + crate::stredoeuropsky_posun_s(s))
+    crate::cas::z_unix(s + crate::cas::stredoeuropsky_posun_s(s))
 }
 
 pub fn den(c: Cas) -> Den {
@@ -47,7 +45,10 @@ pub fn den(c: Cas) -> Den {
 
 /// Sekundy od 1970 „ako keby“ miestny čas bol UTC – len na porovnanie a zoradenie dvoch miestnych časov.
 pub fn poradie(c: Cas) -> i64 {
-    crate::dni_od_1970(c.0, c.1, c.2) * 86_400 + i64::from(c.3) * 3600 + i64::from(c.4) * 60 + i64::from(c.5)
+    crate::cas::dni_od_1970(c.0, c.1, c.2) * 86_400
+        + i64::from(c.3) * 3600
+        + i64::from(c.4) * 60
+        + i64::from(c.5)
 }
 
 /// „13:05“ dnes, inak „28. 11. 13:05“ (iný rok aj s rokom).
@@ -140,7 +141,8 @@ pub fn posledne_spustenie(dennik: &str) -> Option<(Option<Cas>, String)> {
     })
 }
 
-fn verzia_spustenia(t: &str) -> Option<String> {
+/// Verzia z riadku „zberač spustený · verzia 0.1.0 · 1c0d2d9 · …“.
+pub fn verzia_spustenia(t: &str) -> Option<String> {
     let r = t.strip_prefix("zberač spustený · verzia ")?;
     let mut casti = r.split(" · ");
     let cislo = casti.next()?;
@@ -305,13 +307,17 @@ thread_local! {
 pub fn rozober_verzie(text: &str) -> Vec<(String, u64)> {
     text.lines()
         .filter(|r| !r.trim_start().starts_with('#'))
-        .filter_map(|r| {
-            let mut c = r.split('|').map(str::trim);
-            let odtlacok = c.next().filter(|o| o.len() >= 7 && o.chars().all(|z| z.is_ascii_hexdigit()))?;
-            let cas = c.next()?.parse::<u64>().ok().filter(|&s| s > 0)?;
-            Some((odtlacok.to_ascii_lowercase(), cas))
-        })
+        .filter_map(riadok_verzie)
+        .map(|(odtlacok, cas, _)| (odtlacok, cas))
         .collect()
+}
+
+/// Riadok `_verzie.txt` → (odtlačok, čas zostavenia, druh balíka); chybný `None`.
+pub fn riadok_verzie(r: &str) -> Option<(String, u64, &str)> {
+    let mut c = r.split('|').map(str::trim);
+    let odtlacok = c.next().filter(|o| o.len() >= 7 && o.chars().all(|z| z.is_ascii_hexdigit()))?;
+    let cas = c.next()?.parse::<u64>().ok().filter(|&s| s > 0)?;
+    Some((odtlacok.to_ascii_lowercase(), cas, c.next().unwrap_or("")))
 }
 
 /// Nastaví verzie okna z textu `_verzie.txt`; `vlastna` – odtlačok a čas zostavenia tohto zberača (ak je známy).
@@ -467,8 +473,8 @@ fn prve_slovo(t: &str) -> Option<&str> {
     t.split_whitespace().next()
 }
 
-/// Udalosť z textu riadku denníka (bez času).
-fn udalost(t: &str, zoznam: &[Zariadenie]) -> Option<Aktualizacia> {
+/// Udalosť aktualizácie z textu riadku denníka (bez času).
+pub fn udalost(t: &str, zoznam: &[Zariadenie]) -> Option<Aktualizacia> {
     use StavAktualizacie as S;
     let nova = |kto: &str, z: &str, na: &str, stav, poznamka: &str| Aktualizacia {
         cas: (1970, 1, 1, 0, 0, 0),
@@ -1338,13 +1344,13 @@ pub fn riadok_spotreby(c: Cas, n: u8) -> String {
 /// Pripíše riadok spotreby do `_spotreba-limitu.txt` v koreni priečinka MERANIA (súbor sa nikam neprenáša).
 pub fn uloz_spotrebu(koren: &Path, c: Cas, n: u8) -> io::Result<()> {
     let mut f =
-        fs::OpenOptions::new().create(true).append(true).open(koren.join(crate::sklad::SPOTREBA_LIMITU))?;
+        fs::OpenOptions::new().create(true).append(true).open(koren.join(crate::subory::SPOTREBA_LIMITU))?;
     f.write_all(riadok_spotreby(c, n).as_bytes())
 }
 
 /// Posledných `n` uložených riadkov spotreby (najnovší dole).
 pub fn posledne_spotreby(koren: &Path, n: usize) -> Vec<String> {
-    let t = citaj_koniec(&koren.join(crate::sklad::SPOTREBA_LIMITU), 64 << 10).unwrap_or_default();
+    let t = citaj_koniec(&koren.join(crate::subory::SPOTREBA_LIMITU), 64 << 10).unwrap_or_default();
     filtruj(t.lines(), "", n).into_iter().map(String::from).collect()
 }
 

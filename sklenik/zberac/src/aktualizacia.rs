@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+pub use sklenik_merania::karta::{plna_karta, volne_z_kontroly};
+
 /// Podpriečinok MERANIA s balíkmi.
 pub const PRIECINOK: &str = "_aktualizacia";
 /// A18 (4. 12. 2026): sklad skúšobných médií v `_aktualizacia` – súbory podľa odtlačku BLAKE3 (`media/<blake3>`).
@@ -65,12 +67,6 @@ pub struct BezMiesta {
 /// Rezerva pre záznamy merania na karte (zhodne s KLÍČOM, `REZERVA_KARTY`).
 const REZERVA_KARTY: u64 = 4 << 20;
 
-/// Hlásenie starého KLÍČA o plnej karte: „aktualizácia V zlyhala: … (os error 28) …“ → V.
-pub fn plna_karta(text: &str) -> Option<&str> {
-    let (v, zvysok) = text.strip_prefix("aktualizácia ")?.split_once(" zlyhala: ")?;
-    (zvysok.contains("(os error 28)") && !v.is_empty() && !v.contains(' ')).then_some(v)
-}
-
 /// Z denníka servera: posledná plná karta krabičky `kto` (verzia a veľkosť jej balíka z riadku ponuky), ak ju
 /// krabička odvtedy neprekonala (aktualizácia pripravená alebo potvrdená).
 pub fn plna_karta_v_denniku(dennik: &str, kto: &str) -> Option<BezMiesta> {
@@ -104,14 +100,6 @@ pub fn plna_karta_v_denniku(dennik: &str, kto: &str) -> Option<BezMiesta> {
         }
     }
     None
-}
-
-/// Hlásenie kontroly karty („kontrola karty – SD karta: 1. oddiel FAT32 ✓ · voľných 37 MB; 2. oddiel …“) → voľné
-/// miesto 1. oddielu v bajtoch (tam sa ukladá aktualizácia).
-pub fn volne_z_kontroly(text: &str) -> Option<u64> {
-    let prvy = text.strip_prefix("kontrola karty – ")?.split_once("1. oddiel")?.1.split(';').next()?;
-    let mb = prvy.split_once("voľných ")?.1.split_once(" MB")?.0.trim();
-    mb.parse::<u64>().ok().map(|m| m << 20)
 }
 
 fn platny_kus(t: &str) -> bool {

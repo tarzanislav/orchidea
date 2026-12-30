@@ -9,7 +9,6 @@ subor sklenik/klic/src/plagaty.rs 10268
 subor sklenik/klic/src/prehravac_s3.rs 5711
 subor sklenik/klic/src/s3.rs 28042
 subor sklenik/klic/src/tv_obrazovka.rs 14467
-subor sklenik/zberac/src/okno.rs 5018
 funkcia lyra/mpv/tests/spolocne/mod.rs::postup_s_volbami 470
 funkcia lyra/pozrete/tests/skusobny_server.rs::obsluz 453
 funkcia media/src/ac3/eac3.rs::blok_eac3 462
