@@ -97,11 +97,6 @@ impl Samotest {
     }
 
     fn prehravac(&self, app: &AppHandle, okno: &WebviewWindow, t: &mut String) -> Result<(), String> {
-        // ovládanie nad obrazom kreslí stránka až neskôr; tu ju stačí spriehľadniť
-        let js =
-            "for (const x of [document.documentElement, document.body]) x.style.background = 'transparent';
-            document.getElementById('app').style.opacity = 0.35";
-        okno.eval(js).map_err(|e| e.to_string())?;
         let c = Clovek { app, okno };
         kontrola(&c, t)?;
         self.subor(&c, t)?;
@@ -112,6 +107,9 @@ impl Samotest {
         let pusti = format!("urob: 'prehrat', co: {{ {DIELO} }}");
         c.povedz(&pusti)?;
         let _ = writeln!(t, "hrá po {} ms", c.cakaj("hra")?);
+        // stránka obraz ukáže v rohu; klik na lištu dole ho dá cez celé okno, na snímke je aj ovládanie
+        spi(500);
+        c.js("document.querySelector('footer .co').click()")?;
         self.znamenie("hra");
         let (k, u) = (c.text_json("kapitoly")?, c.text_json("uvod")?);
         let _ = writeln!(t, "kapitoly {k}, úvod {u}");

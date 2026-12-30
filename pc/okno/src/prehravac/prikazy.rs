@@ -37,6 +37,8 @@ pub enum Prikaz {
     Prehrat {
         co: Json,
         od_ms: Option<u64>,
+        /// `od_ms` sa počíta od začiatku relácie, nie záznamu: ten má pred ňou kúsok vysielania navyše
+        v_relacii: bool,
     },
     Pozastav(bool),
     Zastavit,
@@ -133,7 +135,9 @@ impl Prikaz {
             "udaje" => Self::Udaje,
             "prehrat" => {
                 let co = j.kluc("co").filter(|c| matches!(c, Json::Objekt(_))).ok_or("chýba, čo prehrať")?;
-                Self::Prehrat { co: co.clone(), od_ms: ms("od_ms").and_then(|m| u64::try_from(m).ok()) }
+                let v_relacii = ms("od_relacie_ms");
+                let od_ms = v_relacii.or_else(|| ms("od_ms")).and_then(|m| u64::try_from(m).ok());
+                Self::Prehrat { co: co.clone(), od_ms, v_relacii: v_relacii.is_some() }
             }
             "pozastavit" => Self::Pozastav(true),
             "pokracovat" => Self::Pozastav(false),
@@ -227,7 +231,7 @@ mod skusky {
             r#""urob":"plocha","kde":{"x":-3.2,"y":20.5,"sirka":1280.4,"vyska":720}"#,
             Prikaz::Plocha { kde: Kde::Miesto(o), za_ms: 0 },
         );
-        let Ok(Prikaz::Prehrat { co, od_ms }) =
+        let Ok(Prikaz::Prehrat { co, od_ms, v_relacii: false }) =
             p(r#""urob":"prehrat","co":{"druh":"film","kluc":"f1"},"od_ms":0"#)
         else {
             unreachable!()

@@ -39,4 +39,5 @@ export interface VlastnostiTv { m: ModelTv; druh: DruhTv | null; dni: import('sv
 export interface UsekTv { od: number; do: number; cas: string; casDo: string; nazov: string; cast: number }
 export interface PraveTv { teraz: UsekTv | null; dalej: UsekTv | null; nacitava?: boolean }
 /** Prehrávač v paneli Živej TV. Bez neho sa stanica len ukazuje. */
-export interface PrehravacTv { /** stanica, ktorá hrá v paneli */ hra: string | null; bezi: boolean; hraj: (s: StanicaTv, cele: boolean) => void; prepni: () => void; zvacsi: () => void }
+export interface PrehravacTv { /** stanica, ktorá hrá v paneli */ hra: string | null; bezi: boolean; hraj: (s: StanicaTv, cele: boolean) => void; prepni: () => void; zvacsi: () => void
+  /** namiesto „Prehráva sa“, keď sa pripája alebo nehrá */ text?: string; /** obraz je pod stránkou; povie motoru, kde má byť */ miesto?: import('svelte/action').Action<HTMLElement> }

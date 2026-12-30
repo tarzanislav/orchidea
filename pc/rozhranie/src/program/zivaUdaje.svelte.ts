@@ -1,6 +1,6 @@
 import type { PraveTv, UsekTv } from '../komponenty/program/tv'
 import { prikaz, type PraveBezi, type Program, type Relacia, type Usek } from './most'
-import { app, nacitajLoga, obnov, obnovStranky, pamat } from './stav.svelte'
+import { app, nacitajLoga, obnov, obnovStranky, pamat, stavPrisiel } from './stav.svelte'
 import { cas } from './tv.svelte'
 /* Živá TV: čo práve beží na staniciach, ktoré vidno, a program vybranej stanice. */
 const POCKAJ = 250
@@ -16,6 +16,8 @@ class Ziva {
   /** O koľko sa hodiny posunuli od posledného obnovenia; pokrok relácie sa tak hýbe aj bez otázok. */
   posun = $state(0)
   teraz = $derived((app.stav?.teraz ?? 0) + this.posun)
+  /** Dopočíta presný čas; volá ho, kto ho práve ukazuje. */
+  hodiny() { this.posun = Math.round((performance.now() - stavPrisiel.kedy) / 1000); return this.teraz }
   zobraz = (z: { pohlad?: 'mriezka' | 'zoznam'; velkost?: number }) => { Object.assign(this, z); for (const [k, h] of Object.entries(z)) pamat.pis(`ziva-${k}`, String(h)) }
   #usek(u: Usek | null): UsekTv | null { return u && { ...u, cas: cas(u.od), casDo: cas(u.do), cast: Math.max(0, Math.min(1, (this.teraz - u.od) / (u.do - u.od))) } }
   prave(kluc: string): PraveTv | undefined { const u = this.#useky.get(kluc); return u && { nacitava: u.nacitava, teraz: this.#usek(u.teraz), dalej: this.#usek(u.dalej) } }
@@ -39,7 +41,7 @@ class Ziva {
     this.#useky = m
   }
   async obnov() {
-    this.posun = 0
+    this.hodiny()
     const kluc = this.vyb, den = this.den, v = [...new Set([...this.viditelne, ...(kluc ? [kluc] : [])])]
     if (!v.length) return
     await this.nacitajPrave(v)

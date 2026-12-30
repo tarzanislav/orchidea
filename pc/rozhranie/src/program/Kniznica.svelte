@@ -8,8 +8,9 @@
   import Vyber from '../komponenty/Vyber.svelte'
   import { plynule } from '../lib/prechod'
   import { RADENIE } from '../lib/radenie'
+  import { hra, hrajTitul } from './hra.svelte'
   import type { DruhVod, VodTitul } from './most'
-  import { app } from './stav.svelte'
+  import { app, oznam } from './stav.svelte'
   import Titul from './Titul.svelte'
   import TitulKarta from './TitulKarta.svelte'
   import { mojeTituly, nacitajKategorie, nacitajRozpozerane, obnovVidene, plagaty, titulNa, ukaz, vod, vyberKategoriu, vyberZ, znovaPlagaty } from './vod.svelte'
@@ -33,7 +34,7 @@
     return () => clearTimeout(c)
   })
   /* Zmenu v programe spozná podľa toho, čo je vo fronte a čo sa sťahuje, nie podľa percent. */
-  const odtlacok = $derived(JSON.stringify([app.stahovanie?.navrh.map((p) => p.kluc), app.stahovanie?.ulohy.map((u) => [u.id, u.stav])]))
+  const odtlacok = $derived(JSON.stringify([app.stahovanie?.navrh.map((p) => p.kluc), app.stahovanie?.ulohy.map((u) => [u.id, u.stav]), hra.zmena]))
   let stary = ''
   $effect(() => {
     void app.stahovanie
@@ -82,11 +83,12 @@
         <Vyber nazov="Zoradiť" popis={false} vpravo moznosti={RADENIE} vybrane={[k.radenie]} zmen={(v) => vyberZ(druh, { radenie: v[0]! })} /></div>
       {#if k.celkom}
         {#if rozpozerane.length}
-          <Pokracovat tituly={rozpozerane.map((t) => ({ id: t.kluc, nazov: t.nazov, pod: `zostáva ${Math.max(1, Math.round((1 - (t.rozpozerane ?? 0)) * 100))} %`, podiel: t.rozpozerane ?? 0 }))} otvor={(i) => otvor(rozpozerane[i]!)}>{#snippet obraz(i: number)}{@const p = vod.plagaty[rozpozerane[i]!.kluc]}{#if p}<img src={p} alt="" />{/if}{/snippet}</Pokracovat>
+          <Pokracovat hra tituly={rozpozerane.map((t) => ({ id: t.kluc, nazov: t.nazov, pod: `zostáva ${Math.max(1, Math.round((1 - (t.rozpozerane ?? 0)) * 100))} %`, podiel: t.rozpozerane ?? 0 }))} otvor={(i) => { const t = rozpozerane[i]!; hrajTitul(t).then((ano) => { if (!ano) otvor(t) }, (e: Error) => oznam(e.message)) }}>{#snippet obraz(i: number)}{@const p = vod.plagaty[rozpozerane[i]!.kluc]}{#if p}<img src={p} alt="" />{/if}{/snippet}</Pokracovat>
           <h2>Všetky {film ? 'filmy' : 'seriály'}</h2>
         {/if}
         <Mriezka pocet={k.celkom} bind:this={mriezka} vidno={(od, po) => { rozsah = [od, po]; ukaz(druh, od, po) }}>{#snippet prvok(i: number)}{@const t = titulNa(druh, i)}{#if t}<TitulKarta {t} prelet={prelet === t.kluc} otvor={() => otvor(t)} />{:else}<span class="caka"></span>{/if}{/snippet}</Mriezka>
         {#if k.pismena.length > 1}<Pismena pismena={k.pismena.map((p) => p[0])} skoc={(_, i) => mriezka?.skoc(k.pismena[i]![1])} />{/if}
+      {:else if app.stav?.bez_spojenia}<PrazdneMiesto ikona="pozor" kresba="bez-internetu" nadpis="Server neodpovedá" text="Skontroluj internet, skúšam sa pripojiť znova." />
       {:else if k.chyba}<PrazdneMiesto ikona="pozor" kresba="bez-internetu" nadpis={film ? 'Filmy sa nenačítali' : 'Seriály sa nenačítali'} text={k.chyba}><button class="tl" onclick={() => { void nacitajKategorie(druh, true); vyberZ(druh, {}, true) }}>Skúsiť znova</button></PrazdneMiesto>
       {:else if k.celkom === null || k.nacitava}<PrazdneMiesto ikona="film" kresba="nacitavam-program" nadpis={`Načítavam ${film ? 'filmy' : 'seriály'} …`} caka />
       {:else if k.hladat.trim()}<PrazdneMiesto ikona="hladat" kresba="nic-sa-nenaslo" nadpis={`Taký ${film ? 'film' : 'seriál'} tu nie je`} text="Skús kratšie slovo."><button class="tl" onclick={() => vyberKategoriu(druh, {})}>Zobraziť všetko</button></PrazdneMiesto>

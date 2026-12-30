@@ -20,7 +20,7 @@ Bez poľa `urob` vráti stav (časť 3).
 
 | `urob` | Ďalšie polia | Čo sa stane | Kedy |
 |---|---|---|---|
-| `prehrat` | `co`, nepovinne `od_ms` | začne hrať; predošlé sa ukončí. Bez `od_ms` od uloženého miesta, `0` = od začiatku | 1 |
+| `prehrat` | `co`, nepovinne `od_ms` | začne hrať; predošlé sa ukončí. Bez `od_ms` od uloženého miesta, `0` = od začiatku. Pri relácii sa dá namiesto `od_ms` poslať `od_relacie_ms`, čas od začiatku relácie | 1 |
 | `pozastavit`, `pokracovat` | – | pri živej stanici s archívom pokračuje z miesta zastavenia | 1 |
 | `zastavit` | – | koniec, obraz zmizne, miesto sa uloží | 1 |
 | `posun` | `na_ms` alebo `o_ms` | na presné miesto, alebo o toľko dopredu či dozadu; ukáže prvú snímku **od** tohto času | 1 |
@@ -69,7 +69,7 @@ udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`)
 {"stav":"nic|nacitava|hra|pozastavene|skoncene|chyba", "pokus":1,
  "co":{…}, "nazov":"…", "podnazov":"…",
  "zivo":true, "poloha_ms":734000, "snimka_od_ms":null, "trvanie_ms":3120000,
- "posun_od_ms":0, "posun_do_ms":734000,
+ "posun_od_ms":0, "posun_do_ms":734000, "relacia":null,
  "stopy":[{"id":1,"druh":"zvuk","meno":"slovenčina","podrobnosti":"5.1 · Dolby Digital","oznacena":true,"posun_ms":0}],
  "hlasitost":80, "stlmene":false, "pomer":"povodny", "rychlost":1, "cela_obrazovka":false,
  "obraz":{"sirka":1920,"vyska":1080,"hdr":false}, "pozadu_ms":0, "upozornenie":null,
@@ -92,6 +92,8 @@ udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`)
 - `nacitava` príde aj uprostred hrania, keď zo siete nič nechodí a obraz stojí; potom je zase `hra`.
 - Po `skoncene` a `chyba` sú spojenie, zvuk aj karta uvoľnené, stav ostáva. `pokracovat` potom pustí dielo znova: po konci
   od začiatku, po chybe od miesta, kde sa skončilo.
+- `relacia` = `{od_ms, do_ms}`: kde v zázname z archívu je samotná relácia; pred ňou a za ňou je kúsok vysielania navyše.
+  Inak `null`.
 - `trvanie_ms` je `null`, keď sa nedá zistiť. `posun_od_ms` a `posun_do_ms` ohraničujú, kam sa dá posunúť (archív).
 - `pokus` = koľký raz sa motor pokúša načítať; od 2 môže stránka napísať, že to skúša znova.
 - `stopy` majú rovnaké polia ako vo fronte Na stiahnutie a navyše `posun_ms`; titulky aj `vynutene` (len cudzie reči).

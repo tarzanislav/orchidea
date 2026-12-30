@@ -10,6 +10,11 @@ export interface Hladanie { popis: string; text: string; zmen: (t: string) => vo
 export interface StavStahovania { podiel: number; stoji: boolean; hore: string; dole: string }
 /** Čo vie okno Windows. Bez neho (prehliadač, návrh) sú tlačidlá okna len nakreslené. */
 export interface Okno { tahaj: () => void; mensie: () => void; cele: () => void; zavri: () => void; jeCele: boolean }
+/** Horný okraj: okno sa zaň chytí a presúva, dvojklik ho zväčší. Tlačidlá na ňom ostávajú tlačidlami. */
+export function chytOkno(okno: Okno | undefined, e: MouseEvent) {
+  if (!okno || e.button || (e.target as HTMLElement).closest('button, input, a')) return
+  if (e.detail === 2) okno.cele(); else okno.tahaj()
+}
 
 const suborov = (n: number) => (n === 1 ? 'Sťahuje sa 1 súbor' : n < 5 ? `Sťahujú sa ${n} súbory` : `Sťahuje sa ${n} súborov`)
 /** Kvet dole v ponuke. `front` sú položky v Na stiahnutie, ktoré čakajú na potvrdenie. */

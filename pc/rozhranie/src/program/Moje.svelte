@@ -6,6 +6,7 @@
   import { ukazVybranu } from '../komponenty/program/ZivaTv.svelte'
   import { plynule } from '../lib/prechod'
   import type { DruhVod, VodTitul } from './most'
+  import { hrajStanicu } from './hra.svelte'
   import { moje } from './mojeUdaje.svelte'
   import { MOJ, VSETKY, vyber } from './stanice.svelte'
   import { app, chod, obnov, oznam } from './stav.svelte'
@@ -60,12 +61,11 @@
     plynule(async () => { app.titul = null; await naMiesto(); document.getElementById(`t-${kluc}`)?.focus({ preventScroll: true }) })
     void obnov()
   }
-  /** Kým program neprehráva, stanica sa otvorí v Živej TV. */
+  /** Stanica hrá hneď; po zmenšení je v Živej TV vybraná. */
   function otvor(s: StanicaTv) {
     vyber.vyber(vyber.moje.some((x) => x.kluc === s.id) ? MOJ : VSETKY)
-    ziva.vyber(s.id)
     ukazVybranu()
-    chod('ziva')
+    hrajStanicu(s)
   }
   const bezi = (s: StanicaTv) => { const p = ziva.prave(s.id); return p?.teraz?.nazov ?? (!p || p.nacitava ? '…' : 'Bez programu') }
 </script>
@@ -77,7 +77,7 @@
 <div bind:this={koren}>
   {#if app.titul}{#key app.titul.kluc}<Titul zaklad={app.titul} {spat} />{/key}
   {:else}<MojeTv nadpis={obl ? 'Obľúbené' : 'História'} vymazat={obl ? undefined : () => void m.vymaz().then(() => oznam('História je vymazaná'), (e: Error) => oznam(e.message))} nadpisStanic={obl ? 'Môj program' : 'Stanice'} {stanice} zostavit={obl ? () => chod('mojprogram') : undefined}
-    {bezi} vidno={m.vidno} {otvor} ikona="vpravo" tituly={casti.map(({ id, nadpis, t }) => ({ id, nadpis, pocet: t.celkom ?? 0, vidno: (od: number, po: number) => { vidiet[id] = [od, po]; t.vidno(od, po) } }))} {titul} stav={chyba || caka ? stav : undefined} {prazdne} />{/if}
+    {bezi} vidno={m.vidno} {otvor} tituly={casti.map(({ id, nadpis, t }) => ({ id, nadpis, pocet: t.celkom ?? 0, vidno: (od: number, po: number) => { vidiet[id] = [od, po]; t.vidno(od, po) } }))} {titul} stav={chyba || caka ? stav : undefined} {prazdne} />{/if}
 </div>
 
 <style>
