@@ -291,6 +291,7 @@ impl Riadenie {
                 self.pracovnik.poziadaj(Poziadavka::OpravSubory(self.nastavenia.priecinok.clone()));
                 Ok(Json::Null)
             }
+            p if p.starts_with("ly_") => self.prikaz_lyry(p, j),
             p if p.starts_with("kn_") || p.starts_with("kinovna_") => self.prikaz_kinovny(p, j),
             "vymena" => self.prikaz_vymeny(&text("urob"), &text("a"), &text("b")),
             "nastavenia" => Ok(self.most_nastavenia()),

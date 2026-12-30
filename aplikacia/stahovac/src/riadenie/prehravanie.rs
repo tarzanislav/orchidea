@@ -92,9 +92,14 @@ impl Riadenie {
         let j = json::rozober(co.as_bytes()).map_err(|_| "neplatný odkaz")?;
         let text = |k: &str| j.kluc(k).and_then(Json::text).unwrap_or_default();
         let cas = |k: &str| j.kluc(k).and_then(Json::cele_so_znamienkom);
+        let druh = text("druh");
+        if matches!(druh.as_str(), "skladba" | "rad" | "radio") {
+            return self.lyra_na_prehratie(&druh, &j);
+        }
+        self.lyra_nehra();
         // mohlo sa stiahnuť pred chvíľou
         self.obnov_tituly();
-        match text("druh").as_str() {
+        match druh.as_str() {
             "film" | "diel" => self.film_na_prehratie(&text("kluc"), hlas),
             "stanica" => self.stanica_na_prehratie(&text("kluc"), hlas),
             "relacia" => {
@@ -188,6 +193,7 @@ impl Riadenie {
         let zrus = Arc::default();
         let co = Polozka { zive_od: Some(teraz), ..self.polozka("", Some(kluc.into()), None) };
         Ok(Dielo {
+            co: None,
             nazov: s.meno.clone(),
             podnazov: bezi.map(|r| r.nazov.clone()),
             od_ms: 0,
@@ -199,6 +205,8 @@ impl Riadenie {
             dalsi: None,
             uvod: None,
             zaver: None,
+            po_konci: None,
+            po_chybe: None,
             pozeranie: Pozeranie { co, hlas: hlas.clone(), zrus, titulky: None },
             priprav: None,
         })
@@ -289,6 +297,7 @@ impl Riadenie {
 
     pub(super) fn dielo(&self, p: Popis, zdroj: Zdroj, zrus: Arc<AtomicBool>, hlas: &Hlas) -> Dielo {
         Dielo {
+            co: None,
             nazov: p.nazov,
             podnazov: p.podnazov,
             od_ms: self.odkial(&p.co),
@@ -300,6 +309,8 @@ impl Riadenie {
             dalsi: None,
             uvod: None,
             zaver: None,
+            po_konci: None,
+            po_chybe: None,
             pozeranie: Pozeranie { co: p.co, hlas: hlas.clone(), zrus, titulky: None },
             priprav: None,
         }

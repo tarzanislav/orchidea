@@ -40,7 +40,7 @@ Bez poľa `urob` vráti stav (časť 3).
 | `udaje` | – | odpoveď pre okno Údaje: aký je obraz, kto dekóduje, počty snímok, kde a prečo obraz niečo vynechal alebo stíchol zvuk | 1 |
 | `posun_stopy` | `druh`, `o_ms` | zvuk alebo titulky neskôr (kladné) či skôr; `0` = pôvodne | 2 |
 | `verzia` | `id` alebo `null` (sama) | iná kvalita toho istého filmu z rovnakého miesta | 2 |
-| `dalsi`, `predosly` | – | diel seriálu po tomto alebo pred ním, od zapamätaného miesta; keď nie je, chyba | 2, hotové |
+| `dalsi`, `predosly` | – | diel seriálu po tomto alebo pred ním, od zapamätaného miesta; keď nie je, chyba. Pri hudbe skladba z radu (po štyroch sekundách ide `predosly` na jej začiatok), pri rádiu susedná stanica | 2, hotové |
 | `vypnut_o` | `min` (1 až 1440), alebo `po_dieli: true`, alebo `min: null` (zrušiť) | časovač v motore, funguje aj pri skrytej stránke | 2, hotové |
 | `rychlost` | `hodnota` 0,5–2 | zvuk bez zmeny výšky | 3 |
 | `vlastne_okno` | `ano` | samostatné malé okno, ktoré ostáva navrchu | 3 |
@@ -65,6 +65,11 @@ viet. Jazyky idú v poradí z Nastavení. Čo si človek vyberie príkazom `stop
 - `kn_film`, `kn_diel` = titul z Kinovny. Nepovinné `verzia` a `zvuk` sú `id` z podrobností titulu, `titulky` je jazyk
   alebo `nikdy`. Miesto, kde divák skončil hoci na inom zariadení, dodá server; `od_ms` ho prepíše. Kým server odpovie,
   je stav `nacitava`. Titulky mimo súboru sa stiahnu, až keď sa majú ukázať.
+- `skladba`, `radio` = hudba v počítači a rádiá (H492, `docs/lyra-windows.md`). Skladby púšťa stránka príkazom `ly_prehrat`,
+  aby bolo čo hrať potom; prehrávač potom ide po rade **sám, aj bez stránky**. Ako: `Dielo` má `po_konci` a `po_chybe`,
+  odkazy tvaru `{"druh":"rad","krok":"dohrala"}`, ktoré si prehrávač po konci pustí. Čo z nich naozaj hrá, povie motor
+  v `Dielo::co` a to vidí aj stránka. Prázdny text chyby znamená, že rad sa skončil: stav je `skoncene`, nie `chyba`.
+  Časovač `po_dieli` rad zastaví po tejto skladbe.
 - **Jedno spojenie na účet IPTV:** pred stanicou, reláciou alebo filmom z IPTV pozastaví motor sťahovanie z toho istého
   účtu a po `zastavit` ho obnoví. Robí to front (A); prehrávač si vypýta zdroj a počká na odpoveď.
 

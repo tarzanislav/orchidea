@@ -37,6 +37,9 @@ use crate::http::KlientHttp;
 /// (≈ 1 s pri 256 kb/s, 2 s pri 128 kb/s).
 pub const RADIO_NA_OTVORENIE: usize = 32 << 10;
 
+/// H492: nový názov skladby z metaúdajov ICY (volá sa z vlákna sťahovania a nesmie čakať).
+pub type HlasenieNazvu = Arc<dyn Fn(Option<&str>) + Send + Sync>;
+
 /// Nastavenie živého prúdu.
 #[derive(Clone)]
 pub struct VolbyZiveho {
@@ -55,6 +58,8 @@ pub struct VolbyZiveho {
     pub bez_konca: bool,
     /// H75: hlásenie každého nového pripojenia po výpadku (`FILM_OBNOVA`)
     pub hlasenie_obnovy: Option<HlasenieObnovy>,
+    /// H492: hlásenie nového názvu skladby, aby sa naň nikto nemusel pýtať dookola
+    pub hlasenie_nazvu: Option<HlasenieNazvu>,
 }
 
 impl std::fmt::Debug for VolbyZiveho {
@@ -82,6 +87,7 @@ impl Default for VolbyZiveho {
             prestavka: Duration::from_millis(500),
             bez_konca: true,
             hlasenie_obnovy: None,
+            hlasenie_nazvu: None,
         }
     }
 }
@@ -223,6 +229,7 @@ fn stahuj(klient: &KlientHttp, adresa: &str, v: &VolbyZiveho, z: &Arc<ZivyZdroj>
     let mut zlyhani = 0u32;
     let mut prestavka = v.prestavka;
     let mut b = vec![0u8; KUS];
+    let mut nazov: Option<String> = None;
     let koniec = |dovod: String| {
         *s.chyba.lock().unwrap_or_else(|e| e.into_inner()) = Some(dovod);
         z.ukonci();
@@ -286,6 +293,12 @@ fn stahuj(klient: &KlientHttp, adresa: &str, v: &VolbyZiveho, z: &Arc<ZivyZdroj>
             if !pridaj_vsetko(&b[..n], &mut icy, z, s) {
                 z.ukonci();
                 return;
+            }
+            if let (Some(h), Some(o)) = (&v.hlasenie_nazvu, &icy)
+                && o.nazov() != nazov.as_deref()
+            {
+                nazov = o.nazov().map(str::to_string);
+                h(nazov.as_deref());
             }
             if !zivy_drzitel(z) {
                 z.ukonci();

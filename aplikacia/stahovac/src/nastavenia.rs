@@ -9,7 +9,8 @@
 //! `2` = názvoslovie č. 2 s bodkami – predvolené, `1` = č. 1 Jellyfin; priečinky ostávajú „Názov (rok)“).
 //! `tempo=` (najviac toľkonásobok rýchlosti pozerania pri archíve, predvolene 4; 0 = naplno).
 //! `vzhlad=` (vzhľad okna PC – [`VZHLADY`], predvolene svetlý), `titulky_kedy=` (`auto` – k cudziemu zvuku,
-//! `vzdy`, `nikdy`), `hdr_obrazovka=` (1 = film v HDR posielať na obrazovku so zapnutým HDR bez prevodu). Neznáme riadky sa ignorujú.
+//! `vzdy`, `nikdy`), `hudba=` (priečinok s hudbou pre LÝRU, riadok na každý), `ly_vyrovnat=`, `ly_ladenie=`,
+//! `ly_vizualizer=` (zvuk LÝRY), `hdr_obrazovka=` (1 = film v HDR posielať na obrazovku so zapnutým HDR bez prevodu). Neznáme riadky sa ignorujú.
 
 use crate::prehravanie::KedyTitulky;
 use crate::system::predvoleny_priecinok_stahovania;
@@ -35,6 +36,22 @@ pub const VZHLADY: [(&str, &str, usize); 5] = [
 
 /// Dovolená veľkosť titulkov v percentách.
 pub const VELKOST_TITULKOV: std::ops::RangeInclusive<u32> = 70..=160;
+
+/// Zvuk hudby a rádií; filmov sa netýka.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZvukLyry {
+    /// skladby a rádiá rovnako nahlas
+    pub vyrovnat: bool,
+    /// ladenie 432 Hz
+    pub ladenie: bool,
+    pub vizualizer: bool,
+}
+
+impl Default for ZvukLyry {
+    fn default() -> Self {
+        ZvukLyry { vyrovnat: true, ladenie: false, vizualizer: false }
+    }
+}
 
 /// Nastavenia aplikácie.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +98,9 @@ pub struct Nastavenia {
     pub tempo: u32,
     /// vzhľad okna PC – poradie vo [`VZHLADY`]
     pub vzhlad: usize,
+    /// priečinky s hudbou (LÝRA)
+    pub hudba: Vec<PathBuf>,
+    pub lyra: ZvukLyry,
 }
 
 impl Default for Nastavenia {
@@ -110,6 +130,8 @@ impl Default for Nastavenia {
             nazvoslovie: Nazvoslovie::Bodky,
             tempo: 4,
             vzhlad: 0,
+            hudba: Vec::new(),
+            lyra: ZvukLyry::default(),
         }
     }
 }
@@ -178,6 +200,15 @@ impl Nastavenia {
         t.push_str(&format!("nazvoslovie={}\n", cislo_nazvoslovia(self.nazvoslovie)));
         t.push_str(&format!("tempo={}\n", self.tempo));
         t.push_str(&format!("vzhlad={}\n", VZHLADY[self.vzhlad % VZHLADY.len()].0));
+        for p in &self.hudba {
+            t.push_str(&format!("hudba={}\n", p.display()));
+        }
+        t.push_str(&format!(
+            "ly_vyrovnat={}\nly_ladenie={}\nly_vizualizer={}\n",
+            u8::from(self.lyra.vyrovnat),
+            u8::from(self.lyra.ladenie),
+            u8::from(self.lyra.vizualizer)
+        ));
         t
     }
 
@@ -218,6 +249,10 @@ impl Nastavenia {
                 }
                 "tempo" => n.tempo = v.parse().unwrap_or(n.tempo).min(16),
                 "vzhlad" => n.vzhlad = VZHLADY.iter().position(|x| x.0 == v).unwrap_or(0),
+                "hudba" if !v.is_empty() => n.hudba.push(PathBuf::from(v)),
+                "ly_vyrovnat" => n.lyra.vyrovnat = v != "0",
+                "ly_ladenie" => n.lyra.ladenie = v == "1",
+                "ly_vizualizer" => n.lyra.vizualizer = v == "1",
                 "posun_servera_min" => {
                     n.posun_servera_min = v.parse().ok().filter(|p: &i32| p.abs() <= 14 * 60)
                 }
@@ -270,6 +305,8 @@ mod skusky {
             nazvoslovie: Nazvoslovie::Klasicke,
             tempo: 0,
             vzhlad: 3,
+            hudba: vec![PathBuf::from("D:\\Hudba"), PathBuf::from("E:\\CD")],
+            lyra: ZvukLyry { vyrovnat: false, ladenie: true, vizualizer: true },
         };
         assert_eq!(Nastavenia::z_textu(&n.text()), n);
         assert_eq!(jazyky_z_textu("SLK, ces;x1, eng  de"), ["slk", "ces", "eng", "de"]);

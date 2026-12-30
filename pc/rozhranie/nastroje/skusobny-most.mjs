@@ -1,13 +1,14 @@
 /* Náhrada programu na skúšanie obrazoviek: odpovedá na príkazy mosta vymyslenými údajmi. Nič nesťahuje; prehrávač len hlási stav, akoby hral
  * (opis je v pc/prehravanie/ROZHRANIE.md), obraz pod stránkou nie je.
- * npm run program && node nastroje/skusobny-most.mjs [port] [navrh] [vela] [bez] [bezkn] [skuska]   →   http://127.0.0.1:8099/program.html
+ * npm run program && node nastroje/skusobny-most.mjs [port] [navrh] [vela] [bez] [bezkn] [bezhudby] [skuska]   →   http://127.0.0.1:8099/program.html
  * `navrh` = filmy a seriály tie isté ako v klikacom návrhu, aby sa obrazovky dali porovnať, a v TV programe relácie z návrhu o 20:24; inak je titulov päťtisíc.
- * `vela` = 3000 staníc ako v skutočnom účte, `bez` = bez IPTV, `bezkn` = bez Kinovny (skusobna-kinovna.mjs), `skuska` = štítok skúšobné údaje. */
+ * `vela` = 3000 staníc ako v skutočnom účte, `bez` = bez IPTV, `bezkn` = bez Kinovny (skusobna-kinovna.mjs), `bezhudby` = LÝRA bez priečinka (skusobna-lyra.mjs), `skuska` = štítok skúšobné údaje. */
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join, normalize } from 'node:path'
 import { createServer as vite } from 'vite'
 import { kinovna } from './skusobna-kinovna.mjs'
+import { lyra } from './skusobna-lyra.mjs'
 /* Stanice sú tie isté ako v klikacom návrhu, aby sa obrazovky dali porovnať vedľa seba. */
 const v = await vite({ configFile: false, root: new URL('..', import.meta.url).pathname, server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true }, appType: 'custom', logLevel: 'error' })
 const U = await v.ssrLoadModule('/src/lib/udaje.ts'), { stanice: STANICE } = U, { kresli } = await v.ssrLoadModule('/src/lib/scena.ts')
@@ -48,7 +49,7 @@ const zastavH = () => clearTimeout(casovacH)
 const polohaH = () => H.poloha_ms + (H.stav === 'hra' ? Date.now() - hraOd : 0)
 const stavH = () => ({ ...H, poloha_ms: Math.min(H.trvanie_ms ?? Infinity, polohaH()), ...(H.zivo ? { pozadu_ms: (H.pozadu ?? 0) + (H.stav === 'pozastavene' ? Date.now() - stojiOd : 0) } : {}), titulky: H.stopy.some((s) => s.druh === 'titulky' && s.oznacena) ? Array.from({ length: 4 }, (_, i) => { const o = (Math.floor(polohaH() / 4000) + i) * 4000; return { od_ms: o + 500, do_ms: o + 3500, text: (o / 4000) % 2 ? 'Signál je dnes silnejší. Akoby niekto\nsvietil naspäť.' : 'Počuješ to?', kurziva: (o / 4000) % 4 === 0, poloha: 'dole' } }) : [] })
 const ohlasH = () => zmena({ prehravac: stavH() })
-const zmenH = (z) => { const p = polohaH(); zastavH(); Object.assign(H, { poloha_ms: p }, z); hraOd = Date.now(); if (H.stav === 'hra' && H.trvanie_ms) casovacH = setTimeout(() => zmenH({ stav: 'skoncene', poloha_ms: H.trvanie_ms }), Math.max(0, H.trvanie_ms - H.poloha_ms)); if (H.stav === 'hra' && H.stopy.some((s) => s.druh === 'titulky' && s.oznacena)) { clearInterval(zmenH.t); zmenH.t = setInterval(() => (H.stav === 'hra' ? ohlasH() : clearInterval(zmenH.t)), 8000) } ohlasH() }
+const zmenH = (z) => { const p = polohaH(); zastavH(); Object.assign(H, { poloha_ms: p }, z); hraOd = Date.now(); if (H.stav === 'hra' && H.trvanie_ms) casovacH = setTimeout(() => { if (H.co?.druh !== 'skladba' || !LY.koniec()) zmenH({ stav: 'skoncene', poloha_ms: H.trvanie_ms }) }, Math.max(0, H.trvanie_ms - H.poloha_ms)); if (H.stav === 'hra' && H.stopy.some((s) => s.druh === 'titulky' && s.oznacena)) { clearInterval(zmenH.t); zmenH.t = setInterval(() => (H.stav === 'hra' ? ohlasH() : clearInterval(zmenH.t)), 8000) } ohlasH() }
 const STOPYH = (cudzi) => [{ id: 1, druh: 'zvuk', meno: 'slovenčina', podrobnosti: 'Stereo · AAC', oznacena: true, posun_ms: 0 }, { id: 2, druh: 'zvuk', meno: 'angličtina', podrobnosti: '5.1 · Dolby Digital', oznacena: false, posun_ms: 0 }, ...(cudzi ? [{ id: 3, druh: 'titulky', meno: 'slovenčina', podrobnosti: '', oznacena: false, posun_ms: 0, vynutene: false }, { id: 4, druh: 'titulky', meno: 'čeština', podrobnosti: '', oznacena: false, posun_ms: 0, vynutene: true }] : [])]
 /* Stiahnuté súbory a ich orezanie; strihanie trvá dve sekundy. */
 let SUBORY = [['Biela záhrada', 'Orbis', 7260], ['Hodina ticha', 'Luna Film', 5700], ['Kamene hovoria', 'Orbis', 3000]].map(([nazov, stanica, s], i) => ({ id: i + 1, nazov, stanica, od: Math.floor(Date.now() / 1000) - 90000 * (i + 1), kedy: Math.floor(Date.now() / 1000) - 80000 * (i + 1), trvanie_ms: s * 1000, bajtov: s * 700000, orezany: false, strih: 'nic', podiel: null, chyba: null, poznamka: null, novy_ms: null }))
@@ -59,6 +60,7 @@ const STRIH = {
 }
 function dieloH(co) {
   if (co.druh.startsWith('kn_')) return KN.dielo(co)
+  if (co.druh === 'skladba' || co.druh === 'radio') return LY.dielo(co)
   if (co.druh === 'stanica') { const s = STANICE.find((x) => x.id === co.kluc), r = denStanice(co.kluc, 0).find((x) => x.od <= teraz() && x.do > teraz()); return { nazov: s.nazov, podnazov: r?.nazov ?? null, zivo: true, stopy: STOPYH(false) } }
   if (co.druh === 'relacia') { const r = najdiRelaciu(co.stanica, co.od), z = co.od - 300, k = Math.min(teraz(), co.do + 600); return { nazov: r.nazov, podnazov: STANICE.find((x) => x.id === co.stanica).nazov, trvanie_ms: (k - z) * 1000, relacia: { od_ms: 300000, do_ms: (co.do - z) * 1000 }, od: 300000, stopy: STOPYH(true) } }
   if (co.druh === 'film') { const { t } = najdi(co.kluc), ms = (t.x ? minuty(t.x.dlzka) : 5400) * 1000; return { nazov: t.nazov, podnazov: t.rok && String(t.rok), trvanie_ms: ms, od: (t.rozpozerane ?? 0) * ms, stopy: STOPYH(true), kapitoly: [[0, 'Úvod'], [0.17, 'Volanie z hmly'], [0.41, 'Príliv'], [0.66, 'Druhý breh'], [0.88, 'Ráno']].map(([x, nazov]) => ({ od_ms: x * ms, nazov })) } }
@@ -77,7 +79,7 @@ const PREHRAVAC = {
   zastavit: () => zmenH({ ...NIC, ...(H.vypnut_o?.po_dieli ? { vypnut_o: null } : {}), pozadu: 0, chyba: undefined }), posun: ({ na_ms, o_ms }) => zmenH({ poloha_ms: Math.max(0, na_ms ?? polohaH() + o_ms), ...(H.stav === 'skoncene' ? { stav: 'hra' } : {}) }), nazivo: () => zmenH({ stav: 'hra', pozadu: 0 }),
   stopa: ({ druh, id }) => zmenH({ stopy: H.stopy.map((s) => (s.druh === druh ? { ...s, oznacena: s.id === id } : s)) }), posun_stopy: ({ druh, o_ms }) => zmenH({ stopy: H.stopy.map((s) => (s.druh === druh ? { ...s, posun_ms: o_ms } : s)) }),
   hlasitost: ({ hodnota }) => zmenH({ hlasitost: hodnota }), stlmit: ({ ano }) => zmenH({ stlmene: ano }), vyrovnanie: ({ ano }) => zmenH({ vyrovnanie: ano }), orezanie: ({ ano }) => zmenH({ orezanie: ano }), plocha: () => null, cela_obrazovka: ({ ano }) => zmenH({ cela_obrazovka: ano }), pomer: ({ hodnota }) => zmenH({ pomer: hodnota }),
-  dalsi: () => { if (!H.dalsi) throw new Error('Ďalší diel nie je.'); pustiH(H.dalsi.co) }, predosly: () => { if (!H.predosly) throw new Error('Predošlý diel nie je.'); pustiH(H.predosly.co) },
+  dalsi: () => { if (LYRA()) return void LY.krok(1); if (!H.dalsi) throw new Error('Ďalší diel nie je.'); pustiH(H.dalsi.co) }, predosly: () => { if (LYRA()) return void LY.krok(-1); if (!H.predosly) throw new Error('Predošlý diel nie je.'); pustiH(H.predosly.co) },
   vypnut_o: ({ min, po_dieli }) => zmenH({ vypnut_o: po_dieli ? { zostava_min: null, po_dieli: true } : min ? { zostava_min: min, po_dieli: false } : null }),
   udaje: () => ({ obraz: { sirka: 1920, vyska: 1080, bitov: 8, farby: 'bezne', jas: null }, dekoduje_karta: true, karta_zlyhala: null, zobrazenych: 7820, vynechanych: 1, prerusenia_zvuku: 0, dekodovanie_ms: 1.2, kreslenie_ms: 0.4, vynechane: [{ poloha_ms: 63000, kolko: 1, dovod: 'zdržal sa počítač', medzera_ms: 42 }], prerusenia: [] }),
   krok: ({ o }) => { const m = Math.max(0, (H.snimka_od_ms ?? polohaH()) + o * 40); zmenH({ stav: 'pozastavene', poloha_ms: m, snimka_od_ms: m }) }, usek: ({ od_ms, do_ms }) => { zmenH({ stav: 'hra', poloha_ms: od_ms, snimka_od_ms: null }); clearTimeout(casovacH); casovacH = setTimeout(() => zmenH({ stav: 'pozastavene' }), do_ms - od_ms) },
@@ -85,6 +87,7 @@ const PREHRAVAC = {
 }
 const svg = (k, w, h) => { const o = Math.floor(nahoda([...k].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) >>> 0) * 360); return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}"><rect width="${w}" height="${h}" fill="hsl(${o} 45% 38%)"/><circle cx="${w * 0.6}" cy="${h * 0.35}" r="${w * 0.2}" fill="hsl(${(o + 50) % 360} 70% 66%)"/><path d="M0 ${h * 0.75}L${w * 0.4} ${h * 0.5} ${w * 0.7} ${h * 0.72} ${w} ${h * 0.58}V${h}H0z" fill="hsl(${o} 50% 18%)"/></svg>`) }
 const KN = kinovna({ U, NAVRH, A, B, C, nahoda, cisty, kresli, svg, minuty, zmena, stopy: STOPYH })
+const LY = lyra({ U, NAVRH, A, B, nahoda, cisty, kresli, svg, zmena, pusti: pustiH, poloha: () => polohaH(), udalost: (u) => { udalosti = udalosti.filter((x) => !x.vizualizer); if (H.stav === 'hra') zmena(u) } }), LYRA = () => ['skladba', 'radio'].includes(H.co?.druh)
 const bezKat = ({ kat, x, p, ...t }) => t
 const obrazok = (k, w, h) => { const { t } = najdi(k.replace('p', '')); return t.x ? 'data:image/svg+xml,' + encodeURIComponent(kresli(t.x.scena, t.x.paleta, k.includes('.') ? +k.split('.')[2] + 4 : 3).replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ')) : svg(k, w, h) }
 const NAST = { titulky_velkost: 100, dalsi_sam: true, titulky_kedy: 'auto', priecinok: 'D:\\Filmy', predstih_min: 5, presah_min: 10, jazyky: 'slk, ces', len_moje_zvuk: true, len_moje_titulky: true, zvukovy_opis: false, vynechane: [], tempo: 0, kapitoly: true, nazvoslovie: 0, tmdb: false, histra: false, histra_stav: '', get kinovna() { return KN.stav() }, kinovna_filmy: true, kinovna_serialy: true, odporucania: false, stlmit_pozrete: false, vymena: process.argv.includes('vela') ? { stav: 'hotova', kedy: Math.floor(Date.now() / 1000) - 900, ponuka: null } : null }
@@ -100,7 +103,7 @@ const denStanice = (kluc, den) => {
 const najdiRelaciu = (kluc, od) => [-2, -1, 0, 1, 2].flatMap((d) => denStanice(kluc, d)).find((r) => r.od === od) ?? { nazov: 'Relácia', od, do: od + 3600 }
 const tip = (id, preco) => id.map((kluc, i) => ({ kluc, stanica: STANICE.find((s) => s.id === kluc).nazov, den: 0, preco: preco[i % preco.length], chod: null, relacia: denStanice(kluc, 0).filter((r) => r.do > teraz())[i % 2] })).filter((x) => x.relacia)
 const P = {
-  ...KN.prikazy,
+  ...KN.prikazy, ...LY.prikazy,
   prehravac: ({ urob, ...v }) => { if (!urob) return stavH(); if (!PREHRAVAC[urob]) throw new Error(`Skúšobný prehrávač nevie ${urob}`); return PREHRAVAC[urob](v) ?? null },
   nastav: ({ kluc, hodnota }) => { NAST[kluc] = hodnota === 'true' || hodnota === 'false' ? hodnota === 'true' : typeof NAST[kluc] === 'number' ? +hodnota : hodnota; zmena(); return NAST },
   stav: () => ({ teraz: teraz(), pasmo_min: 60, ucet: !process.argv.includes('bez'), server: 'skuska', prihlasit: false, overuje: false, stanice: true, v_rade: ulohy.length, navrh: front.length, verzia: 'skúšobný most', moje_stanice: MOJE.join(), stranky: 0, stranky_nejdu: false, stlmit_pozrete: false, bez_spojenia: false, dalsi_sam: true, titulky_velkost: NAST.titulky_velkost, testovaci: false, zhliadnutie: pozriet.size, vod: !process.argv.includes('bez'), kinovna: KN.stav().sparovana, skuska: process.argv.includes('skuska') }),
@@ -140,7 +143,7 @@ createServer(async (q, o) => {
     let t = ''; for await (const c of q) t += c
     const daj = (v) => { o.setHeader('content-type', 'application/json'); o.end(JSON.stringify(v)) }
     if (cesta === '/udalost') { if (udalosti.length) return daj(udalosti.splice(0)); const c = setTimeout(() => daj([]), 20000); cakajuci.push((u) => { clearTimeout(c); daj(u) }); return }
-    try { const { prikaz, ...v } = JSON.parse(t); if (!P[prikaz]) throw new Error(`Skúšobný most nepozná príkaz ${prikaz}`); const r = P[prikaz](v); await new Promise((f) => setTimeout(f, /^(vod_|kn_|plagaty)/.test(prikaz) ? 60 : 0)); daj({ ok: r }) } catch (e) { daj({ chyba: e.message }) }
+    try { const { prikaz, ...v } = JSON.parse(t); if (!P[prikaz]) throw new Error(`Skúšobný most nepozná príkaz ${prikaz}`); const r = P[prikaz](v); await new Promise((f) => setTimeout(f, /^(vod_|kn_|ly_|plagaty)/.test(prikaz) ? 60 : 0)); daj({ ok: r }) } catch (e) { daj({ chyba: e.message }) }
     return
   }
   try { const s = await readFile(join(KOREN, cesta === '/' ? 'program.html' : cesta)); o.setHeader('content-type', TYPY[extname(cesta)] ?? 'text/html'); o.end(s) } catch { o.statusCode = 404; o.end() }

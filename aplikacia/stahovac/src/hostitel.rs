@@ -20,6 +20,7 @@ const TIK: Duration = Duration::from_secs(20);
 enum Sprava {
     Prikaz(String, Sender<String>),
     Priecinok(PathBuf),
+    Hudba(PathBuf),
     Otvor(String, Sender<Result<Dielo, String>>),
     /// koľké riadenie to je (po prepnutí režimu je nové) a kde sa v diele je
     Miesto(u64, Box<KdeSom>),
@@ -136,6 +137,11 @@ impl Hostitel {
     pub fn vybrany_priecinok(&self, p: PathBuf) {
         let _ = self.posli.send(Sprava::Priecinok(p));
     }
+
+    /// Priečinok s hudbou vybraný v dialógu.
+    pub fn vybrana_hudba(&self, p: PathBuf) {
+        let _ = self.posli.send(Sprava::Hudba(p));
+    }
 }
 
 /// `{"prikaz":"testovaci_rezim","ano":true}`
@@ -189,6 +195,7 @@ fn slucka(
             Ok(Sprava::Priecinok(p)) => {
                 r.vybrany_priecinok(p);
             }
+            Ok(Sprava::Hudba(p)) => r.vybrana_hudba(p),
             Ok(Sprava::Otvor(co, odpoved)) => {
                 let _ = odpoved.send(r.otvor_dielo(&co, &hlas));
             }

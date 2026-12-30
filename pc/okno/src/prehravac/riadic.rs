@@ -185,7 +185,14 @@ impl Riadic {
                     Prikaz::Dalsi => (&o.dalsi, "Ďalší diel nie je."),
                     _ => (&o.predosly, "Predošlý diel nie je."),
                 };
-                let co = sused.as_ref().and_then(|s| json::rozober(s.co.as_bytes()).ok()).ok_or(chyba)?;
+                let mut co = sused.as_ref().and_then(|s| rozober(&s.co)).ok_or(chyba)?;
+                // Predošlá v rade skladieb ide po chvíli hrania na začiatok tej istej
+                let rad = je_rad(&co);
+                if let Json::Objekt(v) = &mut co
+                    && rad
+                {
+                    v.push(("poloha_ms".into(), (o.poloha_ns() / 1_000_000).into()));
+                }
                 drop(o);
                 self.prehrat(co, None, false)
             }
@@ -198,8 +205,9 @@ impl Riadic {
 
     fn prehrat(&self, co: Json, od_ms: Option<u64>, v_relacii: bool) -> Uloha {
         let poradie = self.spolocne.dalsie();
-        // odpoveď na klik je vidieť hneď, aj keď sa predošlé dielo ešte zatvára
-        self.spolocne.zmen(|o| o.nove(co.clone()));
+        // odpoveď na klik je vidieť hneď, aj keď sa predošlé dielo ešte zatvára; čo má hrať z radu, sa ešte len ukáže
+        let rad = je_rad(&co);
+        self.spolocne.zmen(|o| if rad { o.stav.faza = Faza::Nacitava } else { o.nove(co.clone()) });
         Uloha::Prehrat { poradie, co, od_ms, v_relacii }
     }
 
@@ -245,6 +253,9 @@ struct Film {
     hra: Box<dyn Hra>,
     pozeranie: Arc<Pozeranie>,
     poradie: u64,
+    /// čo pustiť po konci a po chybe bez pričinenia stránky
+    po_konci: Option<String>,
+    po_chybe: Option<String>,
     faza: Faza,
     /// aspoň raz už bolo niečo vidno alebo počuť
     hralo: bool,
@@ -358,7 +369,17 @@ impl Vlakno {
 
     fn pusti(&mut self, poradie: u64, co: &Json, od_ms: Option<u64>, v_relacii: bool) {
         let zlyhalo = |s: &Spolocne, e: ChybaZdroja| {
-            if s.plati(poradie) {
+            if !s.plati(poradie) {
+                return;
+            }
+            if e.text.is_empty() {
+                // rad skladieb sa skončil, nie je to chyba
+                s.zmen(|o| {
+                    if o.stav.faza == Faza::Nacitava {
+                        o.prijmi(Stav { faza: Faza::Skoncene, ..Stav::default() });
+                    }
+                });
+            } else {
                 let stav = Stav { faza: Faza::Chyba(e.text), da_sa_znova: e.znova, ..Stav::default() };
                 s.zmen(|o| o.prijmi(stav));
             }
@@ -367,6 +388,7 @@ impl Vlakno {
             Ok(d) => d,
             Err(e) => return zlyhalo(&self.spolocne, e),
         };
+        let skutocne = d.co.as_deref().and_then(rozober);
         let cast = d.pozeranie.co.cast_ms;
         let pred = cast.filter(|_| v_relacii).map_or(0, |c| c.0);
         let pozeranie = Arc::new(d.pozeranie);
@@ -374,6 +396,9 @@ impl Vlakno {
         let titulky = titulky_same(d.jazyky.clone(), d.titulky);
         let (zdroj, povod) = zdroj(d.zdroj, d.jazyky);
         self.spolocne.zmen(|o| {
+            if let Some(co) = skutocne {
+                o.nove(co);
+            }
             (o.nazov, o.podnazov, o.povod) = (d.nazov, d.podnazov, povod);
             (o.predosly, o.dalsi) = (d.predosly, d.dalsi);
             o.cast_ms = cast;
@@ -400,6 +425,8 @@ impl Vlakno {
                     hra,
                     pozeranie,
                     poradie,
+                    po_konci: d.po_konci,
+                    po_chybe: d.po_chybe,
                     faza: Faza::Nacitava,
                     hralo: false,
                     posunute: false,
@@ -445,8 +472,25 @@ impl Vlakno {
                 f.ohlas(&self.spolocne, Chvila::Stoji);
             }
             // spojenie, zvuk aj karta sa uvoľnia; stránka vidí posledný stav ďalej
-            Faza::Skoncene | Faza::Chyba(_) => self.skonci(),
+            Faza::Skoncene | Faza::Chyba(_) => {
+                let dalej = if f.faza == Faza::Skoncene { f.po_konci.take() } else { f.po_chybe.take() };
+                self.skonci();
+                self.pokracuj(poradie, dalej.as_deref().and_then(rozober));
+            }
             _ => {}
+        }
+    }
+
+    /// Po skladbe z radu pustí ďalšiu, aj keď je stránka skrytá. Nie, keď si človek medzitým vybral niečo iné alebo chcel
+    /// po tomto diele skončiť.
+    fn pokracuj(&mut self, poradie: u64, co: Option<Json>) {
+        let Some(co) = co else { return };
+        if zamok(&self.spolocne.ohlasene).vypnut == Some(Vypnut::PoDieli) {
+            return;
+        }
+        let p = &self.spolocne.poradie;
+        if p.compare_exchange(poradie, poradie + 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            self.pusti(poradie + 1, &co, None, false);
         }
     }
 
@@ -594,6 +638,15 @@ impl Film {
         let ms = |ns: i64| (ns.max(0) / 1_000_000).unsigned_abs();
         self.pozeranie.miesto(ms(poloha), trvanie.map(ms), chvila);
     }
+}
+
+/// Odkaz na krok v rade skladieb; čo hrá, povie motor až pri otvorení.
+fn je_rad(co: &Json) -> bool {
+    co.kluc("druh").and_then(Json::text).as_deref() == Some("rad")
+}
+
+fn rozober(co: &str) -> Option<Json> {
+    json::rozober(co.as_bytes()).ok()
 }
 
 fn chyba(e: ChybaZdroja) -> NejdeOtvorit {

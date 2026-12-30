@@ -1,22 +1,23 @@
 //! **Rozhranie v prehliadači nad skutočným riadením** (vývoj a skúšky vzhľadu, nie program pre používateľa).
 //!
-//! `cargo run -p orchidea-stahovac --example rozhranie_server -- <priečinok zostavenej stránky> [port]` spustí na
+//! `cargo run -p orchidea-stahovac --example rozhranie_server -- <priečinok zostavenej stránky> [port] [hudba]` spustí na
 //! 127.0.0.1 stránku programu, za ňou to isté riadenie ako vo Windows a vymyslenú službu Xtream s vymysleným
-//! programom. Žiadny skutočný účet, žiadna cudzia sieť.
+//! programom. Žiadny skutočný účet, žiadna cudzia sieť. `hudba` je priečinok, ktorý „vyberie“ tlačidlo Vybrať priečinok
+//! v LÝRE; súbory sa len čítajú. Prehrávač tu nie je.
 
 #[path = "../tests/skusobny/mod.rs"]
 mod skusobny;
 
 use orchidea_stahovac::hostitel::Hostitel;
 use orchidea_stahovac::rad::stahovac_siete;
-use orchidea_stahovac::riadenie::Prostredie;
+use orchidea_stahovac::riadenie::{Prostredie, ZiadostOkna};
 use orchidea_stahovac::tajne::UloziskoTajnych;
 use orchidea_stahovac::testovaci;
 use skusobny::{Odpoved, Server, sluzba};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 const STANICE: [(&str, &str, u32); 14] = [
@@ -355,6 +356,7 @@ fn main() -> std::io::Result<()> {
     let mut args = std::env::args().skip(1);
     let koren = PathBuf::from(args.next().unwrap_or_else(|| "pc/okno/stranka".into()));
     let port: u16 = args.next().and_then(|p| p.parse().ok()).unwrap_or(8777);
+    let hudba = args.next().map(PathBuf::from);
     let sluzba = vymyslena_sluzba();
     let priecinok = std::env::temp_dir().join(format!("orchidea-rozhranie-{port}"));
     let _ = std::fs::remove_dir_all(&priecinok);
@@ -388,6 +390,8 @@ fn main() -> std::io::Result<()> {
     }
     let udalosti: Udalosti = Arc::default();
     let u = udalosti.clone();
+    let ciel: Arc<OnceLock<Hostitel>> = Arc::default();
+    let c = ciel.clone();
     let h = Hostitel::spusti(
         prostredie(false),
         Box::new(move |ano| Ok(prostredie(ano))),
@@ -398,8 +402,12 @@ fn main() -> std::io::Result<()> {
                 u.1.notify_all();
             }
         },
-        |z| println!("žiadosť okna: {z:?}"),
+        move |z| match (z, &hudba, c.get()) {
+            (ZiadostOkna::VyberHudbu(_), Some(p), Some(h)) => h.vybrana_hudba(p.clone()),
+            (z, ..) => println!("žiadosť okna: {z:?}"),
+        },
     )?;
+    let _ = ciel.set(h.clone());
     println!(
         "rozhranie http://127.0.0.1:{port}/ · skúšobná služba {} (meno {}, heslo {})",
         sluzba.adresa(),

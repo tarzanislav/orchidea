@@ -567,6 +567,9 @@ unsafe extern "system" fn vyber_priecinka_init(hwnd: Hwnd, m: u32, _lp: isize, d
 /// Otázka pri výbere priečinka sťahovania.
 pub const KAM_STAHOVAT: &str = "Vyber priečinok, kam sa budú sťahovať filmy, seriály a relácie";
 
+/// Otázka pri výbere priečinka s hudbou.
+pub const KDE_JE_HUDBA: &str = "Vyber priečinok s hudbou. Súbory ostanú na mieste.";
+
 /// Výber priečinka (dialóg Windows) s otázkou `nadpis`.
 pub fn vyber_priecinok(hwnd: Hwnd, zaciatok: &Path, nadpis: &str) -> Option<PathBuf> {
     let titulok = w(nadpis);
@@ -609,6 +612,8 @@ fn vybav_ziadosti(hwnd: Hwnd) {
                     });
                 }
             }
+            // LÝRA je len v novom okne
+            ZiadostOkna::VyberHudbu(_) | ZiadostOkna::Prehraj(_) => {}
         }
     }
 }

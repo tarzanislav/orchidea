@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+pub mod hudba;
 pub mod karta;
 pub mod kinovna;
 #[path = "../../../../media/tests/spolocne/ts.rs"]

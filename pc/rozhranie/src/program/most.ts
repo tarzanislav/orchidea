@@ -95,9 +95,49 @@ export type KnDetail = { nacitava: true; titul: KnTitul | null } | (KnPodrobne &
 export interface KnPrehlad { nacitava: boolean; chyba: string | null; pokracovat: KnTitul[]; dalsie: KnTitul[]; filmy: KnTitul[]; serialy: KnTitul[]; chcem: KnTitul[] }
 export interface KnMojZoznam { id: string; druh: 'oblubene' | 'chcem' | 'vlastny'; nazov: string; pocet: number | null; vlastny: boolean; smie_upravit: boolean; majitel: string | null; zdielany: boolean }
 
+/* ---- Karta LÝRA (`ly_*`): hudba v počítači a rádiá. ----
+ * Kľúče sú nepriehľadné: `s…` skladba, `a…` album, `i…` interpret, `z…` zoznam skladieb, `r…` rádio. Knižnica je celá v programe, príkazy sa pýtajú
+ * len jej a nikdy nečakajú. Dlhé zoznamy sa berú po stranách; čo hrať alebo zaradiť, sa hovorí cez `LyVyber`, nie tisíckami kľúčov. */
+/** `cita` = číta sa priečinok (prvé čítanie aj zmeny); čo už je prečítané, sa dá prezerať a hrať. `bez` = žiadny priečinok (obrazovka Kde máš hudbu?). */
+export interface LyKniznica { stav: 'bez' | 'cita' | 'hotova'; nacitava: boolean; skladieb: number; albumov: number; interpretov: number; trvanie_s: number; /** `celkom` je `null`, kým sa súbory ešte len hľadajú */ priebeh: { hotovo: number; celkom: number | null } | null; /** súbory, ktoré sa nedali prečítať */ preskocenych: number; priecinky: LyPriecinok[]; /** od najčastejšieho */ zanre: { nazov: string; albumov: number }[] }
+/** `chyba` = priečinok teraz nie je (odpojený disk); jeho skladby ostávajú zapamätané, len sa neukazujú. `cesta` patrí len na obrazovku. */
+export interface LyPriecinok { id: string; nazov: string; cesta: string; stav: 'cita' | 'hotovy' | 'chyba'; skladieb: number; albumov: number }
+export interface LyAlbum { kluc: string; nazov: string; interpret: string; /** `null` = výberovka rôznych interpretov */ interpret_kluc: string | null; rok: number | null; zaner: string | null; kvalita: string; skladieb: number; trvanie_s: number; /** obrázok dá príkaz `ly_obaly` */ obal: boolean; oblubeny: boolean }
+export interface LySkladba { kluc: string; nazov: string; interpret: string; interpret_kluc: string; album: string; album_kluc: string; disk: number | null; cislo: number | null; trvanie_s: number | null; kvalita: string; obal: boolean; oblubena: boolean }
+/** `obaly` sú kľúče najviac dvoch albumov s obalom */
+export interface LyInterpret { kluc: string; nazov: string; albumov: number; skladieb: number; trvanie_s: number; obaly: string[] }
+/** `pismena` ako pri filmoch: len s prvou stranou a pri radení podľa názvu alebo interpreta. */
+export interface LyStrana<T> { nacitava: boolean; celkom: number; polozky: T[]; pismena?: [string, number][] }
+export interface LySkladby extends LyStrana<LySkladba> { trvanie_s: number }
+/** `skladby` je prvých 200 skladieb, ostatné dá `ly_skladby`; `disky` = viac diskov, ukázať nadpisy podľa `disk`. */
+export interface LyAlbumCely extends LyAlbum { skladby: LySkladba[]; disky: boolean; dalsie: LyAlbum[] }
+export interface LyInterpretCely extends LyInterpret { albumy: LyAlbum[] }
+/** S pomlčkou na konci naopak (`nazov-`). Bez radenia: celá knižnica podľa interpreta, albumu a čísla, ostatné v ich vlastnom poradí. */
+export type LyRadenie = '' | 'nazov' | 'nazov-' | 'interpret' | 'interpret-' | 'album' | 'album-' | 'dlzka' | 'dlzka-' | 'pridane' | 'pridane-'
+/** Ktoré skladby: na výpis, prehratie, zaradenie do radu aj do zoznamu. `skladby` = celá knižnica alebo to, čo vyhovuje hľadaniu; `kluce` najviac 500. */
+export type LyVyber = ({ druh: 'skladby'; hladat?: string } | { druh: 'album' | 'interpret' | 'zoznam'; kluc: string } | { druh: 'oblubene' | 'naposledy' | 'rad' } | { druh: 'nahodny_album'; zanre?: string[] } | { druh: 'kluce'; kluce: string[] }) & { radenie?: LyRadenie }
+/** Položka radu: tá istá skladba v ňom môže byť viac ráz, preto má každá vlastné číslo `k`. `chyba` = nedala sa prehrať, rad ju preskočil. */
+export interface LyPolozkaRadu extends LySkladba { k: number; chyba: boolean }
+/** `teraz` je poradie hrajúcej položky v celom rade a `k` jej číslo; `zostava_s` = koľko ešte bude hrať s ňou vrátane. */
+export interface LyRad { celkom: number; teraz: number | null; k: number | null; zostava_s: number; nahodne: boolean; opakovat: 'nie' | 'vsetko' | 'jednu'; od: number; polozky: LyPolozkaRadu[] }
+/** Čo z LÝRY je práve v prehrávači; polohu, pauzu a hlasitosť hovorí `StavPrehravaca`. `ton_a` je nameraný tón A v Hz, kým sa meria, `null`. */
+export interface LyHra { skladba: LyPolozkaRadu | null; radio: LyRadio | null; poradie: number | null; celkom: number; nahodne: boolean; opakovat: LyRad['opakovat']; ton_a: number | null }
+/** `hra` je len pri hrajúcom rádiu, ktoré názov skladby posiela. `stav` je len pri vlastnom: adresa sa overuje na pozadí, `chyba` hovorí, prečo nehrá. */
+export interface LyRadio { kluc: string; nazov: string; krajina: 'Slovensko' | 'Česko' | 'Svet'; temy: string[]; hra: string | null; farba: string; logo: string | null; kvalita: string; verejnopravne: boolean; bez_reklam: boolean; posluchaci: boolean; vlastne: boolean; stav: 'overuje' | 'dobre' | 'chyba'; chyba: string | null; oblubene: boolean }
+export interface LyRadia { radia: LyRadio[]; temy: string[] }
+/** Skladby v Obľúbených sú v `ly_skladby` s `co: { druh: 'oblubene' }`. */
+export interface LyOblubene { radia: LyRadio[]; albumy: LyAlbum[]; skladieb: number }
+/** `obaly` sú kľúče najviac štyroch albumov */
+export interface LyZoznam { kluc: string; nazov: string; skladieb: number; trvanie_s: number; obaly: string[] }
+export interface LyHladanie { nacitava: boolean; interpreti: LyStrana<LyInterpret>; albumy: LyStrana<LyAlbum>; skladby: LySkladby; radia: LyStrana<LyRadio> }
+export interface LyZvuk { vyrovnat: boolean; ladenie: boolean; vizualizer: boolean }
+/** Vizualizér: 48 hodnôt 0 až 255 od hlbokých tónov po vysoké, najviac 30-krát za sekundu, len kým si ho stránka cez `ly_vizualizer` drží a hudba hrá. */
+let vizualizer: (v: number[]) => void = () => {}
+export const naVizualizer = (f: (v: number[]) => void) => (vizualizer = f)
+
 /* ---- Prehrávač (`prehravac`): príkazy a význam polí opisuje pc/prehravanie/ROZHRANIE.md, časti 2 až 4. ---- */
 /** Čo prehrať; adresa v ňom nikdy nie je. `od` a `do` sú v sekundách UTC. */
-export type CoPrehrat = { druh: 'stanica' | 'film' | 'diel'; kluc: string } | { druh: 'kn_film' | 'kn_diel'; kluc: string; verzia?: string; zvuk?: number; /** jazyk alebo `nikdy` */ titulky?: string } | { druh: 'relacia'; stanica: string; od: number; do?: number } | { druh: 'stiahnute'; id: number } | { druh: 'subor'; id: number; novy?: boolean; /** v editore: miesto ani pozreté sa nezapamätá */ strih?: boolean }
+export type CoPrehrat = { druh: 'stanica' | 'film' | 'diel' | 'skladba' | 'radio'; kluc: string } | { druh: 'kn_film' | 'kn_diel'; kluc: string; verzia?: string; zvuk?: number; /** jazyk alebo `nikdy` */ titulky?: string } | { druh: 'relacia'; stanica: string; od: number; do?: number } | { druh: 'stiahnute'; id: number } | { druh: 'subor'; id: number; novy?: boolean; /** v editore: miesto ani pozreté sa nezapamätá */ strih?: boolean }
 export interface StopaPrehravaca { id: number; druh: 'zvuk' | 'titulky'; meno: string; podrobnosti: string; oznacena: boolean; posun_ms: number; vynutene?: boolean }
 export interface UsekDiela { od_ms: number; do_ms: number }
 export interface TitulokPrehravaca { od_ms: number; do_ms: number; text: string; kurziva: boolean; poloha: 'dole' | 'hore' }
@@ -153,7 +193,7 @@ export async function prikaz<T = null>(meno: string, v: Record<string, unknown> 
 export async function pocuvaj(zmena: () => void) {
   for (;;) {
     try {
-      const v = JSON.parse(await posli('udalost', '')) as { oznam?: string | null; prehravac?: StavPrehravaca; kontrola?: KontrolaPocitaca }[]
+      const v = JSON.parse(await posli('udalost', '')) as { oznam?: string | null; prehravac?: StavPrehravaca; kontrola?: KontrolaPocitaca; vizualizer?: number[] }[]
       for (const u of v) {
         if (u.oznam) oznam(u.oznam)
         if (u.prehravac) {
@@ -161,9 +201,10 @@ export async function pocuvaj(zmena: () => void) {
           prehravac(u.prehravac)
         }
         if (u.kontrola) kontrola(u.kontrola)
+        if (u.vizualizer) vizualizer(u.vizualizer)
       }
-      // stav prehrávača a kontrola sú celé v udalosti, ostatné údaje sa nimi nemenia
-      if (v.some((u) => !u.prehravac && !u.kontrola)) zmena()
+      // stav prehrávača, kontrola a vizualizér sú celé v udalosti, ostatné údaje sa nimi nemenia
+      if (v.some((u) => !u.prehravac && !u.kontrola && !u.vizualizer)) zmena()
     } catch {
       await new Promise((r) => setTimeout(r, 1000))
     }

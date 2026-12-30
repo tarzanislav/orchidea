@@ -71,4 +71,4 @@ pub use vlakno::{FrontaZvuku, KontajnerVoVlakne, Otvaranie, StavFronty, VolbyVla
 pub use volba_zvuku::{
     DruhVyberu, JedenZvuk, VolbaZvuku, VyberZvuku, ZvukoveVydanie, poradie_jazyka, poradie_jazyka_s,
 };
-pub use zivy::{VolbyZiveho, ZivyPrud};
+pub use zivy::{HlasenieNazvu, VolbyZiveho, ZivyPrud};

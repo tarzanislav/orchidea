@@ -264,6 +264,15 @@ fn ziadost(app: &AppHandle, z: ZiadostOkna, hostitel: Option<&Hostitel>) {
                 h.vybrany_priecinok(novy);
             }
         }
+        ZiadostOkna::VyberHudbu(p) => {
+            if let (Some(p), Some(h)) = (system::vyber_hudbu(okno.as_ref(), &p), hostitel) {
+                h.vybrana_hudba(p);
+            }
+        }
+        ZiadostOkna::Prehraj(co) => {
+            app.state::<Program>()
+                .pre_okno(&format!(r#"{{"prikaz":"prehravac","urob":"prehrat","co":{co}}}"#));
+        }
         // kopírovanie robí stránka sama
         ZiadostOkna::Kopiruj(_) => {}
     }
