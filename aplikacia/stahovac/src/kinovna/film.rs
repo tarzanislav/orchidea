@@ -222,6 +222,7 @@ pub(crate) fn dielo(spojka: Spojka, z: Zadanie, p: Popis, hodiny: fn() -> i64) -
     let hlas: Hlas = Arc::new(move |k: KdeSom| relacia.miesto(&k));
     let co = Polozka { kluc: String::new(), titul: None, cast_ms: None, historia: None, zive_od: None };
     Dielo {
+        co: None,
         nazov: p.nazov,
         podnazov: p.podnazov,
         od_ms: 0,
@@ -233,6 +234,8 @@ pub(crate) fn dielo(spojka: Spojka, z: Zadanie, p: Popis, hodiny: fn() -> i64) -
         dalsi,
         uvod: None,
         zaver: None,
+        po_konci: None,
+        po_chybe: None,
         pozeranie: Pozeranie { co, hlas, zrus, titulky: Some(Arc::new(move |stopa| vybrane.titulky(stopa))) },
         priprav: Some(Priprava::nova(move |d, plati| priprav.priprav(d, plati))),
     }

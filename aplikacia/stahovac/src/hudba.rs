@@ -4,7 +4,7 @@
 //! - [`vlakno`] – číta priečinky na pozadí s nízkou prednosťou; prvý raz všetko, potom len to, čo sa zmenilo,
 //! - [`priecinky`] – čo v nich je, [`citanie`] – značky jedného súboru, [`index`] – uložené výsledky,
 //! - [`albumy`] – zoskupenie do albumov, [`kniznica`] – hotová knižnica na prezeranie, radenie a hľadanie,
-//! - [`rad`] – čo hrá a čo príde potom,
+//! - [`rad`] – čo hrá a čo príde potom, [`moje`] – obľúbené, naposledy hrané, zoznamy a vlastné rádiá,
 //! - [`obaly`] – zmenšené obaly na disku, [`text`] – abeceda a porovnávanie bez diakritiky.
 //!
 //! Kým človek kartu neotvorí, nebeží nič. Potom sa priečinky skontrolujú najviac raz za [`KONTROLA_ZNOVA`], a to len
@@ -15,9 +15,11 @@ pub mod albumy;
 pub mod citanie;
 pub mod index;
 pub mod kniznica;
+pub mod moje;
 pub mod obaly;
 pub mod priecinky;
 pub mod rad;
+pub mod radio;
 pub mod text;
 mod vlakno;
 
@@ -233,4 +235,4 @@ impl Drop for Hudba {
 }
 
 #[cfg(test)]
-mod skusky;
+pub(crate) mod skusky;

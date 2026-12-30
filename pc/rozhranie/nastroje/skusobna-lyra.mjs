@@ -26,7 +26,8 @@ export function lyra({ U, NAVRH, A, B, nahoda, cisty, kresli, svg, zmena, pusti,
   const ALB_I = Map.groupBy(ALBUMY.filter((z) => z.a.interpret_kluc), (z) => z.a.interpret_kluc), SKL_I = Map.groupBy(SKLADBY, (s) => s.interpret_kluc)
   const sucet = (z) => z.reduce((n, s) => n + (s.trvanie_s ?? 0), 0)
   const clovek = (i) => { const z = ALB_I.get(i.kluc) ?? [], s = SKL_I.get(i.kluc) ?? []; return { ...i, albumov: z.length, skladieb: s.length, trvanie_s: sucet(s), obaly: z.filter((x) => x.a.obal).slice(0, 2).map((x) => x.a.kluc) } }
-  const podlaMena = (f) => (a, b) => cisty(f(a)).localeCompare(cisty(f(b)), 'sk')
+  /* slovenská abeceda ako v programe: Č za C, Ch za H, „2“ pred „10“ */
+  const abeceda = new Intl.Collator('sk', { numeric: true }), podlaMena = (f) => (a, b) => abeceda.compare(f(a), f(b))
   const LUDIA = [...INTERPRETI.values()].filter((i) => ALB_I.has(i.kluc)).map(clovek).sort(podlaMena((x) => x.nazov))
 
   /* priečinky a čítanie */
@@ -57,7 +58,7 @@ export function lyra({ U, NAVRH, A, B, nahoda, cisty, kresli, svg, zmena, pusti,
     const f = RADENIE[radenie.replace('-', '')]
     return f ? [...z].sort(radenie.endsWith('-') ? (a, b) => f(b, a) : f) : z
   }
-  const pismena = (z, f) => z.reduce((v, x, i) => { const p = /[a-z]/.test(cisty(f(x))[0]) ? cisty(f(x))[0].toUpperCase() : '#'; if (v.at(-1)?.[0] !== p) v.push([p, i]); return v }, [])
+  const pismena = (z, f) => z.reduce((v, x, i) => { const t = f(x), p = /^ch/i.test(t) ? 'Ch' : /^[čřšž]/i.test(t) ? t[0].toUpperCase() : /^[a-z]/.test(cisty(t)) ? cisty(t)[0].toUpperCase() : '#'; if (!v.some((y) => y[0] === p)) v.push([p, i]); return v }, [])
   const strana = (z, { od = 0, pocet = 100 }, tvar, f) => ({ nacitava: nacitava(), celkom: z.length, polozky: z.slice(od, od + Math.min(pocet, 200)).map(tvar), ...(f && !od ? { pismena: pismena(z, f) } : {}) })
   const vyberAlbumy = ({ radenie = 'pridane', zanre = [], hladat }) => { const z = albumy().filter((x) => (!zanre.length || zanre.includes(x.a.zaner)) && (!hladat || sedi(hladat, x.a.nazov, x.a.interpret))), r = radenie.replace('-', ''); if (r === 'rok') z.sort((a, b) => (b.a.rok ?? 0) - (a.a.rok ?? 0)); else if (r === 'nazov' || r === 'interpret') z.sort(podlaMena((x) => x.a[r])); else if (!NAVRH) z.reverse(); return radenie.endsWith('-') ? z.reverse() : z }
   const ludia = ({ hladat }) => (!PRIECINKY.length ? [] : hladat ? LUDIA.filter((x) => sedi(hladat, x.nazov, '')) : LUDIA)
@@ -131,7 +132,7 @@ export function lyra({ U, NAVRH, A, B, nahoda, cisty, kresli, svg, zmena, pusti,
     ly_zoznamy: () => ZOZNAMY.map(zoznam),
     ly_zoznam_uprav: ({ urob, ...v }) => po((ZOZNAM[urob] ?? chyba('neznámy úkon'))(v)),
     ly_radia: () => ({ radia: [...RADIA].sort((a, b) => b.vlastne - a.vlastne).map(RA), temy: [...new Set(RADIA.flatMap((r) => r.temy))].sort((a, b) => a.localeCompare(b, 'sk')) }),
-    ly_radio_pridaj: ({ nazov, adresa, krajina = 'Slovensko' }) => { if (!nazov?.trim()) chyba('Zadaj názov rádia.'); if (!/^https?:\/\/\S+\.\S+/.test(adresa.trim())) chyba('Adresa má začínať https:// alebo http://'); const r = { kluc: `rv${dalsieR++}`, nazov: nazov.trim(), krajina, temy: ['Moje'], hra: null, farba: FARBY[dalsieR % 8], logo: null, kvalita: '', verejnopravne: false, bez_reklam: false, posluchaci: false, vlastne: true }; RADIA.push(r); over(r, adresa); return po({ kluc: r.kluc }) },
+    ly_radio_pridaj: ({ nazov, adresa, krajina = 'Slovensko' }) => { if (!nazov?.trim()) chyba('Zadaj názov rádia.'); if (!/^https?:\/\/\S+\.\S+/.test(adresa.trim())) chyba('Adresa má začínať https:// alebo http://'); const r = { kluc: `r.${dalsieR++}`, nazov: nazov.trim(), krajina, temy: ['Moje'], hra: null, farba: FARBY[dalsieR % 8], logo: null, kvalita: '', verejnopravne: false, bez_reklam: false, posluchaci: false, vlastne: true }; RADIA.push(r); over(r, adresa); return po({ kluc: r.kluc }) },
     ly_radio_uprav: ({ urob, kluc, ...v }) => { const r = radioK(kluc); if (!r.vlastne) chyba('Upraviť sa dá len vlastné rádio.'); (RADIO[urob] ?? chyba('neznámy úkon'))(r, v); return po() },
     ly_zvuk: (v) => { const z = Object.entries(v).filter(([k]) => k in ZVUK); for (const [k, h] of z) ZVUK[k] = h; if (z.length) zmena(); return { ...ZVUK } },
     ly_vizualizer: ({ ano }) => { clearInterval(viz); if (ano) { let n = 0; viz = setInterval(() => { n++; udalost({ vizualizer: Array.from({ length: 48 }, (_, i) => Math.round(255 * Math.max(0, (1 - i / 64) * (0.45 + 0.4 * Math.sin(n / 5 + i * 0.7) * Math.sin(n / 17 + i)))))}) }, 33) } return null },

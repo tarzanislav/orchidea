@@ -207,6 +207,13 @@ impl Kniznica {
         self.korene.get(i).map(std::path::PathBuf::as_path)
     }
 
+    /// Koľko skladieb a albumov je z tohto priečinka.
+    pub fn v_priecinku(&self, cesta: &std::path::Path) -> (usize, usize) {
+        let Some(koren) = self.korene.iter().position(|k| k == cesta) else { return (0, 0) };
+        let moje = || self.skladby.iter().filter(|s| s.koren == koren);
+        (moje().count(), moje().map(|s| s.album).collect::<HashSet<_>>().len())
+    }
+
     /// Kde je súbor skladby.
     pub fn subor(&self, i: usize) -> Option<std::path::PathBuf> {
         let s = self.skladby.get(i)?;
@@ -578,7 +585,7 @@ fn zloz(vstup: Vec<(usize, Arc<Zaznam>)>, skupiny: Vec<Skupina>, korene: &[Koren
 }
 
 #[cfg(test)]
-pub(super) mod skusky {
+pub(crate) mod skusky {
     use super::*;
     use std::path::PathBuf;
 

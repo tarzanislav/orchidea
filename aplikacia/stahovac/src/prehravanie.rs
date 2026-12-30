@@ -99,6 +99,8 @@ pub struct Sused {
 /// Čo prehrať.
 #[derive(Debug)]
 pub struct Dielo {
+    /// odkaz, ktorý má vidieť stránka, keď sa čo hrať rozhodlo až pri otvorení (rad skladieb)
+    pub co: Option<String>,
     pub nazov: String,
     pub podnazov: Option<String>,
     /// kde začať (od začiatku diela): kde človek naposledy skončil, pri relácii z archívu jej začiatok
@@ -115,6 +117,9 @@ pub struct Dielo {
     /// úvod a záver, ktoré sa dajú preskočiť, keď ich pozná server; inak ich prehrávač hľadá v kapitolách
     pub uvod: Option<Usek>,
     pub zaver: Option<Usek>,
+    /// odkaz, ktorý prehrávač po konci alebo po chybe pustí sám, bez stránky (rad skladieb)
+    pub po_konci: Option<String>,
+    pub po_chybe: Option<String>,
     pub pozeranie: Pozeranie,
     pub(crate) priprav: Option<Priprava>,
 }
@@ -126,6 +131,7 @@ impl Dielo {
         let co = Polozka { kluc: String::new(), titul: None, cast_ms: None, historia: None, zive_od: None };
         let pozeranie = Pozeranie { co, hlas: Arc::new(|_| ()), zrus: Arc::default(), titulky: None };
         Self {
+            co: None,
             nazov,
             podnazov: None,
             od_ms: 0,
@@ -137,6 +143,8 @@ impl Dielo {
             dalsi: None,
             uvod: None,
             zaver: None,
+            po_konci: None,
+            po_chybe: None,
             pozeranie,
             priprav: None,
         }

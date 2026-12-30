@@ -105,6 +105,11 @@ impl RadSkladieb {
         ((u128::from(z ^ (z >> 31)) * n as u128) >> 64) as usize
     }
 
+    /// Náhodné miesto v zozname s `n` prvkami (`n` > 0).
+    pub fn nahodne_z(&mut self, n: usize) -> usize {
+        self.hod(n.max(1))
+    }
+
     /// Zamieša položky od miesta `od` (Fisher a Yates).
     fn zamiesaj(&mut self, od: usize) {
         for i in (od + 1..self.polozky.len()).rev() {
@@ -418,7 +423,7 @@ mod skusky {
         assert!(prve.len() > 5);
         // celý rad raz dookola: každá raz, nové kolo má iné poradie a nezačína poslednou
         r.opakovat = Opakovat::Vsetko;
-        let mut kolo = |r: &mut RadSkladieb| {
+        let kolo = |r: &mut RadSkladieb| {
             let mut z = vec![hra(r)];
             (1..30).for_each(|_| z.push(hraj(r.dohrala())));
             z

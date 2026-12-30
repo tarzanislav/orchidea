@@ -39,6 +39,10 @@ mod vyber {
         okno_win::vyber_priecinok(hwnd(okno), zaciatok, okno_win::KAM_STAHOVAT)
     }
 
+    pub fn vyber_hudbu(okno: Option<&WebviewWindow>, zaciatok: &Path) -> Option<PathBuf> {
+        okno_win::vyber_priecinok(hwnd(okno), zaciatok, okno_win::KDE_JE_HUDBA)
+    }
+
     pub fn vyber_merania(okno: Option<&WebviewWindow>, zaciatok: &Path) -> Option<PathBuf> {
         okno_win::vyber_priecinok(hwnd(okno), zaciatok, "Vyber priečinok, kam má zberač ukladať merania")
     }
@@ -90,6 +94,10 @@ mod vyber {
     }
 
     pub fn vyber_priecinok(_okno: Option<&WebviewWindow>, _zaciatok: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    pub fn vyber_hudbu(_okno: Option<&WebviewWindow>, _zaciatok: &Path) -> Option<PathBuf> {
         None
     }
 

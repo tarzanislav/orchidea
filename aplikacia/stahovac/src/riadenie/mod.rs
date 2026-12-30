@@ -20,6 +20,7 @@ mod akcie;
 mod filmy;
 mod karty;
 mod kinovna;
+mod lyra;
 mod most;
 pub mod pc;
 mod prave_bezi;
@@ -119,6 +120,10 @@ pub enum ZiadostOkna {
     UkazSubor(PathBuf),
     /// výber priečinka sťahovania (začať v tomto)
     VyberPriecinok(PathBuf),
+    /// výber priečinka s hudbou (začať v tomto)
+    VyberHudbu(PathBuf),
+    /// pustiť v prehrávači tento odkaz (rad skladieb začal hrať)
+    Prehraj(String),
     /// H486: text do schránky (Ctrl+C v poli, Kopírovať názov) – nikdy heslo ani adresa prúdu
     Kopiruj(String),
 }
@@ -271,6 +276,9 @@ pub struct Riadenie {
     v_kinovni: crate::kinovna::Hladac,
     /// karta Kinovne pre nové rozhranie
     karta_kinovny: kinovna::KartaKinovny,
+    /// hudba v počítači a karta LÝRA
+    hudba: crate::hudba::Hudba,
+    karta_lyry: lyra::KartaLyry,
     stav_vecernice_kedy: Option<std::time::Instant>,
     /// hlásenie nad obrazovkou (zmizne pri ďalšom klávese)
     hlasenie: Option<String>,
@@ -507,6 +515,8 @@ impl Riadenie {
             karty,
             v_kinovni: crate::kinovna::Hladac::default(),
             karta_kinovny: kinovna::KartaKinovny::default(),
+            hudba: crate::hudba::Hudba::nova(&pamat, nastavenia.hudba.clone(), zobud.clone()),
+            karta_lyry: lyra::KartaLyry::nova(&p.priecinok, zobud.clone()),
             stav_vecernice_kedy: None,
             priecinok: p.priecinok,
             nastavenia,
@@ -603,6 +613,7 @@ impl Riadenie {
         // miesto v práve zatvorenom filme sa ešte pošle serveru
         self.kinovna.ukonci(std::time::Duration::from_millis(1500));
         self.stiahnute.zrus();
+        self.hudba.ukonci(std::time::Duration::from_secs(1));
         let teraz = self.teraz();
         // čo sa pošle na server, musí byť skôr na disku
         self.obnov_tituly();
@@ -807,6 +818,7 @@ impl Riadenie {
         if let Some(t) = self.kinovna.vezmi_oznam() {
             self.hlas(t);
         }
+        self.zmena |= self.zmena_lyry();
         self.zmena |= self.karty.vezmi_zmenu();
         self.dopln_stiahnute();
         self.zmena |= self.stiahnute.vezmi_zmenu();

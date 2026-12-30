@@ -113,6 +113,26 @@ impl Skuska {
                 (d.nazov, d.podnazov) = ("Linka".into(), Some(sused(n).nazov));
                 (d.predosly, d.dalsi) = ((n > 1).then(|| sused(n - 1)), (n < 3).then(|| sused(n + 1)));
             }
+            if co.contains(r#""rad""#) || co.contains("skladba") {
+                // rad troch skladieb; druhá sa nedá prehrať, po tretej je koniec
+                let cislo = |x: &str| co.contains(x);
+                let n = match () {
+                    () if cislo("dohrala1") => 2,
+                    () if cislo("nejde2") => 3,
+                    () if cislo("dohrala3") => {
+                        return Err(ChybaZdroja { text: String::new(), znova: false });
+                    }
+                    () => 1,
+                };
+                let krok = |k: &str| format!(r#"{{"druh":"rad","krok":"{k}"}}"#);
+                d.nazov = format!("Skladba {n}");
+                d.od_ms = 0;
+                d.co = Some(format!(r#"{{"druh":"skladba","kluc":"s{n}"}}"#));
+                d.predosly = Some(Sused { nazov: String::new(), co: krok("predosla") });
+                (d.po_konci, d.po_chybe) =
+                    (Some(krok(&format!("dohrala{n}"))), Some(krok(&format!("nejde{n}"))));
+                return Ok(d);
+            }
             if co.contains("kn_") {
                 (d.uvod, d.zaver) = (Some((30_000, 90_000)), Some((3_400_000, 3_600_000)));
             }
@@ -508,4 +528,48 @@ fn titulky_k_zvuku_aj_z_teletextu() {
     stopy[0].jazyk = Some("slk".into());
     assert_eq!(vyber(&stopy, KedyTitulky::KedTreba), Some(None));
     assert_eq!(vyber(&stopy, KedyTitulky::Vzdy), Some(Some(1)));
+}
+
+/// Rad skladieb ide ďalej bez stránky, skladbu, ktorá nejde, preskočí a po poslednej skončí bez chyby.
+#[test]
+fn rad_skladieb_ide_sam() {
+    let s = Skuska::nova("rad");
+    let dalsia = || s.hlasy.recv_timeout(Duration::from_secs(5)).unwrap();
+    let hlas = s.pusti(r#"{"druh":"skladba","kluc":"s1"}"#);
+    hlas(hlasenie(Faza::Hra));
+    hlas(hlasenie(Faza::Skoncene));
+    let druha = dalsia();
+    assert_eq!(
+        (s.stav("nazov"), s.stav("co")),
+        (r#""Skladba 2""#.into(), r#"{"druh":"skladba","kluc":"s2"}"#.into())
+    );
+    druha(Stav { faza: Faza::Chyba("poškodená".into()), ..Stav::default() });
+    let tretia = dalsia();
+    assert_eq!((s.stav("nazov"), s.stav("stav")), (r#""Skladba 3""#.into(), r#""nacitava""#.into()));
+    tretia(hlasenie(Faza::Hra));
+    // Predošlá povie, kde skladba práve je; kým sa otvorí, stránka vidí tú, čo hrala
+    s.povedz(r#""urob":"predosly""#);
+    let znova = dalsia();
+    let posledne = zamok(&s.otvorene).last().unwrap().clone();
+    assert!(posledne.contains(r#""krok":"predosla","poloha_ms":60"#), "{posledne}");
+    drop(znova);
+    // koniec radu nie je chyba
+    let tretia = s.pusti(r#"{"druh":"rad","krok":"nejde2"}"#);
+    tretia(hlasenie(Faza::Hra));
+    tretia(hlasenie(Faza::Skoncene));
+    let od = Instant::now();
+    while zamok(&s.otvorene).last().is_none_or(|o| !o.contains("dohrala3")) {
+        assert!(od.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!((s.stav("stav"), s.stav("nazov")), (r#""skoncene""#.into(), r#""Skladba 3""#.into()));
+    // „po tejto skladbe vypnúť“ rad zastaví
+    let prva = s.pusti(r#"{"druh":"skladba","kluc":"s1"}"#);
+    prva(hlasenie(Faza::Hra));
+    s.povedz(r#""urob":"vypnut_o","po_dieli":true"#);
+    s.stalo_sa();
+    prva(hlasenie(Faza::Skoncene));
+    assert_eq!(s.stalo_sa(), ["koniec", "zhasni"]);
+    assert!(s.hlasy.recv_timeout(Duration::from_millis(100)).is_err());
 }
