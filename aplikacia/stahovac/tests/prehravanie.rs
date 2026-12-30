@@ -15,7 +15,7 @@ use orchidea_stahovac::prehravanie::{Chvila, ChybaZdroja, Dielo, Zdroj, uprednos
 use orchidea_stahovac::rad::stahovac_siete;
 use orchidea_stahovac::riadenie::Prostredie;
 use orchidea_stahovac::tajne::UloziskoTajnych;
-use skusobny::{HESLO, MENO, Odpoved, Poziadavka, Server, T, den, sluzba, vysielanie};
+use skusobny::{HESLO, MENO, Odpoved, Poziadavka, Server, T, den, po_castiach, sluzba, vysielanie};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -58,18 +58,6 @@ fn filmy() -> String {
         film(1005, "Nie je film", ""),
     ];
     format!("[{}]", v.join(","))
-}
-
-/// Súbor od pozície podľa poľa `Range`.
-fn po_castiach(p: &Poziadavka, d: &[u8]) -> Odpoved {
-    let Some(r) = p.range.as_deref().and_then(|r| r.strip_prefix("bytes=")) else {
-        return Odpoved { stav: 200, telo: d.to_vec(), ..Odpoved::default() };
-    };
-    let (od, po) = r.split_once('-').unwrap();
-    let od: usize = od.parse().unwrap();
-    let po = po.parse().unwrap_or(d.len() - 1).min(d.len() - 1);
-    Odpoved { stav: 206, telo: d[od..=po].to_vec(), ..Odpoved::default() }
-        .s("Content-Range", &format!("bytes {od}-{po}/{}", d.len()))
 }
 
 const ZIADNA: Odpoved = Odpoved { stav: 404, hlavicky: Vec::new(), telo: Vec::new(), odrezat_po: None };

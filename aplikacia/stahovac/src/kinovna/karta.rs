@@ -1,6 +1,7 @@
 //! **Čo program o Kinovni vie** práve teraz. Mení to vlákno Kinovny, číta riadenie; server sa kvôli čítaniu nepýta.
 
 use super::vlakno::UpravaZoznamu;
+use crate::prehravanie::podnazov_dielu;
 use lyra_s3::tituly::bez_podpisu;
 use lyra_s3::typy::je_rozpozerana;
 use lyra_s3::{
@@ -115,7 +116,38 @@ fn obmedz<K: Clone + Eq + Hash, T>(m: &mut HashMap<K, Udaj<T>>) {
     }
 }
 
+/// Séria, číslo a názov dielu.
+pub fn podnazov(p: &SuhrnPolozky) -> Option<String> {
+    match p.cislo_sezony {
+        Some(s) => podnazov_dielu(s, p.cislo_dielu, &p.nazov),
+        None => Some(p.nazov.trim().to_string()).filter(|n| !n.is_empty()),
+    }
+}
+
+/// Názov, pri diele názov seriálu a pod ním diel.
+pub fn nazvy_polozky(p: &SuhrnPolozky) -> (String, Option<String>) {
+    match (&p.druh, &p.serial_nazov) {
+        (DruhPolozky::Diel, Some(serial)) => (serial.clone(), podnazov(p)),
+        _ => (p.nazov.clone(), None),
+    }
+}
+
 impl Karta {
+    /// Názov a podnázov pre prehrávač; `None` = titul program nepozná.
+    pub fn nazvy(&self, id: &str) -> Option<(String, Option<String>)> {
+        if let Some(t) = self.titul(id) {
+            return Some((t.nazov.clone(), t.rok.map(|r| r.to_string())));
+        }
+        let p = self.polozky.get(id)?;
+        // diel zo série názov seriálu mať nemusí
+        let serial = p.serial_id.as_deref().and_then(|s| self.titul(s)).map(|t| t.nazov.clone());
+        Some(match nazvy_polozky(p) {
+            (nazov, None) if p.druh == DruhPolozky::Diel => (serial.unwrap_or(nazov), podnazov(p)),
+            (nazov, None) => (nazov, p.rok.map(|r| r.to_string())),
+            x => x,
+        })
+    }
+
     /// Položky zo servera: zapamätá si ich a vráti ich čísla v tom istom poradí.
     pub fn pridaj(&mut self, v: Vec<SuhrnPolozky>) -> Vec<String> {
         let cista = |a: Option<String>| a.as_deref().and_then(bez_podpisu);

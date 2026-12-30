@@ -1,12 +1,11 @@
 //! Tvar údajov Kinovne pre stránku (`Kn…` v `pc/rozhranie/src/program/most.ts`): všetko, čo majú tituly z IPTV, a čo
 //! server vie navyše.
 
-use crate::kinovna::karta::Karta;
+use crate::kinovna::karta::{Karta, nazvy_polozky};
 use crate::kinovna::vyber::Moznosti;
 use crate::kinovna::{Kluc, Tvar, ZiadostObrazka, film};
 use crate::prehravanie::meno_jazyka;
 use crate::riadenie::most::{desatinne, obj, volitelny};
-use crate::riadenie::prehravanie::podnazov_dielu;
 use lyra_s3::{
     DetailPolozky, DruhPolozky, DruhPrudu, DruhZoznamuServera, Osoba, StavVerzie, SuhrnPolozky, TitulServera,
     UdajePouzivatela, Verzia, ZoznamServera,
@@ -136,36 +135,6 @@ fn suhrn(k: &Karta, p: &SuhrnPolozky) -> Polia {
     v.extend(udaje(k.udaje(&p.id).unwrap_or(&p.pouzivatel), celok));
     v.extend(bez_stahovania());
     v
-}
-
-/// Séria, číslo a názov dielu.
-pub fn podnazov(p: &SuhrnPolozky) -> Option<String> {
-    match p.cislo_sezony {
-        Some(s) => podnazov_dielu(s, p.cislo_dielu, &p.nazov),
-        None => Some(p.nazov.trim().to_string()).filter(|n| !n.is_empty()),
-    }
-}
-
-fn nazvy_polozky(p: &SuhrnPolozky) -> (String, Option<String>) {
-    match (&p.druh, &p.serial_nazov) {
-        (DruhPolozky::Diel, Some(serial)) => (serial.clone(), podnazov(p)),
-        _ => (p.nazov.clone(), None),
-    }
-}
-
-/// Názov a podnázov pre prehrávač.
-pub fn nazvy(k: &Karta, id: &str) -> (String, Option<String>) {
-    if let Some(t) = k.titul(id) {
-        return (t.nazov.clone(), t.rok.map(|r| r.to_string()));
-    }
-    let Some(p) = k.polozky.get(id) else { return Default::default() };
-    // diel zo série názov seriálu mať nemusí
-    let serial = p.serial_id.as_deref().and_then(|s| k.titul(s)).map(|t| t.nazov.clone());
-    match nazvy_polozky(p) {
-        (nazov, None) if p.druh == DruhPolozky::Diel => (serial.unwrap_or(nazov), podnazov(p)),
-        (nazov, None) => (nazov, p.rok.map(|r| r.to_string())),
-        x => x,
-    }
 }
 
 /// Čo server v zozname neposiela, je `null`: podľa toho sa vyberať nedá.

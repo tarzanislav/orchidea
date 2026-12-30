@@ -12,7 +12,7 @@ mod tvar;
 use super::Riadenie;
 use super::most::{adresa_obrazka, obj, volitelny};
 use crate::kinovna::film::{self, Popis, Zadanie};
-use crate::kinovna::karta::{Co, Karta, Znacka};
+use crate::kinovna::karta::{Co, Karta, Znacka, podnazov};
 use crate::kinovna::vyber::{Kniznica, Miesto, Moje, Vyber};
 use crate::kinovna::{Kluc, Tvar, UpravaZoznamu, ZiadostObrazka};
 use crate::prehravanie::{Dielo, KedyTitulky};
@@ -494,7 +494,9 @@ impl Riadenie {
             }
         }
         self.kinovna.karta(|k| {
-            (p.nazov, p.podnazov) = tvar::nazvy(k, &id);
+            // diel, ku ktorému sa prišlo cez koniec série, program ešte nevidel: zvyšok povie server s plánom
+            let serial = || Some((k.titul(p.serial.as_deref()?)?.nazov.clone(), None));
+            (p.nazov, p.podnazov) = k.nazvy(&id).or_else(serial).unwrap_or_default();
             let podrobnosti = k.podrobnosti.get(&id).and_then(|d| d.hodnota.clone());
             if let Some(d) = podrobnosti.filter(|_| z.zvuk.is_none()) {
                 let chcena = z.verzia.as_ref().or(d.preferovana_verzia.as_ref());
@@ -510,7 +512,7 @@ impl Riadenie {
                 .filter(|p| p.druh == DruhPolozky::Diel && (p.dostupne || p.id == id))
                 .collect();
             if let Some(i) = dostupne.iter().position(|p| p.id == id) {
-                let sused = |p: &&SuhrnPolozky| (p.id.clone(), tvar::podnazov(p).unwrap_or_default());
+                let sused = |p: &&SuhrnPolozky| (p.id.clone(), podnazov(p).unwrap_or_default());
                 p.predosly = i.checked_sub(1).and_then(|i| dostupne.get(i)).map(sused);
                 p.dalsi = dostupne.get(i + 1).map(sused);
             }

@@ -25,6 +25,8 @@ const TITULKY_VOPRED_NS: i64 = 1_000 * MS;
 const TITULKY_SPAT_NS: i64 = 15_000 * MS;
 /// Posun o menej sa pri novom otvorení HLS nerobí: server začína na najbližšej kľúčovej snímke.
 const BLIZKO_NS: i64 = 1_500 * MS;
+/// Kľúčová snímka pred miestom posunu býva bližšie; ďalej znamená, že prúd tam ešte nesiaha.
+const DALEKO_NS: i64 = 15_000 * MS;
 /// Nová adresa sa po neúspechu skúša najskôr po tomto čase.
 const ADRESA_ZNOVA: Duration = Duration::from_secs(5);
 
@@ -223,6 +225,7 @@ impl Prud {
                 Err(TryRecvError::Empty) => Presun::Plan(rx),
                 Ok(Ok(p)) => {
                     self.prud_servera = p.plan.relacia.clone();
+                    zamok(&self.relacia.stav).prud = p.plan.relacia.clone();
                     Presun::Otvara(Box::new(otvor_prud(&p).map_err(chyba)?), Box::new(p))
                 }
                 Ok(Err(e)) => return Err(chyba(e.text)),
@@ -249,6 +252,11 @@ impl Prud {
     /// Čas filmu, ktorým sa pripravený prúd začína.
     fn zaciatok_prudu(&self) -> i64 {
         self.k.zaciatok_ns().unwrap_or(0) + self.posun_ns
+    }
+
+    fn cas_paketu(&self, p: &Paket) -> Option<i64> {
+        let z = self.k.stopy().get(p.stopa)?.zakladna;
+        na_ns(p.pts.or(p.dts)?, z).map(|t| t + self.posun_ns)
     }
 
     /// Paket prúdu s časom filmu a stopou, ktorú pozná prehrávač.
@@ -302,7 +310,12 @@ impl Kontajner for Prud {
         }
         match self.k.dalsi_paket() {
             Ok(Some(p)) => {
-                self.po_posune = None;
+                let ciel = self.po_posune.take();
+                if let Some(ciel) = ciel.filter(|c| self.cas_paketu(&p).is_some_and(|t| c - t > DALEKO_NS)) {
+                    // prúd ide len po koniec pripravenej časti
+                    self.presun_na(ciel);
+                    return Ok(None);
+                }
                 Ok(Some(self.preloz(p)))
             }
             Ok(None) => Ok(None),

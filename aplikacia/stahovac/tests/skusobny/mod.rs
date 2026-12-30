@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod karta;
+pub mod kinovna;
 #[path = "../../../../media/tests/spolocne/ts.rs"]
 #[allow(clippy::too_many_arguments)]
 pub mod ts;
@@ -21,12 +23,16 @@ pub const HESLO: &str = "TajneHeslo9";
 /// Pevný čas skúšok: 26. 12. 2026 15:46:40 UTC.
 pub const T: i64 = 1_798_300_000;
 
-/// Požiadavka: cesta, parametre otázky a hlavička Range.
+/// Požiadavka: cesta, parametre otázky, hlavičky, ktoré skúšky potrebujú, a telo.
 #[derive(Debug, Clone)]
 pub struct Poziadavka {
+    pub metoda: String,
     pub cesta: String,
     pub otazka: HashMap<String, String>,
     pub range: Option<String>,
+    pub autorizacia: Option<String>,
+    pub etag: Option<String>,
+    pub telo: Vec<u8>,
 }
 
 impl Poziadavka {
@@ -54,6 +60,18 @@ impl Odpoved {
         self.hlavicky.push((k.into(), v.into()));
         self
     }
+}
+
+/// Súbor od pozície podľa poľa `Range`.
+pub fn po_castiach(p: &Poziadavka, d: &[u8]) -> Odpoved {
+    let Some(r) = p.range.as_deref().and_then(|r| r.strip_prefix("bytes=")) else {
+        return Odpoved { stav: 200, telo: d.to_vec(), ..Odpoved::default() };
+    };
+    let (od, po) = r.split_once('-').unwrap();
+    let od: usize = od.parse().unwrap();
+    let po = po.parse().unwrap_or(d.len() - 1).min(d.len() - 1);
+    Odpoved { stav: 206, telo: d[od..=po].to_vec(), ..Odpoved::default() }
+        .s("Content-Range", &format!("bytes {od}-{po}/{}", d.len()))
 }
 
 type Obsluha = dyn Fn(&Poziadavka, usize) -> Odpoved + Send + Sync;
@@ -159,16 +177,27 @@ fn obsluz(mut s: TcpStream, z: &Mutex<Vec<Poziadavka>>, n: &AtomicUsize, prudy: 
         }
     }
     let hlava = String::from_utf8_lossy(&hlava).into_owned();
-    let mut riadky = hlava.split("\r\n");
-    let ciel = riadky.next().and_then(|r| r.split(' ').nth(1)).unwrap_or("/").to_string();
-    let range = riadky
-        .filter_map(|r| r.split_once(':'))
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case("range"))
-        .map(|(_, v)| v.trim().to_string());
+    let mut prvy = hlava.split("\r\n").next().unwrap_or_default().split(' ');
+    let metoda = prvy.next().unwrap_or_default().to_string();
+    let ciel = prvy.next().unwrap_or("/").to_string();
+    let pole = |meno: &str| {
+        let mut polia = hlava.split("\r\n").skip(1).filter_map(|r| r.split_once(':'));
+        polia.find(|(k, _)| k.trim().eq_ignore_ascii_case(meno)).map(|(_, v)| v.trim().to_string())
+    };
+    let mut telo = vec![0; pole("content-length").and_then(|d| d.parse().ok()).unwrap_or(0)];
+    let _ = s.read_exact(&mut telo);
     let (cesta, otazka) = ciel.split_once('?').unwrap_or((&ciel, ""));
     let otazka =
         otazka.split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (dekoduj(k), dekoduj(v))).collect();
-    let p = Poziadavka { cesta: cesta.to_string(), otazka, range };
+    let p = Poziadavka {
+        metoda,
+        cesta: cesta.to_string(),
+        otazka,
+        range: pole("range"),
+        autorizacia: pole("authorization"),
+        etag: pole("if-none-match"),
+        telo,
+    };
     let prud = p.cesta != "/player_api.php";
     if prud {
         prudy.zacni();

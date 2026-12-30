@@ -245,6 +245,8 @@ struct StavRelacie {
     /// posledná pauza alebo posun sa nehlásili
     dlh: bool,
     jazyk: Option<String>,
+    /// relácia HLS, ktorá práve hrá
+    prud: Option<String>,
 }
 
 /// Jedno pozeranie. Keď zanikne posledný, kto ho drží, server sa dozvie, že divák skončil.
@@ -262,6 +264,7 @@ impl Relacia {
             subor: self.subor.clone(),
             dlzka_ms: s.dlzka_ms,
             jazyk_zvuku: s.jazyk.clone(),
+            relacia: s.prud.clone(),
             ..Priebeh::nove(&self.id, s.poloha_ms, udalost)
         }
     }
@@ -270,6 +273,7 @@ impl Relacia {
         let mut s = zamok(&self.stav);
         s.jazyk = p.plan.zvuk.as_ref().and_then(|z| z.jazyk.clone());
         s.dlzka_ms = p.plan.dlzka_ms;
+        s.prud = p.plan.relacia.clone();
         if !std::mem::replace(&mut s.zacate, true) {
             s.poloha_ms = p.plan.pokracovat_ms.unwrap_or(0);
             s.hlasene = (self.hodiny)();
@@ -365,8 +369,13 @@ impl Otvarac {
             let teraz = p.plan.zvuk.as_ref().and_then(|z| z.zdrojovy_prud);
             if teraz != zvuk && (p.plan.je_hls() || !priamo(&p, lepsi)) {
                 self.spojka.koniec_prudu(p.plan.relacia.take());
+                let nazvy = p.nazvy.take();
                 p = self.spojka.plan(&self.z, zvuk, None, plati)?;
+                p.nazvy = nazvy;
             }
+        }
+        if let Some(n) = p.nazvy.take() {
+            (d.nazov, d.podnazov) = n;
         }
         d.od_ms = p.plan.pokracovat_ms.unwrap_or(0);
         let usek = |druh: DruhUseku| -> Option<Usek> {

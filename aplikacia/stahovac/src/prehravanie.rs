@@ -79,6 +79,14 @@ impl Priprava {
     }
 }
 
+/// Séria, číslo a názov dielu tak, ako ich ukazuje prehrávač.
+pub(crate) fn podnazov_dielu(seria: u32, cislo: Option<u32>, meno: &str) -> Option<String> {
+    let cislo = cislo.map(|c| format!("{seria}. séria, {c}. diel"));
+    let meno = Some(meno.trim().to_string()).filter(|m| !m.is_empty());
+    let casti: Vec<String> = [cislo, meno].into_iter().flatten().collect();
+    (!casti.is_empty()).then(|| casti.join(" · "))
+}
+
 /// Diel seriálu hneď pred týmto alebo po ňom.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sused {

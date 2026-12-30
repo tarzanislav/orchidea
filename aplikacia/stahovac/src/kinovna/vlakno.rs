@@ -19,7 +19,7 @@ use orchidea_tvprogram::{DruhTitulu, Titul};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SendError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,8 @@ pub struct Prehratelne {
     pub adresa: String,
     /// titulky, ktoré server dá ako súbor
     pub titulky: Vec<(TitulkyPlanu, String)>,
+    /// názov a podnázov titulu, ktorý program dovtedy nepoznal
+    pub nazvy: Option<(String, Option<String>)>,
 }
 
 impl std::fmt::Debug for Prehratelne {
@@ -468,7 +470,12 @@ impl Vlakno {
             Povel::Oznac { id, co, ano, predtym } => self.oznac(&id, co, ano, predtym),
             Povel::Zoznam(u) => self.uprav_zoznam(u),
             Povel::Plan(z, odpoved) => {
-                let _ = odpoved.send(self.plan(&z));
+                // človek medzitým odišiel: server nemá pripravovať prúd, ktorý nikto neotvorí
+                if let Err(SendError(Ok(p))) = odpoved.send(self.plan(&z))
+                    && let Some(r) = p.plan.relacia
+                {
+                    let _ = self.server(|k| k.hls_koniec(&r));
+                }
             }
             Povel::Priebeh(p) => self.priebeh(p, 0),
             Povel::KoniecPrudu(r) => drop(self.server(|k| k.hls_koniec(&r))),
@@ -777,7 +784,14 @@ impl Vlakno {
             znova: matches!(e, Chyba::Siet { .. } | Chyba::Odlozene(_)) || e.stav().is_some_and(|s| s >= 429),
         })?;
         match adresa {
-            Some(adresa) => Ok(Prehratelne { plan, adresa, titulky }),
+            Some(adresa) => {
+                let mut nazvy = None;
+                if self.citaj(|s| s.karta.nazvy(&z.polozka).is_none()) {
+                    self.nacitaj_udaj(&Co::Podrobnosti(z.polozka.clone()), false);
+                    nazvy = self.citaj(|s| s.karta.nazvy(&z.polozka));
+                }
+                Ok(Prehratelne { plan, adresa, titulky, nazvy })
+            }
             None => Err(ChybaZdroja {
                 text: "Tento počítač taký súbor neprehrá. Skús inú verziu titulu.".into(),
                 znova: false,

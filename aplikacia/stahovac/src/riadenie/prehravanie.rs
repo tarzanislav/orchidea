@@ -9,7 +9,8 @@ use super::most::obj;
 use crate::Ucet;
 use crate::miesta::Miesto;
 use crate::prehravanie::{
-    Archiv, Chvila, Dielo, Hlas, KdeSom, Otvarac, Polozka, Pozeranie, Sused, Zdroj, film, relacia, stanica,
+    Archiv, Chvila, Dielo, Hlas, KdeSom, Otvarac, Polozka, Pozeranie, Sused, Zdroj, film, podnazov_dielu,
+    relacia, stanica,
 };
 use crate::rad::{StavUlohy, Uloha};
 use crate::rozpracovane;
@@ -39,13 +40,6 @@ pub(super) struct Popis {
     pub nazov: String,
     pub podnazov: Option<String>,
     pub co: Polozka,
-}
-
-pub(super) fn podnazov_dielu(seria: u32, cislo: Option<u32>, meno: &str) -> Option<String> {
-    let cislo = cislo.map(|c| format!("{seria}. séria, {c}. diel"));
-    let meno = Some(meno.trim().to_string()).filter(|m| !m.is_empty());
-    let casti: Vec<String> = [cislo, meno].into_iter().flatten().collect();
-    (!casti.is_empty()).then(|| casti.join(" · "))
 }
 
 /// Diel hneď pred `tento` a po ňom v poradí sérií; dvojica je séria a číslo. Špeciály (séria 0) sú samostatný rad, zo
