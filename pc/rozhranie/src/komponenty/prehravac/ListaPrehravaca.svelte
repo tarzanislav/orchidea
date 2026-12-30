@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte'
   import { S } from '../../lib/slovnik'
   import Ikona from '../Ikona.svelte'
+  import Hlasitost from './Hlasitost.svelte'
   import type { ModelPrehravaca } from './prehravac'
   /** Lišta dole, kým prehrávač nie je cez celé okno. */
   let { m, obal, zvacsi, zavri, roh, stredPred, stredPo, navyse }: {
@@ -34,7 +35,7 @@
   </div>
   <div class="koniec">
     {#if m.spat}<button class="tl spat" onclick={m.spat.urob} title={`Späť na ${m.spat.nazov} (Alt B)`}><Ikona meno={m.spat.ikona} v={18} /><span class="jeden">Späť na: {m.spat.nazov}</span></button>{/if}
-    <Ikona meno={m.ticho ? 'ticho' : 'zvuk'} /><input type="range" min="0" max="100" value={m.ticho ? 0 : m.hlasitost} oninput={(e) => m.zmenHlasitost(+e.currentTarget.value)} style:--p={`${m.ticho ? 0 : m.hlasitost}%`} aria-label="Hlasitosť" />
+    <Ikona meno={m.ticho ? 'ticho' : 'zvuk'} /><Hlasitost {m} sirka={m.maxHlasitost ? 112 : 90} />
     {@render navyse?.()}
     {#if roh}<button class="tl tiche ikona" aria-pressed={roh.je} onclick={roh.prepni} aria-label="Malý obraz v rohu" title="Malý obraz v rohu"><Ikona meno="mensie" /></button>{/if}
     <button class="tl tiche ikona" onclick={zvacsi} aria-label="Na celé okno" title="Na celé okno"><Ikona meno="cela" /></button>
@@ -58,9 +59,8 @@
   .os span:first-child { text-align: right; }
   .nazivo { font-weight: 650; font-size: 13px; color: var(--akcent-text); }
   .koniec { display: flex; justify-content: flex-end; align-items: center; gap: 8px; color: var(--text-2); }
-  .koniec input { width: 90px; flex: none; }
   .spat { max-width: 230px; margin-right: 8px; } .spat span { min-width: 0; }
-  @media (max-width: 1240px) { .koniec input, .koniec > :global(svg) { display: none; } }
+  @media (max-width: 1240px) { .koniec > :global(.hlas), .koniec > :global(output), .koniec > :global(svg) { display: none; } }
   @media (max-width: 860px) {
     footer { grid-template-columns: minmax(0, 1fr) auto; height: 68px; gap: 8px; padding: 0 10px; }
     .os, .nazivo, .koniec > :global(:not(.spat)), .tlacidla :global(.tl) { display: none; } footer { grid-template-columns: minmax(0, 1fr) auto auto; } .spat { width: 44px; padding: 0; margin: 0; } .spat span { display: none; }

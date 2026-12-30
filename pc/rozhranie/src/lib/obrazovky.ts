@@ -1,10 +1,12 @@
-import { app, chod, fronta, hladaj, hraj, hrajAlbum, hrajDiel, hrajRadio, hrajStanicu, hrajTitul, otvor, pohyb, type Stranka } from './stav.svelte'
+import { app, chod, fronta, hladaj, hraj, hrajAlbum, hrajDiel, hrajRadio, hrajStanicu, hrajTitul, hrajVlastne, otvor, pohyb, type Stranka } from './stav.svelte'
+import { VIDEA, webStranka } from '../navrh/otvorit.svelte'
+import { NALEZY } from '../navrh/pocitac.svelte'
 import { VEREJNE } from './tematicke'
 import { albumy, radia, stanice, titul } from './udaje'
 /** Obrazovky klikacieho návrhu v poradí, v akom sa schvaľujú. V skutočnom programe tento súbor nie je. */
 export interface Obrazovka { cast: string; nazov: string; co: string; ukaz: () => void }
 function cisto(s: Stranka, x: Partial<typeof app> = {}) {
-  Object.assign(app, { hra: null, velky: false, detail: null, album: null, hladanie: false, okienko: true, bocne: '', video: 'hra', hladane: '', zobrazenie: 'stlpce', skupinaProgramu: 'Môj program', zoznam: null, robim: '', tematicke: [...VEREJNE], vypnuteZoznamy: [], radVidno: false, interpret: null, zoznamS: null, skupina: 'Všetky', kategoria: { film: 'Všetky', serial: 'Všetky' }, ucty: { iptv: true, kinovna: true, hudba: true }, ...x })
+  Object.assign(app, { hra: null, velky: false, detail: null, album: null, hladanie: false, okienko: true, bocne: '', video: 'hra', hladane: '', zobrazenie: 'stlpce', skupinaProgramu: 'Môj program', zoznam: null, robim: '', tematicke: [...VEREJNE], vypnuteZoznamy: [], radVidno: false, adresa: null, tahaSa: false, otvara: false, nahodneVidea: false, hlasitost: 72, vyrovnat: false, orezat: false, kontrola: { bezi: false, nalezy: [], zavrete: [] }, interpret: null, zoznamS: null, skupina: 'Všetky', kategoria: { film: 'Všetky', serial: 'Všetky' }, ucty: { iptv: true, kinovna: true, hudba: true }, ...x })
   app.posledne = {}
   app.ano.vizualizer = false
   chod(s)
@@ -50,4 +52,15 @@ export const obrazovky: Obrazovka[] = [
   { cast: 'LÝRA', nazov: 'Zoznamy skladieb', co: 'Zoznam sa plní cez tri bodky pri skladbe alebo sa doň uloží celý rad.', ukaz: () => cisto('zoznamyskladieb') },
   { cast: 'LÝRA', nazov: 'Prehrávač hudby', co: 'Vpravo Zvuk: vyrovnanie hlasitosti, ladenie 432 Hz a vizualizér. Oba posledné sú na začiatku vypnuté, tu je vizualizér zapnutý na ukážku.', ukaz: () => { cisto('hudba'); fronta.nahodne = false; hrajAlbum(al('kvety'), 1); Object.assign(app, { velky: true, pozicia: 0.4, bocne: 'nastavenia' }); app.ano.vizualizer = true } },
   { cast: 'LÝRA', nazov: 'Hľadanie v LÝRE', co: 'Interpreti, albumy, skladby a rádiá s počtami, rovnako ako v televízii a Kinovni.', ukaz: () => { cisto('hudba'); hladaj('no') } },
+  { cast: 'Na schválenie 30. 12.', nazov: 'Otvoriť vlastné video', co: 'Tlačidlo je na Domove, v hornom páse aj v prehrávači. Ctrl+O otvorí súbor hneď.', ukaz: () => { cisto('domov'); app.otvara = true } },
+  { cast: 'Na schválenie 30. 12.', nazov: 'Otvoriť adresu', co: 'Jedno pole. Skopírovanú adresu stačí vložiť kdekoľvek cez Ctrl+V a rovno sa skúsi prehrať. Tu je webová stránka, preto chyba.', ukaz: () => { cisto('domov'); app.adresa = { text: 'https://priklad.sk/film/zatmenie', skusa: false, chyba: '' }; otvorHned() } },
+  { cast: 'Na schválenie 30. 12.', nazov: 'Pretiahnutie do okna', co: 'Takto vyzerá okno, kým nad ním niečo ťaháš. Skús to s vlastným súborom, nič sa nikam neposiela.', ukaz: () => { cisto('ziva'); app.tahaSa = true } },
+  { cast: 'Na schválenie 30. 12.', nazov: 'Priečinok v prehrávači', co: 'Videá idú za sebou podľa názvu, N a P prepínajú. Program pokračuje tam, kde si skončil, a chvíľu ponúka Od začiatku.', ukaz: () => { cisto('domov'); hrajVlastne('Dovolenka pri mori', VIDEA, 2); app.bocne = 'zoznam' } },
+  { cast: 'Na schválenie 30. 12.', nazov: 'Hlasitosť do 200 %', co: 'Vľavo dole. Za značkou sa zvuk zosilňuje a posuvník zmení farbu. Koliesko myši sa na 100 % zastaví, ďalej ide až po chvíľke.', ukaz: () => { cisto('tvfilmy'); hrajTitul(titul('majak')); app.hlasitost = 140 } },
+  { cast: 'Na schválenie 30. 12.', nazov: 'Vyrovnať hlasitosť a kam ide zvuk', co: 'V paneli Zvuk a titulky pod titulkami. Kam ide zvuk sa ukáže, len keď je z čoho vyberať.', ukaz: () => { cisto('tvfilmy'); hrajTitul(titul('majak')); app.bocne = 'stopy'; setTimeout(() => document.querySelector('.film .panel')?.scrollTo(0, 9999), 80) } },
+  { cast: 'Na schválenie 30. 12.', nazov: 'Obraz: orezať čierne pruhy', co: 'Prepínač pod tvarom obrazu. Predvolene je vypnutý a program si voľbu pamätá.', ukaz: () => { cisto('tvfilmy'); hrajTitul(titul('majak')); app.bocne = 'nastavenia' } },
+  { cast: 'Na schválenie 30. 12.', nazov: 'Upozornenie: chýba ovládač', co: 'Ukáže sa, len keď niečo naozaj kazí prehrávanie. Po zavretí sa na tú istú vec už neozve.', ukaz: () => cisto('domov', { kontrola: { bezi: false, nalezy: [NALEZY[0]!], zavrete: [] } }) },
+  { cast: 'Na schválenie 30. 12.', nazov: 'Nastavenia, Kontrola počítača', co: 'Všetky nálezy na jednom mieste a tlačidlo Skontrolovať znova.', ukaz: () => { cisto('nastavenia', { kontrola: { bezi: false, nalezy: [...NALEZY], zavrete: NALEZY.map((x) => x.id) } }); setTimeout(() => document.querySelector<HTMLElement>('[data-cast=pocitac]')?.click(), 80) } },
+  { cast: 'Na schválenie 30. 12.', nazov: 'Nastavenia, film v HDR', co: 'Nový prepínač na konci časti Prehrávanie, predvolene vypnutý.', ukaz: () => { cisto('nastavenia'); setTimeout(() => document.querySelector<HTMLElement>('[data-cast=prehravanie]')?.click(), 80) } },
 ]
+const otvorHned = () => { const t = app.adresa!.text; app.adresa!.chyba = webStranka(t) }

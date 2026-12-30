@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, fronta, hrajDiel, hrajStanicu, prepniNahodne, prepniOblubenu, prepniOpakovat, staniceSkupiny } from '../lib/stav.svelte'
+  import { app, fronta, hrajDiel, hrajStanicu, hrajVlastne, prepniNahodneVidea, prepniNahodne, prepniOblubenu, prepniOpakovat, staniceSkupiny } from '../lib/stav.svelte'
   import { diely, stanice } from '../lib/udaje'
   import { kartyNavrhu } from '../navrh/kostra.svelte'
   import { prehravacNavrhu } from '../navrh/prehravac.svelte'
@@ -9,6 +9,7 @@
   import DielyPanel from './prehravac/DielyPanel.svelte'
   import Ovladanie from './prehravac/Ovladanie.svelte'
   import type { Bocne } from './prehravac/prehravac'
+  import SuboryPanel from './prehravac/SuboryPanel.svelte'
   import StanicePanel from './prehravac/StanicePanel.svelte'
   import RadSkladieb from './RadSkladieb.svelte'
   /** Prehrávač s vymyslenými údajmi. Obraz a hudba majú to isté ovládanie, hudba si dopĺňa svoje tlačidlá. */
@@ -31,6 +32,7 @@
 {#snippet obrazDielu(_: string, i: number)}<Obraz scena={o.scena} paleta={o.paleta} semienko={i + 5} />{/snippet}
 {#snippet panel(b: Bocne)}
   {#if b === 'zoznam' && hudba}<RadSkladieb />
+  {:else if b === 'zoznam' && h.vlastne}{@const x = h.vlastne}<SuboryPanel subory={x.z.map((v) => ({ id: String(v.k), nazov: v.nazov, udaj: v.dlzka.replace(/^0 h /, '') }))} je={String(x.z[x.i]!.k)} vyber={(id) => { hrajVlastne(x.odkial, x.z, x.z.findIndex((v) => String(v.k) === id)); app.bocne = 'zoznam' }} nahodne={app.nahodneVidea} prepniNahodne={prepniNahodneVidea} />
   {:else if b === 'zoznam' && h.diel}<DielyPanel diely={diely.map(([nazov, udaj], i) => ({ id: String(i), cislo: i + 1, nazov, udaj }))} je={String(h.diel[1])} vyber={(i) => { hrajDiel(h.titul!, h.diel![0], +i); app.bocne = 'zoznam' }} obraz={obrazDielu} />
   {:else if b === 'zoznam'}<StanicePanel stanice={staniceSkupiny(app.skupina).map((s) => stanicaNavrhu(s.id))} je={h.stanica?.id} prave={praveNavrhu} vyber={(s) => { hrajStanicu(stanice.find((x) => x.id === s.id)!); app.bocne = 'zoznam' }} />
   {:else}<section>{@render zap('hlasitostVyrovnat', 'Vyrovnať hlasitosť', 'Všetko znie rovnako nahlas')}{@render zap('ladenie', 'Ladenie 432 Hz', 'Všetko znie o kúsok nižšie')}{@render zap('vizualizer', 'Vizualizér', 'Pohyb v rytme, po 10 minútach zhasne')}</section>

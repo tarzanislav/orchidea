@@ -4,7 +4,9 @@
   import Kresba from '../komponenty/Kresba.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
   import Plagat from '../komponenty/Plagat.svelte'
+  import Otvorit from '../komponenty/otvorit/Otvorit.svelte'
   import Usporiadat from '../komponenty/Usporiadat.svelte'
+  import { otvoritNavrhu } from '../navrh/otvorit.svelte'
   import { S } from '../lib/slovnik'
   import { app, chod, hrajAlbum, hrajStanicu, hrajTitul, otvor, oznam, platneZoznamy } from '../lib/stav.svelte'
   import { albumy, cas, cast, stanice, teraz, titul, tituly } from '../lib/udaje'
@@ -26,10 +28,11 @@
   <h1>Čo chceš mať v ORCHIDEI?</h1>
   <p class="uvod">Začni čímkoľvek z toho. Ostatné pridáš kedykoľvek neskôr v Nastaveniach.</p>
   <div class="tri">{#each PRVE.filter((p) => app.ano[p.modul]) as p (p.nazov)}<article>{#if app.ano.kresby}<Kresba meno={p.kresba} v={150} />{:else}<span><Ikona meno={p.ikona} v={54} /></span>{/if}<h2>{p.nazov}</h2><p>{p.text}</p><button class="tl hlavne velke" onclick={p.ako}>{p.tlacidlo}</button></article>{/each}</div>
+  <div class="hned"><span>Máš film v počítači? Netreba nič pripájať.</span><Otvorit akcie={otvoritNavrhu} /></div>
 </div>
 {:else}
 <div class="stranka">
-  <div class="hlava uzka"><h1 class="skryte">Domov</h1><span class="volno"></span><Usporiadat riadky={app.riadkyDomova} zmen={(r) => (app.riadkyDomova = r)} /></div>
+  <div class="hlava uzka"><h1 class="skryte">Domov</h1><span class="volno"></span><Otvorit akcie={otvoritNavrhu} bind:otvorene={app.otvara} /><Usporiadat riadky={app.riadkyDomova} zmen={(r) => (app.riadkyDomova = r)} /></div>
   {#each app.riadkyDomova.filter((r) => r.vidno && (r.id === 'pokracovat' ? app.ucty.iptv || app.ucty.kinovna : r.id === 'tv' ? app.ano.tv && app.ucty.iptv : r.id === 'nove' ? app.ano.kinovna && app.ucty.kinovna : r.id === 'tematicke' ? app.ano.kinovna && app.ucty.kinovna && tematicke.length : r.id === 'hudba' ? app.ano.lyra && app.ucty.hudba : true)) as riadok (riadok.id)}
   {#if riadok.id === 'pokracovat'}
   <section class="hrdina">
@@ -98,6 +101,7 @@
   .uzka { margin-bottom: 10px; }
   .prve { display: grid; justify-items: center; align-content: center; min-height: 100%; text-align: center; } .prve img { border-radius: 22px; margin-bottom: 20px; } .prve h1 { font-size: clamp(30px, 4vw, 46px); font-weight: 870; } .uvod { margin: 10px 0 34px; font-size: 17px; color: var(--text-2); }
   .tri { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; width: min(1000px, 100%); } article { display: grid; justify-items: center; align-content: start; grid-template-rows: auto auto 1fr auto; gap: 8px; padding: 32px 26px 26px; border-radius: 22px; background: var(--plocha); } article > span:not([aria-hidden]) { display: grid; place-items: center; width: 132px; height: 132px; margin-bottom: 6px; border-radius: 50%; background: var(--akcent-jemny); color: var(--akcent-text); } article p { margin-bottom: 16px; color: var(--text-2); }
+  .hned { display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 10px 16px; margin-top: 26px; color: var(--text-2); font-weight: 550; }
   section + section { margin-top: 34px; }
   .hrdina { display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(0, 1fr); gap: 14px; }
   .hlavny { position: relative; min-height: clamp(330px, 46vh, 470px); border-radius: var(--r-velky); overflow: hidden; color: #fff; display: flex; align-items: flex-end; }

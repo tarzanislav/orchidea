@@ -1,12 +1,14 @@
 <script lang="ts">
   import Ikona, { type MenoIkony } from '../komponenty/Ikona.svelte'
   import { app, oznam, type Rezim } from '../lib/stav.svelte'
+  import Kontrola from '../komponenty/pocitac/Kontrola.svelte'
+  import { kontrolaZnova, otvorNalezNavrhu } from '../navrh/pocitac.svelte'
   import CoZobrazit from './CoZobrazit.svelte'
   import { albumy, skladby, stanice, tituly, vZdroji } from '../lib/udaje'
   const kolko = (d: 'film' | 'serial', z: 'IPTV' | 'Kinovna') => tituly.filter((t) => t.druh === d && vZdroji(t, z)).length
   const vzhlady = [['phalaenopsis', 'Phalaenopsis', 'Nočná modrá a purpur'], ['vanda', 'Vanda', 'Orchideová fialová'], ['dendrobium', 'Dendrobium', 'Morská modrá'], ['cymbidium', 'Cymbidium', 'Zelená ako list'], ['oncidium', 'Oncidium', 'Teplá zlatá'], ['grafit', 'Grafit', 'Neutrálna, pre prácu s farbou']]
   const rezimy: [Rezim, string][] = [['auto', 'Podľa Windows'], ['den', 'Deň'], ['noc', 'Noc']]
-  const casti: [string, string, MenoIkony][] = [['vzhlad', 'Vzhľad', 'paleta'], ['zobrazit', 'Čo zobraziť', 'oko'], ['prehravanie', 'Prehrávanie', 'hrat'], ['hudba', 'Hudba', 'hudba'], ['stahovanie', 'Sťahovanie', 'stiahnut'], ['ucty', 'Účty', 'osoba'], ['program', 'TV program', 'program']]
+  const casti: [string, string, MenoIkony][] = [['vzhlad', 'Vzhľad', 'paleta'], ['zobrazit', 'Čo zobraziť', 'oko'], ['prehravanie', 'Prehrávanie', 'hrat'], ['hudba', 'Hudba', 'hudba'], ['stahovanie', 'Sťahovanie', 'stiahnut'], ['ucty', 'Účty', 'osoba'], ['program', 'TV program', 'program'], ['pocitac', 'Kontrola počítača', 'pozor']]
   let jazyky = $state(['Čeština', 'Slovenčina', 'Angličtina', 'Pôvodný zvuk'])
   let titulky = $state('auto')
   let velkost = $state(100)
@@ -49,6 +51,7 @@
         <div class="riadok"><span><b>Veľkosť titulkov</b><small class="vzorka" style:font-size={`${(velkost / 100) * 16}px`}>Takto budú vyzerať.</small></span><div class="pos"><input id="velkost-titulkov" type="range" class="vzdy" min="70" max="160" step="5" bind:value={velkost} style:--p={`${((velkost - 70) / 90) * 100}%`} aria-label="Veľkosť titulkov" /><output class="cisla">{velkost} %</output></div></div>
         {@render prepinac('nadviazat', 'Ďalší diel pustiť sám', 'Po titulkoch na konci, s možnosťou zrušiť')}
         {@render prepinac('gpu', 'Video cez grafickú kartu', 'Tichší počítač a dlhšia výdrž batérie')}
+        <label class="riadok" id="hdr"><span><b>Film v HDR posielať na HDR obrazovku</b><small>Skúšobné. HDR musí byť zapnuté aj vo Windows. Platí od ďalšieho filmu.</small></span><input type="checkbox" role="switch" id="p-hdr" bind:checked={app.hdrVonku} /></label>
       </section>
       <section id="hudba"><h2>Hudba</h2>
         {#each priecinky as x (x)}<div class="riadok"><span><b>{x}</b><small>{x === priecinky[0] ? `${albumy.length} albumov, ${skladby.length} skladieb` : 'Číta sa …'}</small></span><button class="tl tiche" onclick={() => (priecinky = priecinky.filter((y) => y !== x))}>Odobrať</button></div>{/each}
@@ -74,6 +77,7 @@
         {@render krok('dlhsie', 'Skončiť neskôr', 'Aby koniec nechýbal, keď relácia mešká', dlhsie, ' min', (o) => (dlhsie = Math.min(60, Math.max(0, dlhsie + o * 5))))}
         {@render prepinac('archiv', 'Upozorniť pred koncom archívu', 'Deň predtým, ako označená relácia zmizne')}
       </section>
+      <section id="pocitac"><h2>Kontrola počítača</h2><Kontrola nalezy={app.kontrola.nalezy} bezi={app.kontrola.bezi} znova={kontrolaZnova} otvor={otvorNalezNavrhu} /></section>
     </div>
   </div>
 </div>
