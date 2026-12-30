@@ -22,6 +22,7 @@
 //!   [`moje_stanice`] – spoločný zoznam mojich TV staníc, [`tituly`] – stiahnuté, pozreté a „chcem vidieť“,
 //!   [`odporucane`] – odporúčania z Večernice; [`vymena`] – synchronizácia s inými počítačmi cez web (vypnutá,
 //!   kým ju človek nezapne).
+//! - H492: [`hudba`] – knižnica hudby v počítači (karta LÝRA), rad skladieb a zoznamy.
 //!
 //! Moduly sťahovača (H468):
 //! - [`ucet`] – prihlasovacie údaje Xtream: vo Windows zašifrované cez DPAPI (len pre tohto používateľa),
@@ -44,6 +45,7 @@ pub mod cas_servera;
 pub mod dennik;
 pub mod historia_programu;
 pub mod hostitel;
+pub mod hudba;
 #[cfg(windows)]
 pub mod jediny_win;
 pub mod karty;
