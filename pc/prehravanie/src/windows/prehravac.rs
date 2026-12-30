@@ -18,7 +18,7 @@ use crate::karta_vie::KartaVie;
 use crate::obnova::Obnovy;
 pub use crate::prehravac::Prikaz;
 use crate::prehravac::{Faza, Hlasitost, Povod, Slucka, Stav, TitulkyKZvuku, Zdroj};
-use crate::softver::SoftverH264;
+use crate::softver::{SoftverH264, SoftverMpeg2};
 use orchidea_media::prehravanie::VolbyPrehravania;
 use orchidea_media::r5::{Obnova, TokVidea};
 use std::sync::Arc;
@@ -148,7 +148,7 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
     let (spolocna, z) = (grafika.clone(), zvonec.clone());
     let vyroba = move |tok, zlyhalo: u32| -> Result<VlaknoDekodera<Snimka>, String> {
         let (g, z) = (spolocna.teraz(), z.clone());
-        // procesor vie len H.264; `zlyhalo` = karta nemala náhradu alebo zlyhala aj tá
+        // procesor vie H.264 a MPEG-2; `zlyhalo` = karta nemala náhradu alebo zlyhala aj tá
         let vie = if g.softverova || zlyhalo > 0 { KartaVie::default() } else { n.karta };
         let zobud = move || z.zazvon();
         let procesor = || Ok(Box::new(Ako(SoftverH264::default())) as Ktorykolvek<Snimka>);
@@ -159,6 +159,7 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
             TokVidea::H264 if zlyhalo <= u32::from(n.karta.h264) => {
                 return Ok(VlaknoDekodera::spusti(|| Ok(Ako(SoftverH264::default())), zobud));
             }
+            TokVidea::Mpeg2 => return Ok(VlaknoDekodera::spusti(|| Ok(Ako(SoftverMpeg2::default())), zobud)),
             TokVidea::Hevc if vie.hevc || vie.hevc_desat => {
                 (Box::new(move || Ok(Box::new(Ako(DekoderHevc::novy(&g, vie))))), None)
             }
@@ -242,6 +243,12 @@ fn hraj(
         while let Ok(p) = prikazy.try_recv() {
             let t = cas::teraz_ns();
             oznam = true;
+            // krok, úsek a ďalšie platia od miesta, kam sa posunulo pred nimi
+            if p.zavisi_od_miesta()
+                && let Some(na) = posun.take()
+            {
+                s.posun(na, t);
+            }
             match p {
                 Prikaz::Koniec => {
                     // SAFETY: zodpovedá úspešnému prihláseniu na tomto vlákne

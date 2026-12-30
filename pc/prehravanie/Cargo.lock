@@ -1941,6 +1941,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-mpeg2-dekoder"
+version = "0.1.0"
+dependencies = [
+ "orchidea-hevc",
+]
+
+[[package]]
 name = "orchidea-pomocky"
 version = "0.1.0"
 
@@ -1956,6 +1963,7 @@ dependencies = [
  "orchidea-hevc",
  "orchidea-jadro",
  "orchidea-media",
+ "orchidea-mpeg2-dekoder",
  "windows",
  "windows-core",
  "windows-numerics",

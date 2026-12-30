@@ -188,7 +188,11 @@ fn strih(p: &Program, ciel: i64, zapis: &mut String) -> Result<(), String> {
         let (od, ma_byt) = (Instant::now(), snimka + i64::from(o) * 40 * MS);
         p.prikaz(Prikaz::Krok(o));
         let sedi = |s: &Stav| s.snimka_ns.is_some_and(|n| (n - ma_byt).abs() <= MS);
-        cakaj(p, 20, |s| s.faza == Faza::Pozastavene && sedi(s))?;
+        cakaj(p, 20, |s| s.faza == Faza::Pozastavene && sedi(s)).map_err(|e| {
+            let s = p.stav();
+            let ukazuje = (s.snimka_ns.map(|n| n / MS), s.poloha_ns / MS, s.praca.krokov);
+            format!("krok {o} z {} na {} ms ukazuje {ukazuje:?}: {e}", snimka / MS, ma_byt / MS)
+        })?;
         snimka = p.stav().snimka_ns.unwrap_or(ma_byt);
         let _ = writeln!(zapis, "krok {o}: snímka {} ms, trval {} ms", snimka / MS, od.elapsed().as_millis());
     }

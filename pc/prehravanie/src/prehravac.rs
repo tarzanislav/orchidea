@@ -137,6 +137,13 @@ pub enum Prikaz {
     Koniec,
 }
 
+impl Prikaz {
+    /// Musí sa posun poslaný pred ním urobiť skôr? Posuny za sebou sa inak zlúčia do posledného.
+    pub fn zavisi_od_miesta(&self) -> bool {
+        matches!(self, Self::Krok(_) | Self::Usek(..) | Self::Nazivo | Self::Zvuk(_) | Self::Pozastav(_))
+    }
+}
+
 /// Čo o prehrávaní vie povedať slučka.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Stav {

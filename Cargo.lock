@@ -222,6 +222,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-mpeg2-dekoder"
+version = "0.1.0"
+dependencies = [
+ "orchidea-hevc",
+]
+
+[[package]]
 name = "orchidea-neuron"
 version = "0.1.0"
 dependencies = [

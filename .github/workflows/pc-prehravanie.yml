@@ -65,6 +65,10 @@ jobs:
           # širokouhlý film s čiernymi pruhmi v obraze a tichým zvukom
           ffmpeg -loglevel error -f lavfi -i testsrc2=s=1920x800:r=25:d=14 $ton -vf pad=1920:1080:0:140 -af volume=-12dB \
             -c:v libx264 -preset medium -profile:v high -g 50 -bf 2 -pix_fmt yuv420p -c:a aac -ac 2 -b:a 128k film/pruhy.mkv
+          # staršia stanica: MPEG-2 1080i s Dolby Digital
+          ffmpeg -loglevel error -f lavfi -i testsrc2=s=1920x1080:r=50:d=14 $ton -vf tinterlace=mode=interleave_top,setfield=tff \
+            -pix_fmt yuv420p -c:v mpeg2video -flags +ilme+ildct -b:v 15M -maxrate 18M -bufsize 8M -g 12 -bf 2 \
+            -c:a ac3 -ac 2 -b:a 192k film/mpeg2.ts
           ls -l film
       - uses: actions/upload-artifact@v4
         with:
@@ -73,7 +77,7 @@ jobs:
           retention-days: 3
 
   rozhodca:
-    name: titulky DVB, DVD a teletext proti FFmpeg
+    name: titulky a MPEG-2 proti FFmpeg
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -86,6 +90,11 @@ jobs:
           rustup toolchain install
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
       - run: cargo build --locked --release --example dvb_vzorka --example teletext_vypis
+      - name: Dekodér MPEG-2 a MPEG-1 na náhodných tokoch so všetkými kódmi
+        working-directory: .
+        run: |
+          cargo build --locked --release -p orchidea-mpeg2-dekoder --example mpeg2_yuv
+          python3 -I nastroje/mpeg2_rozhodca.py target/release/examples/mpeg2_yuv "$RUNNER_TEMP/mpeg2" 400
       - run: python3 -I nastroje/dvb_rozhodca.py target/release/examples/dvb_vzorka "$RUNNER_TEMP/dvb"
       - run: python3 -I nastroje/dvd_rozhodca.py target/release/examples/dvb_vzorka "$RUNNER_TEMP/dvd" "$RUNNER_TEMP/dvb/predvolene_mapy.ts"
       - run: python3 -I nastroje/teletext_rozhodca.py target/release/examples/teletext_vypis "$RUNNER_TEMP/teletext"
@@ -123,7 +132,7 @@ jobs:
       - name: Beh s umelými filmami
         shell: pwsh
         run: |
-          foreach ($f in 'film.mkv', 'prekladany.ts') {
+          foreach ($f in 'film.mkv', 'prekladany.ts', 'mpeg2.ts') {
             Write-Output "== $f"
             ./skuska-prehravania/ci.ps1 "$env:RUNNER_TEMP/hotove/ORCHIDEA-skuska-prehravania.exe" "$env:RUNNER_TEMP/film/$f" "$env:RUNNER_TEMP/vysledok-$f"
           }

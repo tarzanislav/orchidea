@@ -1,0 +1,18 @@
+[package]
+name = "orchidea-mpeg2-dekoder"
+description = "Vlastný softvérový dekodér obrazu MPEG-2 a MPEG-1 (staršie stanice, DVD)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+vrstva = 2
+
+[dependencies]
+orchidea-hevc.workspace = true
+
+[lints]
+workspace = true

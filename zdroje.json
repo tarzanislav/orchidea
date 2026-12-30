@@ -531,6 +531,15 @@
       "verzia": "V1.2.1 (2003-04) a V1.4.1 (2017-04), prečítané 28. 12. 2026"
     },
     {
+      "meno": "ITU-T H.262 (02/2000) | ISO/IEC 13818-2 – Generic coding of moving pictures and associated audio information: Video; ISO/IEC 11172-2 (MPEG-1 video)",
+      "trieda": "B",
+      "licencia": "odporúčanie ITU-T, vydanie 2000 voľne na stiahnutie na itu.int – nič sa neprevzalo (len znalosť syntaxe, kódov a výpočtov)",
+      "kde": "nie sú v repozitári ani v programe – vlastnými slovami a vlastným kódom je napísaný balík mpeg2-dekoder (B, prehrávanie vo Windows); cudzí kód (FFmpeg, libmpeg2 ani iné knižnice) sa nečítal",
+      "ucel": "obraz starších televíznych staníc, DVD a súborov MPG. Kódy s premenlivou dĺžkou sú zapísané zo znalosti normy, nie odpísané z jej textu; každý z nich overuje FFmpeg ako nezávislý rozhodca na náhodných tokoch (nastroje/mpeg2_rozhodca.py)",
+      "posudenie_charty": "verejná telekomunikačná norma bez vojenského účelu; patenty v EÚ aj v USA vypršali (rešerš H313)",
+      "verzia": "H.262 (02/2000), obsah a licenčné podmienky prezreté 30. 12. 2026"
+    },
+    {
       "meno": "DirectX Video Acceleration Specification for H.264/AVC Decoding (Microsoft, december 2007, úprava 2010) a DirectX Video Acceleration Specification for HEVC (Microsoft)",
       "trieda": "B",
       "licencia": "dokumenty Microsoftu, voľne na stiahnutie; smú slúžiť ako pomôcka pri návrhu programu pre Windows, nesmú sa kopírovať ani dávať ďalej a neudeľujú patentové práva – nič sa neprevzalo (len význam polí a dohodnuté hodnoty)",

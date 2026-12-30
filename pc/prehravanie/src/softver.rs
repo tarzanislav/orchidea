@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! **Dekódovanie procesorom** vlastným dekodérom H.264 – keď to grafická karta nevie alebo jej ovládač chýba.
+//! **Dekódovanie procesorom** vlastnými dekodérmi: H.264, keď to grafická karta nevie alebo jej ovládač chýba,
+//! a MPEG-2 s MPEG-1 vždy, lebo je to pre procesor málo práce (1080i asi 7 ms na snímku).
 //!
 //! HEVC tu nie je: softvérový dekodér HEVC má v projekte výnimku len pre krabičky (R214).
 
@@ -10,6 +11,7 @@ use orchidea_h264::rozsah::over_sps;
 use orchidea_h264_dekoder::{Dekoder, Obraz};
 use orchidea_hevc::nal::jednotky_annex_b;
 use orchidea_hevc::{PopisObrazu, rbsp};
+use orchidea_mpeg2_dekoder as mpeg2;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Koľko hotových snímok smie naraz čakať na zobrazenie.
@@ -34,6 +36,23 @@ fn krok(sirka: u32) -> usize {
 }
 
 impl SnimkaPamate {
+    /// `zapis` dostane roviny jasu a farby s krokom riadkov; keď sa mu nepodaria, snímka nebude.
+    fn nova(
+        zasoba: &Arc<Zasoba>,
+        (sirka, vyska): (usize, usize),
+        popis: PopisObrazu,
+        polia: Option<bool>,
+        zapis: impl FnOnce(&mut [u8], &mut [u8], usize) -> Result<(), String>,
+    ) -> Option<Self> {
+        let k = krok(sirka as u32);
+        let mut data = zasoba.lock().unwrap_or_else(PoisonError::into_inner).pop().unwrap_or_default();
+        data.resize(k * (vyska + vyska.div_ceil(2)), 0);
+        let (jas, farba) = data.split_at_mut(k * vyska);
+        let zapisane = zapis(jas, farba, k).is_ok();
+        let s = Self { sirka: sirka as u32, vyska: vyska as u32, popis, polia, data, zasoba: zasoba.clone() };
+        zapisane.then_some(s)
+    }
+
     /// Bajtov na riadok jasu aj farby.
     pub fn krok(&self) -> usize {
         krok(self.sirka)
@@ -70,26 +89,13 @@ impl Default for SoftverH264 {
 impl SoftverH264 {
     fn vydaj(&self, obrazy: Vec<Obraz>, von: &mut Vec<(u64, SnimkaPamate)>) {
         for o in obrazy {
-            let (sirka, vyska) = (o.sirka_okna() as u32, o.vyska_okna() as u32);
-            let Some(id) = o.id_paketu().filter(|_| sirka > 0 && vyska > 0) else { continue };
-            let (k, v) = (krok(sirka), vyska as usize);
-            let mut data =
-                self.zasoba.lock().unwrap_or_else(PoisonError::into_inner).pop().unwrap_or_default();
-            data.resize(k * (v + v.div_ceil(2)), 0);
-            let (jas, farba) = data.split_at_mut(k * v);
-            // počká, kým sa obraz dodekóduje
-            let zapisane = o.zapis_nv12(jas, k, farba, k).is_ok();
-            let s = SnimkaPamate {
-                sirka,
-                vyska,
-                popis: o.popis(),
-                polia: o.polia,
-                data,
-                zasoba: self.zasoba.clone(),
-            };
-            if zapisane {
-                von.push((id, s));
-            }
+            let rozmer = (o.sirka_okna(), o.vyska_okna());
+            let Some(id) = o.id_paketu().filter(|_| rozmer.0 > 0 && rozmer.1 > 0) else { continue };
+            // zápis počká, kým sa obraz dodekóduje
+            let s = SnimkaPamate::nova(&self.zasoba, rozmer, o.popis(), o.polia, |jas, farba, k| {
+                o.zapis_nv12(jas, k, farba, k)
+            });
+            von.extend(s.map(|s| (id, s)));
         }
     }
 }
@@ -136,6 +142,60 @@ impl Dekodovac for SoftverH264 {
         let obrazy = self.dekoder.koniec();
         self.vydaj(obrazy, von);
         Ok(())
+    }
+
+    fn posun(&mut self) {
+        self.dekoder.reset();
+    }
+}
+
+/// MPEG-2 a MPEG-1: staršie stanice, DVD a súbory MPG.
+#[derive(Default)]
+pub struct SoftverMpeg2 {
+    dekoder: mpeg2::Dekoder,
+    zasoba: Arc<Zasoba>,
+}
+
+impl SoftverMpeg2 {
+    fn vydaj(&self, obrazy: Vec<mpeg2::Obraz>, von: &mut Vec<(u64, SnimkaPamate)>) {
+        for o in obrazy {
+            let s =
+                SnimkaPamate::nova(&self.zasoba, (o.sirka, o.vyska), o.popis, o.polia, |jas, farba, k| {
+                    o.zapis_nv12(jas, k, farba, k)
+                });
+            von.extend(s.map(|s| (o.id, s)));
+        }
+    }
+}
+
+impl Dekodovac for SoftverMpeg2 {
+    type Snimka = SnimkaPamate;
+
+    fn volno(&self) -> bool {
+        Arc::strong_count(&self.zasoba) <= NAJVIAC_SNIMOK
+    }
+
+    fn paket(
+        &mut self,
+        data: &[u8],
+        id: u64,
+        len_prechod: bool,
+        von: &mut Vec<(u64, SnimkaPamate)>,
+    ) -> Result<(), String> {
+        self.dekoder.preskakuj_b(len_prechod);
+        let obrazy = self.dekoder.paket(data, id)?;
+        self.vydaj(obrazy, von);
+        Ok(())
+    }
+
+    fn koniec(&mut self, von: &mut Vec<(u64, SnimkaPamate)>) -> Result<(), String> {
+        let obrazy = self.dekoder.koniec();
+        self.vydaj(obrazy, von);
+        Ok(())
+    }
+
+    fn skryte(&mut self) -> Vec<u64> {
+        self.dekoder.skryte()
     }
 
     fn posun(&mut self) {
