@@ -4,9 +4,12 @@
 //! HEVC tu nie je: softvérový dekodér HEVC má v projekte výnimku len pre krabičky (R214).
 
 use crate::dekodovanie::Dekodovac;
+use orchidea_h264::Sps;
+use orchidea_h264::nal::typ;
+use orchidea_h264::rozsah::over_sps;
 use orchidea_h264_dekoder::{Dekoder, Obraz};
-use orchidea_hevc::PopisObrazu;
 use orchidea_hevc::nal::jednotky_annex_b;
+use orchidea_hevc::{PopisObrazu, rbsp};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Koľko hotových snímok smie naraz čakať na zobrazenie.
@@ -91,6 +94,17 @@ impl SoftverH264 {
     }
 }
 
+/// Druh obrazu, ktorý dekodér nerobí (napríklad 10 bitov). On ho len potichu preskočí a film by ostal stáť; takto
+/// prehrávač vie, že má hrať aspoň zvuk a povedať prečo.
+fn v_rozsahu(nal: &[u8]) -> Result<(), String> {
+    match nal.split_first() {
+        Some((h, d)) if h & 31 == typ::SPS => {
+            Sps::citaj(&rbsp(d)).map_or(Ok(()), |s| over_sps(&s)).map_err(|m| m.to_string())
+        }
+        _ => Ok(()),
+    }
+}
+
 impl Dekodovac for SoftverH264 {
     type Snimka = SnimkaPamate;
 
@@ -111,6 +125,7 @@ impl Dekodovac for SoftverH264 {
             self.dekoder.preskakuj_nereferencne(len_prechod);
         }
         for n in jednotky_annex_b(data) {
+            v_rozsahu(n)?;
             let obrazy = self.dekoder.nal_s_id(n, id);
             self.vydaj(obrazy, von);
         }
@@ -170,5 +185,17 @@ mod skusky {
         }
         assert_eq!(nase, priamo);
         assert!(s.zasoba.lock().unwrap().len() <= priamo.len(), "pamäť sa používa znova");
+    }
+
+    /// Film s 10 bitmi (H.264 High 10) dekodér nerobí; prehrávač sa to musí dozvedieť hneď.
+    #[test]
+    fn druh_obrazu_mimo_rozsahu() {
+        let sada = [
+            0, 0, 0, 1, 0x67, 0x6e, 0x00, 0x0c, 0xa6, 0xcd, 0x94, 0x14, 0x19, 0xf9, 0xf0, 0x11, 0x00, 0x00,
+            0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x32, 0x0f, 0x14, 0x29, 0x96,
+        ];
+        let mut von = Vec::new();
+        let e = SoftverH264::default().paket(&sada, 1, false, &mut von).unwrap_err();
+        assert!(e.contains("110") && von.is_empty(), "{e}");
     }
 }
