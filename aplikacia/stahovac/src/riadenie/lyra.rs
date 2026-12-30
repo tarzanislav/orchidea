@@ -152,7 +152,14 @@ impl Riadenie {
     }
 
     pub(super) fn prikaz_lyry(&mut self, prikaz: &str, j: &Json) -> Vysledok {
-        self.hudba.otvorena();
+        let prezera =
+            matches!(prikaz, "ly_kniznica" | "ly_albumy" | "ly_interpreti" | "ly_skladby" | "ly_hladaj");
+        // kto počúva len rádio, knižnicu nepotrebuje
+        let bez_kniznice =
+            prikaz.starts_with("ly_radi") || matches!(prikaz, "ly_hra" | "ly_zvuk" | "ly_vizualizer");
+        if prezera || !bez_kniznice {
+            self.hudba.treba(prezera);
+        }
         match prikaz {
             "ly_kniznica" => Ok(self.lyra_kniznica()),
             "ly_priecinok" => self.lyra_priecinok(j),

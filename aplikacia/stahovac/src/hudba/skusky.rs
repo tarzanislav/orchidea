@@ -112,7 +112,7 @@ fn prve_citanie_a_obaly() {
     let predtym = casy();
     let mut h = s.hudba();
     assert!(h.posli.is_none() && h.kniznica().0.skladby.is_empty(), "bez otvorenia karty nič nebeží");
-    h.otvorena();
+    h.treba(true);
     assert!(h.stav().cita);
     let k = cakaj(&h);
     let v: Vec<_> = k
@@ -160,14 +160,14 @@ fn dalsie_spustenie_cita_len_zmeny() {
         s.zapis(c, &skladba(n, "1"));
     }
     let mut h = s.hudba();
-    h.otvorena();
+    h.treba(true);
     let prve = cisla(&cakaj(&h));
     assert_eq!(prve.len(), 4);
     h.ukonci(Duration::from_secs(5));
 
     // nič sa nezmenilo: knižnica je z uloženého súboru a číta sa nula súborov
     let mut h = s.hudba();
-    h.otvorena();
+    h.treba(true);
     assert_eq!(cisla(&cakaj(&h)), prve);
     assert_eq!((h.stav().hotovo, h.stav().celkom), (0, None));
 
@@ -193,7 +193,7 @@ fn dalsie_spustenie_cita_len_zmeny() {
     s.zapis("c.flac", &zaloha);
     std::fs::File::options().write(true).open(koren.join("c.flac")).unwrap().set_modified(cas).unwrap();
     let mut h = s.hudba();
-    h.otvorena();
+    h.treba(true);
     assert_eq!(cisla(&cakaj(&h))["Gama"], prve["Gama"]);
 
     // odpojený disk: skladby sa neukazujú, ale nič sa nezabudne
@@ -211,7 +211,7 @@ fn vyber_priecinkov() {
     s.zapis("b.flac", &skladba("Beta", "2"));
     let koren = s.d.join("Hudba");
     let mut h = Hudba::nova(&s.d.join("pamat"), Vec::new(), Arc::new(|| {}));
-    h.otvorena();
+    h.treba(true);
     assert!(h.posli.is_none(), "bez priečinka nie je čo čítať");
     h.pridaj_priecinok(koren.join("Rock")).unwrap();
     let prve = cisla(&cakaj(&h));
@@ -234,7 +234,7 @@ fn vypisy_su_bez_nazvov() {
     let s = Skuska::nova("sukromie");
     s.zapis("Tajny priecinok/a.flac", &skladba("Tajna skladba", "1"));
     let mut h = s.hudba();
-    h.otvorena();
+    h.treba(true);
     let k = cakaj(&h);
     let t = format!("{h:?} {k:?} {:?} {:?}", h.stav(), h.pridaj_priecinok(s.d.join("Tajny iny")));
     assert!(!t.contains("Tajn") && !t.contains("Hudba/"), "{t}");
@@ -277,7 +277,7 @@ fn velka_kniznica() {
     println!("číta sa {}", if z_disku { "z disku" } else { "z pamäte systému" });
     let od = Instant::now();
     let mut h = s.hudba();
-    h.otvorena();
+    h.treba(true);
     let mut prva = None;
     while h.stav().cita {
         if prva.is_none() && !h.kniznica().0.skladby.is_empty() {
@@ -294,7 +294,7 @@ fn velka_kniznica() {
 
     let od = Instant::now();
     let mut h = s.hudba();
-    h.otvorena();
+    h.treba(true);
     while h.kniznica().0.skladby.is_empty() {
         std::thread::sleep(Duration::from_millis(1));
     }

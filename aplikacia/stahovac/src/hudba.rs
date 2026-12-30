@@ -109,12 +109,13 @@ impl Hudba {
         &self.korene
     }
 
-    /// Karta je otvorená: prvý raz načíta knižnicu, potom občas skontroluje priečinky.
-    pub fn otvorena(&mut self) {
-        if self.korene.is_empty() || self.kontrola.is_some_and(|k| k.elapsed() < KONTROLA_ZNOVA) {
-            return;
+    /// Knižnicu treba: prvý raz ju načíta. `prezera` = človek má kartu pred sebou, vtedy sa občas skontrolujú aj
+    /// priečinky; kvôli samotnému hraniu sa disk nebudí.
+    pub fn treba(&mut self, prezera: bool) {
+        let skontrolovat = self.kontrola.is_none_or(|k| prezera && k.elapsed() >= KONTROLA_ZNOVA);
+        if skontrolovat && !self.korene.is_empty() {
+            self.skontroluj();
         }
-        self.skontroluj();
     }
 
     /// Pozrie, čo sa v priečinkoch zmenilo. Bežiace čítanie nepreruší.
