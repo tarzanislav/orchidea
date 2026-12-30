@@ -165,7 +165,9 @@ impl Riadenie {
             "kn_kategorie" => Ok(self.kinovna_kategorie(citaj_druh(j)?)),
             "kn_zoznam" => self.kinovna_zoznam(j, znova),
             "kn_nahodne" => self.kinovna_nahodne(j),
-            "kn_plagaty" => Ok(self.kinovna_plagaty(&texty(j, "kluce"), text("tvar") == "siroky")),
+            "kn_plagaty" => {
+                Ok(self.kinovna_plagaty(&texty(j, "kluce"), &texty(j, "mam"), text("tvar") == "siroky"))
+            }
             "kn_detail" => match kluc()? {
                 Kluc::Film(id) => self.kinovna_detail(&id, false, znova),
                 Kluc::Serial(id) => self.kinovna_detail(&id, true, znova),
@@ -454,10 +456,11 @@ impl Riadenie {
         })
     }
 
-    /// Obrázky toho, čo je vidieť. Nahradia predošlý zoznam, takže čo už nevidno, sa nesťahuje.
-    fn kinovna_plagaty(&mut self, kluce: &[String], siroky: bool) -> Json {
+    /// Obrázky toho, čo je vidieť, okrem tých, ktoré stránka už má (`mam`). Nahradia predošlý zoznam, takže čo už
+    /// nevidno, sa nesťahuje.
+    fn kinovna_plagaty(&mut self, kluce: &[String], mam: &[String], siroky: bool) -> Json {
         let ziadosti = self.kinovna.karta(|k| {
-            let v = kluce.iter().take(4 * NAJVIAC_NARAZ);
+            let v = kluce.iter().take(4 * NAJVIAC_NARAZ).filter(|k| !mam.contains(k));
             let v = v.filter_map(|t| Some((t.clone(), tvar::obrazok(k, Kluc::citaj(t)?.id(), siroky)?)));
             v.collect::<Vec<_>>()
         });

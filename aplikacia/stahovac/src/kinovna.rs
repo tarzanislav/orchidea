@@ -19,6 +19,7 @@ mod kluc;
 mod obrazky;
 mod pamat;
 mod plany;
+mod rozmer;
 mod strazca;
 mod vlakno;
 pub mod vyber;

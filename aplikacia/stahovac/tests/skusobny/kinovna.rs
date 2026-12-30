@@ -88,6 +88,14 @@ pub struct Svet {
     pub najviac_obrazkov: usize,
     /// na odhlásenie zariadenia odpovie chybou
     pub neodhlasi: bool,
+    /// čo posiela namiesto obrázka; bez toho hlavička plagátu 320 × 480
+    pub obrazok: Option<Vec<u8>>,
+}
+
+/// Hlavička PNG bez údajov; program obrázok nedekóduje, len číta rozmer.
+pub fn png(sirka: u32, vyska: u32) -> Vec<u8> {
+    let rozmer = [sirka.to_be_bytes(), vyska.to_be_bytes()].concat();
+    [&b"\x89PNG\r\n\x1a\n\0\0\0\x0DIHDR"[..], &rozmer, &[8, 2, 0, 0, 0]].concat()
 }
 
 pub struct Kinovna {
@@ -347,7 +355,7 @@ impl Svet {
         match (p.metoda.as_str(), useky.as_slice()) {
             ("GET", ["images", _]) => {
                 assert!(sig.is_none() && p.otazka.contains_key("w"), "zmenšený obrázok s tokenom");
-                Odpoved { telo: b"\x89PNG\r\n\x1a\nvymysleny".to_vec(), ..bez_tela(200) }
+                Odpoved { telo: self.obrazok.clone().unwrap_or_else(|| png(320, 480)), ..bez_tela(200) }
                     .s("Content-Type", "image/png")
             }
             ("GET", ["items"]) => Odpoved::json(&self.strana(p)),

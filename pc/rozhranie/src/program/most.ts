@@ -74,6 +74,8 @@ export interface VodPodrobne extends VodTitul { povodny: string | null; opis: st
  * Knižnica je celá v počítači, kn_zoznam, kn_kategorie a kn_nahodne sa servera nepýtajú; kn_detail volať až po otvorení titulu. */
 /** `diel` a `seria` len v prehľade a zoznamoch diváka: `nazov` je vtedy seriál, `podnazov` séria, číslo a názov dielu, `serial` kľúč seriálu */
 export interface KnTitul extends Omit<VodTitul, 'druh'> { druh: DruhVod | 'diel' | 'seria'; podnazov: string | null; serial: string | null; seria: number | null; diel: number | null; /** 4K, HDR… */ kvalita: string[]; /** obrázok na šírku */ siroky: boolean; /** účet ho prehrať nesmie */ zamknute: boolean; zostava_min: number | null; /** seriál: koľko dielov ostáva */ nepozretych: number | null }
+/** Príkaz `kn_plagaty`: všetko, čo je práve vidieť; odpoveď je `{ kluc: dataURL }`. */
+export interface KnPlagatyDopyt { kluce: string[]; tvar?: 'plagat' | 'siroky'; /** ktoré z `kluce` už stránka má; tie sa neposielajú znova */ mam?: string[] }
 export interface KnZoznam { nacitava: boolean; celkom: number; filmov?: number; serialov?: number; polozky: KnTitul[]; pismena?: [string, number][] }
 export interface KnMoznost { id: string; pocet: number }
 /** Z čoho sa dá vo filtroch vyberať, od najčastejšieho; `null` = server to v zozname neuvádza, filter neukázať */

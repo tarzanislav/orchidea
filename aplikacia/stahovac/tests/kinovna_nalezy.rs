@@ -243,6 +243,35 @@ fn hlasenie_pri_hls_do_minuty() {
     }
 }
 
+/// Stránka dostane len obrázky, ktoré ešte nemá, a priveľké sa neuložia ani nepýtajú dookola.
+#[test]
+fn plagaty_len_nove_a_rozumne_velke() {
+    let s = Skuska::nova("plagaty", 30, 5, 60);
+    let plagaty = |kluce: &str, mam: &str| {
+        s.ok(&format!(r#"{{"prikaz":"kn_plagaty","tvar":"plagat","kluce":[{kluce}],"mam":[{mam}]}}"#))
+    };
+    let mien = |o: Json| if let Json::Objekt(v) = o { v.into_iter().map(|x| x.0).collect() } else { vec![] };
+    let od = Instant::now();
+    while mien(plagaty(r#""ff1","ff2""#, "")).len() < 2 {
+        assert!(od.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(mien(plagaty(r#""ff1","ff2""#, r#""ff1""#)), ["ff2"]);
+    let pred = s.k.celkom();
+    // 30 000 × 30 000 bodov je v pamäti 3,6 GB; druhý má dva megabajty údajov
+    for (kluc, telo) in
+        [("ff3", kinovna::png(30_000, 30_000)), ("ff4", [kinovna::png(320, 480), vec![0; 2 << 20]].concat())]
+    {
+        s.k.svet().obrazok = Some(telo);
+        for _ in 0..30 {
+            assert!(mien(plagaty(&format!(r#""{kluc}""#), "")).is_empty());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert_eq!(kinovna::spocitaj(&s.k.pocty(pred)), "obrázok 2");
+    s.uprac();
+}
+
 /// Tiky procesora (100 za sekundu), ktoré doteraz minulo vlákno Kinovny.
 #[cfg(target_os = "linux")]
 fn tiky_vlakna() -> u64 {
