@@ -257,7 +257,12 @@ impl Otvorene {
         });
         let novsia = !b.verzia.starts_with(bezi.as_str())
             && !bezi.starts_with(b.verzia.as_str())
-            && self.verzie.cas(bezi).is_none_or(|c| b.cas > c);
+            && match (self.verzie.cas(bezi), &self.zbierka.pc.prevzata) {
+                (Some(c), _) => b.cas > c,
+                // vek bežiacej verzie nepoznáme: platí, čo si zberač práve prevzal
+                (None, Some((_, v))) => b.verzia.starts_with(v.as_str()),
+                (None, None) => false,
+            };
         (cely && novsia).then_some((b.verzia, b.cas))
     }
 }

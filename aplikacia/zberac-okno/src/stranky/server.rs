@@ -22,7 +22,7 @@ pub fn bezi_od(ot: &Otvorene, teraz: Miestny) -> Json {
         1..48 => pocet(h as usize, "hodinu", "hodiny", "hodín"),
         _ => pocet((h / 24) as usize, "deň", "dni", "dní"),
     };
-    obj(vec![("text", text.into()), ("pozn", format!("od {}", kedy(od, teraz)).into())])
+    obj(vec![("text", text.into()), ("pozn", format!("od {}", crate::slova::kedy_kratko(od, teraz)).into())])
 }
 
 pub fn obsah(ot: &mut Otvorene, o: &Obraz) -> Json {

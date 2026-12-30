@@ -78,6 +78,8 @@ pub struct Krabica {
     /// verzia, ktorá na krabičke beží
     pub verzia: Option<(Miestny, String)>,
     pub karta_plna: Option<Miestny>,
+    /// o tichu už v Denníku záznam je; server ho po každom svojom štarte hlási znova
+    ticho_zapisane: bool,
     /// skončené prehrávania: (koniec, trvanie v sekundách)
     pub prehrate: Vec<(Miestny, f64)>,
 }
@@ -296,7 +298,7 @@ impl Zbierka {
     fn krabicka(&mut self, c: u32, kedy: Miestny, hlasenie: &str, zapis: bool) {
         // hlásenie o tichu píše zberač, krabička sa ním neozvala
         if let Some(z) = hlasenie.strip_prefix("neozvala sa ") {
-            if zapis {
+            if !std::mem::replace(&mut self.krabica(c).ticho_zapisane, true) && zapis {
                 let naposledy = z
                     .split_once("(naposledy ")
                     .and_then(|x| prehlad::cas_z_textu(x.1.get(..16)?))
@@ -315,6 +317,7 @@ impl Zbierka {
         }
         let k = self.krabica(c);
         k.posledna = k.posledna.max(Some(kedy));
+        k.ticho_zapisane = false;
         let mut zaznamy: Vec<(Druh, &'static str, String)> = Vec::new();
         if let Some(t) = teplota(hlasenie) {
             k.teplota = Some((kedy, t));
@@ -544,6 +547,7 @@ impl Zbierka {
 fn technicky(t: &str) -> String {
     let t = t
         .replace("aktualizacia-klic", "verzia pre krabičky")
+        .replace("aktualizacia-zberac", "verzia zberača")
         .replace("zberac-windows-x86_64", "zberač pre počítač");
     let bodka = if t.ends_with(['.', '!', '?', '…']) { "" } else { "." };
     crate::slova::velke_prve(&t) + bodka

@@ -277,6 +277,12 @@ fn dennik_sa_da_prehladat() {
     let j = s.ok(r#"{"prikaz":"obnov","co":"dennik","hladaj":"OHLASILA vypnutie"}"#);
     assert_eq!(dlzka(&j, "obsah.riadky"), 1);
     assert_eq!(text(&j, "obsah.riadky.0.text"), "Krabička ohlásila vypnutie.");
+    // server po svojom štarte ohlási ticho znova, v Denníku ostane raz
+    let ticho =
+        || dlzka(&s.ok(r#"{"prikaz":"obnov","co":"dennik","hladaj":"prestala sa ozyvat"}"#), "obsah.riadky");
+    assert_eq!(ticho(), 1);
+    s.pripis(&format!("2026-12-30 14:32:01  03 {TRI}: neozvala sa 30 min – je vypnutá? (A3)\r\n"));
+    assert_eq!(ticho(), 1);
     // technické záznamy sú len „pre vývoj“ a surové merané riadky v zozname nie sú
     let j = s.ok(r#"{"prikaz":"obnov","co":"dennik","druh":"vyvoj"}"#);
     let r = prvky(pri(&j, "obsah.riadky")).unwrap();

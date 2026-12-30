@@ -23,7 +23,7 @@
     <div class="titul"><Cislo c={x.c} /><h1 tabindex="-1">{x.nazov}<small>{x.popis ? `${x.popis} · ` : ''}{x.co}</small></h1><span class="volno"></span><StavSlovo znak={x.stav} text={x.slovo} /></div>
     {#if o.oznam}<div class="oznam {o.oznam.druh}"><Znak meno={o.oznam.znak} /><p><b>{o.oznam.nadpis}</b> {o.oznam.text}</p></div>{/if}
     <div class="styri">
-      <div class="karta"><span>Teplota {o.karty.teraz ? 'teraz' : '– posledná známa'}</span><b class="cisla">{o.karty.teplota ?? '–'} °C</b><Meradlo t={o.karty.teplota} popis /></div>
+      <div class="karta"><span>Teplota {o.karty.teraz ? 'teraz' : '– posledná známa'}</span><b class="cisla">{o.karty.teplota == null ? '–' : `${o.karty.teplota} °C`}</b><Meradlo t={o.karty.teplota} popis /></div>
       <div class="karta"><span>Verzia systému</span><b class="cisla">{o.karty.verzia?.text ?? '–'}</b><small>{o.karty.verzia?.pozn ?? 'zatiaľ neznáma'}</small></div>
       <div class="karta"><span>Naposledy sa ozvala</span><b>{o.karty.ozvala?.text ?? '–'}</b><small>{o.karty.ozvala?.pozn ?? 'zatiaľ sa neozvala'}</small></div>
       <div class="karta"><span>{x.server ? 'Beží bez prestávky' : 'Hodnotenie merania'}</span><b>{o.karty.posledna?.text ?? '–'}</b><small>{o.karty.posledna?.pozn ?? (x.server ? 'zatiaľ nevieme odkedy' : 'zatiaľ sa nezmerala')}</small></div>
