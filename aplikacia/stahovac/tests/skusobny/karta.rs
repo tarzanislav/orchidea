@@ -9,11 +9,20 @@ use orchidea_stahovac::hostitel::Hostitel;
 use orchidea_stahovac::rad::stahovac_siete;
 use orchidea_stahovac::riadenie::Prostredie;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Hodiny programu, ktoré skúška posúva: dvojhodinový film nehrá dve hodiny.
 pub static CAS: AtomicI64 = AtomicI64::new(0);
+
+/// Vety, ktoré program povedal človeku sám od seba, podľa priečinka programu.
+static OZNAMY: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+pub fn oznamy(d: &Path) -> String {
+    let v = OZNAMY.lock().unwrap();
+    v.iter().filter(|x| x.0 == d).map(|x| x.1.as_str()).collect::<Vec<_>>().join("\n")
+}
 
 fn teraz() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
@@ -40,7 +49,12 @@ pub fn spusti(d: &Path) -> Hostitel {
         verejne: super::bez_stranok(),
         testovaci: false,
     };
-    Hostitel::spusti(p, super::bez_prepnutia(), None, |_| {}, |_| {}).unwrap()
+    let d = d.to_path_buf();
+    let udalost = move |u: String| {
+        let oznam = json::rozober(u.as_bytes()).ok().and_then(|j| j.kluc("oznam").and_then(Json::text));
+        OZNAMY.lock().unwrap().extend(oznam.map(|t| (d.clone(), t)));
+    };
+    Hostitel::spusti(p, super::bez_prepnutia(), None, udalost, |_| {}).unwrap()
 }
 
 /// Celý zoznam tak, ako ho načíta program, len bez čakania medzi stranami; `pred` = pred koľkými sekundami to bolo.

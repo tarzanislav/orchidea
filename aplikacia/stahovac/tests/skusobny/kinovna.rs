@@ -86,6 +86,8 @@ pub struct Svet {
     pub subor: Option<&'static [u8]>,
     pub planov: Vec<Json>,
     pub najviac_obrazkov: usize,
+    /// na odhlásenie zariadenia odpovie chybou
+    pub neodhlasi: bool,
 }
 
 pub struct Kinovna {
@@ -335,7 +337,7 @@ impl Svet {
                     r#"{{"access_token":"{TOKEN}","refresh_token":"{OBNOVA}","expires_in":36000}}"#
                 ));
             }
-            ["auth", "logout"] => return bez_tela(204),
+            ["auth", "logout"] => return bez_tela(if self.neodhlasi { 502 } else { 204 }),
             _ => {}
         }
         assert_eq!(p.autorizacia.as_deref(), Some(format!("Bearer {TOKEN}").as_str()), "{c}");

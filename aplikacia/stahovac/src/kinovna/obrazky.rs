@@ -73,6 +73,8 @@ struct Fronta {
     /// kedy server naposledy odmietol token
     odmietnuty: Option<Instant>,
     stiahnutych: u32,
+    /// zvýši sa odpojením; čo sa vtedy ešte sťahovalo, sa už neuloží
+    odpojeni: u32,
     koniec: bool,
 }
 
@@ -190,7 +192,9 @@ impl Obrazky {
     /// Odhlásenie: obrázky patria serveru, ktorý už program nepozná.
     pub fn vymaz(&self) {
         self.nastav_pristup(None);
-        zamok(&self.spolocne).vypadok = None;
+        let mut f = zamok(&self.spolocne);
+        f.vypadok = None;
+        f.odpojeni += 1;
         let _ = std::fs::remove_dir_all(&self.priecinok);
     }
 
@@ -317,8 +321,13 @@ impl Vlakno {
             Tvar::Pozadie => vyber_sirku_pozadia(&p.sirky, z.tvar.sirka()),
             _ => vyber_sirku(&p.sirky, z.tvar.sirka()),
         };
+        let odpojeni = zamok(&self.spolocne).odpojeni;
         let url = k.adresa_obrazka(&z.adresa, sirka)?;
         let b = k.otvor_s_tokenom(&url)?.cele(NAJVIAC_OBRAZKA)?;
+        let f = zamok(&self.spolocne);
+        if f.odpojeni != odpojeni {
+            return Err(Chyba::Nesparovane);
+        }
         let c = subor(&self.priecinok, z);
         let nove = c.with_extension("nove");
         // bez miesta na disku sa obrázok neukáže, program ide ďalej

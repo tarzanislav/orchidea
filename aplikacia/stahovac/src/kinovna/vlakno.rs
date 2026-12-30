@@ -42,6 +42,8 @@ const PRIEBEH_ZNOVA: [Duration; 3] =
     [Duration::from_secs(3), Duration::from_secs(10), Duration::from_secs(30)];
 /// Kým odstup po chybe trvá najviac toľkoto, pustenie filmu naň počká; dlhší sa človeku povie.
 const PLAN_POCKA: Duration = Duration::from_secs(10);
+/// Najdlhší spánok: keď sa medzitým opravia hodiny počítača, plán obnovy zoznamu sa prepočíta.
+const NAJDLHSI_SPANOK: Duration = Duration::from_secs(6 * 3600);
 /// Poistka: vlákno sa samo nezobudí častejšie, ani keby sa kvôli chybe budilo dookola.
 const NAJKRATSI_SPANOK: Duration = Duration::from_millis(50);
 
@@ -97,7 +99,8 @@ pub enum Povel {
     Zapnute(ZapnuteTituly),
     /// človek otvoril kartu Kinovne: treba filmy aj seriály, nielen to, čo majú značky
     Karta,
-    Nacitaj(Co, bool),
+    /// čo, koľko sekúnd odpoveď platí a či ju človek chce nanovo
+    Nacitaj(Co, i64, bool),
     /// obrázky potrebujú token; `true` = doterajší server odmietol
     Pristup(bool),
     Oznac {
@@ -278,8 +281,14 @@ impl Vlakno {
         f(&self.spolocne.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// Rozpracovaný zápis zoznamu; po páde programu môže ostať na disku.
+    fn novy_subor(&self) -> PathBuf {
+        self.subor().with_extension("nove")
+    }
+
     /// Stav po štarte programu (bez siete).
     fn nacitaj(&mut self) {
+        let _ = std::fs::remove_file(self.novy_subor());
         let nacitaj = |m| (self.tajne.nacitaj)(&self.priecinok, m);
         if let (Some(a), Some(_)) = (nacitaj(TAJNA_ADRESA), nacitaj(TAJNY_TOKEN)) {
             let odtlacok = lyra_s3::tituly::odtlacok_servera(&a);
@@ -287,6 +296,7 @@ impl Vlakno {
                 .ok()
                 .and_then(|t| ZoznamTitulov::z_textu(&t, &odtlacok))
                 .unwrap_or_else(|| ZoznamTitulov::novy(&odtlacok));
+            self.zoznam.oprav_hodiny(crate::system::teraz());
             self.adresa = Some(a);
         }
         self.ukaz(None);
@@ -362,8 +372,7 @@ impl Vlakno {
             return;
         }
         self.neulozene = None;
-        let c = self.subor();
-        let nove = c.with_extension("nove");
+        let (c, nove) = (self.subor(), self.novy_subor());
         let _ = c.parent().map(std::fs::create_dir_all);
         // bez miesta na disku ostane starý súbor, program ide ďalej z pamäte
         let _ = std::fs::write(&nove, self.zoznam.text()).and_then(|()| std::fs::rename(&nove, &c));
@@ -399,7 +408,8 @@ impl Vlakno {
         let parovanie = self.parovanie.as_ref().map(|c| c.dalsia.saturating_duration_since(teraz));
         let zoznam = (self.adresa.as_ref())
             .filter(|_| self.parovanie.is_none())
-            .and_then(|_| self.zoznam.budenie(crate::system::teraz(), self.sledovane()));
+            .and_then(|_| self.zoznam.budenie(crate::system::teraz(), self.sledovane()))
+            .map(|d| d.min(NAJDLHSI_SPANOK));
         let odlozene = self.odlozene.iter().map(|x| x.2.saturating_duration_since(teraz));
         let ulozit = self.neulozene.map(|od| ULOZIT_UDAJE_PO.saturating_sub(od.elapsed()));
         let plany = self.povely.iter().filter_map(|p| match p {
@@ -492,14 +502,7 @@ impl Vlakno {
         match p {
             Povel::Sparuj(a) => self.zacni_parovanie(a),
             Povel::ZrusParovanie => self.koniec_parovania(None),
-            Povel::Odhlas => {
-                if let Some(a) = self.adresa.clone()
-                    && let Ok(mut k) = self.novy_klient(&a)
-                {
-                    let _ = k.odhlas();
-                }
-                self.zabudni(None);
-            }
+            Povel::Odhlas => self.odhlas(),
             Povel::Zapnute(z) => {
                 self.zapnute = z;
                 self.ukaz(None);
@@ -510,7 +513,7 @@ impl Vlakno {
                     self.zmen(|s| s.stav.nacitava = nacitava);
                 }
             }
-            Povel::Nacitaj(co, znova) => self.nacitaj_udaj(&co, znova),
+            Povel::Nacitaj(co, plati_s, znova) => self.nacitaj_udaj(&co, plati_s, znova),
             Povel::Pristup(odmietnuty) => self.pristup(odmietnuty),
             Povel::Oznac { id, co, ano, predtym } => self.oznac(&id, co, ano, predtym),
             Povel::Zoznam(u) => self.uprav_zoznam(u),
@@ -529,6 +532,7 @@ impl Vlakno {
         }
         let sledovane = self.sledovane();
         let teraz = crate::system::teraz();
+        self.zoznam.oprav_hodiny(teraz);
         if self.zoznam.budenie(teraz, sledovane) != Some(Duration::ZERO) {
             return;
         }
@@ -579,7 +583,7 @@ impl Vlakno {
     // ------------------------------------------------------------------------------- údaje karty
 
     /// Čo je na disku a ešte platí, sa zo servera nepýta. Staršie sa ukáže hneď a vymení sa, keď príde nové.
-    fn nacitaj_udaj(&mut self, co: &Co, znova: bool) {
+    fn nacitaj_udaj(&mut self, co: &Co, plati_s: i64, znova: bool) {
         let teraz = crate::system::teraz();
         let ma = self.citaj(|s| s.karta.ma(co));
         if !znova
@@ -587,7 +591,7 @@ impl Vlakno {
             && let Some((druh, id)) = na_disku(co)
             && let Some((kedy, j)) = self.pamat.nacitaj(druh, id)
         {
-            let platne = (0..co.plati_s()).contains(&(teraz - kedy));
+            let platne = (0..plati_s).contains(&(teraz - kedy));
             let kde = if platne { Odkial::Disk } else { Odkial::StaryDisk };
             if self.prevezmi(co, &j.zapis(), kedy, kde).is_ok() && platne {
                 return;
@@ -856,7 +860,8 @@ impl Vlakno {
         let Some(adresa) = adresa else { return Ok(None) };
         let mut nazvy = None;
         if self.citaj(|s| s.karta.nazvy(&z.polozka).is_none()) {
-            self.nacitaj_udaj(&Co::Podrobnosti(z.polozka.clone()), false);
+            let co = Co::Podrobnosti(z.polozka.clone());
+            self.nacitaj_udaj(&co, co.plati_s(), false);
             nazvy = self.citaj(|s| s.karta.nazvy(&z.polozka));
         }
         Ok(Some(Prehratelne { plan, adresa, titulky, nazvy }))
@@ -1034,12 +1039,30 @@ impl Vlakno {
         });
     }
 
+    /// Človek Kinovnu odpojil. V počítači po nej neostane nič, aj keď server neodpovie.
+    fn odhlas(&mut self) {
+        let vie = self.adresa.clone().is_none_or(|a| {
+            self.novy_klient(&a).is_ok_and(|mut k| {
+                let _ = k.obnov_ak_treba();
+                k.odhlas().is_ok()
+            })
+        });
+        self.zabudni(None);
+        if !vie {
+            let t = "Kinovna je v tomto počítači odpojená, server však neodpovedal a nevie o tom. Tento počítač \
+                     odober aj na serveri, v zozname zariadení.";
+            self.zmen(|s| s.karta.oznam = Some(t.into()));
+        }
+    }
+
     /// Odhlásenie: adresa, tokeny, zoznam aj uložené odpovede preč.
     fn zabudni(&mut self, sprava: Option<String>) {
         for m in [TAJNA_ADRESA, TAJNY_TOKEN] {
             let _ = (self.tajne.zmaz)(&self.priecinok, m);
         }
-        let _ = std::fs::remove_file(self.subor());
+        for c in [self.subor(), self.novy_subor()] {
+            let _ = std::fs::remove_file(c);
+        }
         (self.adresa, self.klient, self.parovanie) = (None, None, None);
         self.zoznam = ZoznamTitulov::novy("");
         self.vymaz_udaje();

@@ -15,6 +15,8 @@ use std::sync::Arc;
 const NAJVIAC: usize = 120;
 /// Tá istá otázka znova najskôr po tomto čase, aj keď odpoveď neprišla.
 const ZNOVA_PO_S: i64 = 10;
+/// Keď človek titul otvorí, čo je pozreté a kde skončil, smie byť najviac takto staré: medzitým mohol pozerať inde.
+pub const CERSTVE_S: i64 = 15 * 60;
 
 /// Odpoveď servera, ktorá sa pýta až na požiadanie.
 #[derive(Debug, Clone)]
@@ -48,14 +50,16 @@ impl<T> Udaj<T> {
         (self.nacitava, self.chyba, self.neuspech) = (false, Some(chyba), teraz);
     }
 
-    /// Treba sa pýtať? Po chybe sa server znova pýta, až keď to človek chce.
+    /// Treba sa pýtať? Po chybe sa server znova pýta, až keď to človek chce; kým je čo ukázať, chybu nevidí, preto to
+    /// program neskôr skúsi sám.
     pub fn treba(&self, teraz: i64, plati_s: i64, znova: bool) -> bool {
         // dvojklik na Skúsiť znova nie sú dve otázky, ani keď server odpovedá chybou
         let prave = |kedy| (0..ZNOVA_PO_S).contains(&(teraz - kedy));
         let nedavno =
             self.hodnota.is_some() && prave(self.kedy) || self.chyba.is_some() && prave(self.neuspech);
         let platne = self.hodnota.is_some() && (0..plati_s).contains(&(teraz - self.kedy));
-        !self.nacitava && if znova { !nedavno } else { !platne && self.chyba.is_none() }
+        let po_chybe = self.hodnota.is_some() && !(0..CERSTVE_S).contains(&(teraz - self.neuspech));
+        !self.nacitava && if znova { !nedavno } else { !platne && (self.chyba.is_none() || po_chybe) }
     }
 }
 
@@ -284,8 +288,8 @@ impl Karta {
         }
     }
 
-    /// Treba sa servera pýtať? Ak áno, od tejto chvíle sa načítava.
-    pub fn ziada(&mut self, co: &Co, teraz: i64, znova: bool) -> bool {
+    /// Treba sa servera pýtať? Ak áno, od tejto chvíle sa načítava. `p` = ako dlho odpoveď platí ([`Co::plati_s`]).
+    pub fn ziada(&mut self, co: &Co, teraz: i64, p: i64, znova: bool) -> bool {
         fn ziada<T>(u: &mut Udaj<T>, teraz: i64, plati_s: i64, znova: bool) -> bool {
             let treba = u.treba(teraz, plati_s, znova);
             if treba {
@@ -293,7 +297,6 @@ impl Karta {
             }
             treba
         }
-        let p = co.plati_s();
         match co {
             Co::Prehlad => ziada(&mut self.prehlad, teraz, p, znova),
             Co::Podrobnosti(id) => ziada(self.podrobnosti.entry(id.clone()).or_default(), teraz, p, znova),
@@ -442,6 +445,12 @@ mod skusky {
         u.prisla(1, 100);
         assert!(!u.treba(105, 60, true) && u.treba(120, 60, true) && !u.treba(159, 60, false));
         assert!(u.treba(160, 60, false));
+        u.neprisla("nejde".into(), 160);
+        assert!(
+            !u.treba(200, 60, false) && u.treba(160 + CERSTVE_S, 60, false),
+            "stará hodnota sa raz obnoví"
+        );
+        u.prisla(1, 100);
         assert!(u.treba(40, 60, false), "hodiny počítača išli dozadu");
     }
 }

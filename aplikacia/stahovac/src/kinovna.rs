@@ -185,13 +185,19 @@ impl Kinovna {
 
     /// Vypýta údaj, ak ho karta nemá alebo je starý; `znova` = človek chce čerstvý. Vráti, či sa pýta.
     pub fn ziadaj(&self, co: Co, znova: bool) -> bool {
+        let plati_s = co.plati_s();
+        self.ziadaj_mladsie(co, plati_s, znova)
+    }
+
+    /// Ako [`Self::ziadaj`], odpoveď však platí len `plati_s` sekúnd.
+    pub fn ziadaj_mladsie(&self, co: Co, plati_s: i64, znova: bool) -> bool {
         let teraz = crate::system::teraz();
         let ziada = {
             let mut s = self.spolocne.lock().unwrap_or_else(PoisonError::into_inner);
-            s.stav.sparovana && s.karta.ziada(&co, teraz, znova)
+            s.stav.sparovana && s.karta.ziada(&co, teraz, plati_s, znova)
         };
         if ziada {
-            self.povel(Povel::Nacitaj(co, znova));
+            self.povel(Povel::Nacitaj(co, plati_s, znova));
         }
         ziada
     }

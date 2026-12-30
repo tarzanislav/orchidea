@@ -10,7 +10,7 @@ use orchidea_media::kontajner::Kontajner;
 use orchidea_stahovac::hostitel::Hostitel;
 use orchidea_stahovac::prehravanie::{Dielo, Zdroj};
 use skusobny::karta::{self, Skuska, text};
-use skusobny::kinovna::{self, DLZKA_MS, OBNOVA, TOKEN};
+use skusobny::kinovna::{self, DLZKA_MS, OBNOVA, TOKEN, Udaj};
 use skusobny::{Odpoved, Poziadavka, Server, vysielanie};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -109,6 +109,67 @@ fn bez_zapisu_na_disk_sa_pyta_menej() {
     let o = s.ok(r#"{"prikaz":"kn_stav"}"#);
     assert!(text(&o, "sprava").contains("Uvoľni miesto na disku"), "{}", o.zapis());
     s.uprac();
+}
+
+/// Film rozpozeraný na krabičke: počítač to po otvorení podrobností ukáže, hoci ich má uložené. Jedna otázka na jedno
+/// otvorenie, nie na každé prekreslenie stránky.
+#[test]
+fn miesto_z_krabicky_po_otvoreni() {
+    let mut s = Skuska::nova("miesto", 30, 5, 60);
+    let film = r#"{"prikaz":"kn_detail","kluc":"ff5"}"#;
+    let serial = r#"{"prikaz":"kn_detail","kluc":"ss2"}"#;
+    let pokracuje = |o: &Json, diel: &str| text(o, "pokracovat") == diel;
+    s.hotove(film);
+    s.cakaj(serial, |o| pokracuje(o, "ds2.s2-r1-e1"));
+    s.zavri();
+    // odpovede sú o dvadsať minút staršie
+    for e in std::fs::read_dir(s.d.join("pamat/kinovna")).unwrap().flatten() {
+        let t = std::fs::read_to_string(e.path()).unwrap();
+        let mut j = json::rozober(t.as_bytes()).unwrap();
+        let Json::Objekt(v) = &mut j else { panic!("{t}") };
+        let kedy = v.iter_mut().find(|x| x.0 == "kedy").unwrap();
+        kedy.1 = (kedy.1.cele().unwrap() - 1_200).into();
+        std::fs::write(e.path(), j.zapis()).unwrap();
+    }
+    s.k.svet().udaje.insert("f5".into(), Udaj { miesto_ms: DLZKA_MS / 2, ..Default::default() });
+    s.k.svet().udaje.insert("s2-r1-e1".into(), Udaj { pozrete: true, ..Default::default() });
+    s.h = Some(karta::spusti(&s.d));
+    let pred = s.k.celkom();
+    let podiel = |o: &Json| o.kluc("rozpozerane").and_then(Json::desatinne);
+    s.cakaj(film, |o| podiel(o) == Some(0.5));
+    s.cakaj(serial, |o| pokracuje(o, "ds2.s2-r1-e2"));
+    for _ in 0..50 {
+        s.ok(film);
+        s.ok(serial);
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(kinovna::spocitaj(&s.k.pocty(pred)), "podrobnosti titulu 1, série a diely 1");
+    s.uprac();
+}
+
+/// Po odpojení nesmie na disku ostať ani zápis, ktorý prerušil pád programu; keď sa server o odpojení nedozvie, povie
+/// sa to človeku.
+#[test]
+fn po_odpojeni_nic_neostane() {
+    for server_ide in [true, false] {
+        let s = Skuska::nova(&format!("odpojit{server_ide}"), 30, 5, 60);
+        s.hotove(r#"{"prikaz":"kn_detail","kluc":"ff5"}"#);
+        let o = s.ok(r#"{"prikaz":"kn_zoznam","druh":"film","pocet":5}"#);
+        s.plagaty(&o, "polozky", "plagat");
+        std::fs::write(s.d.join("pamat/kinovna-tituly.nove"), kinovna::nazov(5)).unwrap();
+        s.k.svet().neodhlasi = !server_ide;
+        s.ok(r#"{"prikaz":"kn_odpoj"}"#);
+        s.cakaj(r#"{"prikaz":"kn_stav"}"#, |o| text(o, "stav") == "nepripojene");
+        let ostalo: Vec<String> = (std::fs::read_dir(s.d.join("pamat")).unwrap().flatten())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("kinovna") && n != "kinovna-poziadavky.txt")
+            .collect();
+        assert!(ostalo.is_empty(), "{ostalo:?}");
+        std::thread::sleep(Duration::from_millis(200));
+        let oznamy = karta::oznamy(&s.d);
+        assert_eq!(oznamy.contains("server však neodpovedal"), !server_ide, "{oznamy}");
+        s.uprac();
+    }
 }
 
 /// Tiky procesora (100 za sekundu), ktoré doteraz minulo vlákno Kinovny.
