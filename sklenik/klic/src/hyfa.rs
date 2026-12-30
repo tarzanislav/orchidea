@@ -464,7 +464,8 @@ pub fn rezim_do_cisla(r: sklenik_korene::hyfa::RezimHyfy) -> u8 {
     match r {
         R::Vypnuta => REZIM_VYPNUTA,
         R::Sledovanie => REZIM_SLEDOVANIE,
-        R::Plna => REZIM_PLNA,
+        // H488: robot na meranie je na krabičke plná Hýfa ([`crate::robot_meranie::rezim`])
+        R::Plna | R::Robot | R::RobotSkuska => REZIM_PLNA,
     }
 }
 
@@ -492,10 +493,13 @@ pub fn ucinny_rezim(
     let (r, dovod) = match (karta, dialka) {
         (Some(false), _) => return (R::Vypnuta, "karta_hyfa_nie"),
         _ if !tv => return (R::Vypnuta, "nie_je_tv_krabicka"),
-        (Some(true), Some(R::Sledovanie)) => (R::Sledovanie, "karta_ano_dialka_sledovanie"),
+        (Some(true), Some(R::Sledovanie | R::Robot | R::RobotSkuska)) => {
+            (R::Sledovanie, "karta_ano_dialka_sledovanie")
+        }
         (Some(true), _) => (R::Plna, "karta_hyfa_ano"),
         (None, Some(R::Plna)) => (R::Plna, "dialka_hyfa_krabicky"),
-        (None, Some(R::Sledovanie)) => (R::Sledovanie, "dialka_hyfa_krabicky"),
+        // H488: robot, ktorého karta nedovolí, len sleduje
+        (None, Some(R::Sledovanie | R::Robot | R::RobotSkuska)) => (R::Sledovanie, "dialka_hyfa_krabicky"),
         (None, Some(R::Vypnuta)) => return (R::Vypnuta, "dialka_nie_je_v_zozname"),
         (None, None) => return (R::Vypnuta, "bez_karty_aj_dialky"),
     };

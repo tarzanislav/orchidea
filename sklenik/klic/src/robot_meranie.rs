@@ -100,7 +100,8 @@ pub fn rozvrh(t: &str) -> [Option<u32>; 6] {
 }
 
 /// **KLÍČ:** účinný režim Hýfy – `robot_meranie=ano` (TV krabička, nie obraz u používateľa) = plná Hýfa so
-/// scenárom merania aj bez obrazu a bez pokynu zberača; inak ako doteraz ([`crate::hyfa::ucinny_rezim`],
+/// scenárom merania aj bez obrazu a bez pokynu zberača; **H488:** to isté na diaľku (`hyfa_krabicky=05:robot` alebo
+/// `05:robot-skuska` v HYFA.TXT), karta sa nemení – `robot_meranie=nie` alebo `hyfa=nie` na karte je veto; inak ako doteraz ([`crate::hyfa::ucinny_rezim`],
 /// [`crate::hyfa::ucinny_rezim_pouzivatela`]).
 pub fn rezim(
     n: Option<&sklenik_karta::NastavenieZariadenia>,
@@ -113,11 +114,21 @@ pub fn rezim(
     // H474: obraz u používateľa na skúšobnom kanáli (kľúč vlastníka 02, `kanal_pouzivatel=skuska`) robota smie –
     // vlastník meria práve túto krabičku; kľúč kamaráta (stabilný kanál) nikdy
     let skuska = n.is_some_and(|n| n.kanal_pouzivatel_skuska == Some(true));
-    let meranie = tv && (!pouzivatel || skuska) && n.and_then(|n| n.robot_meranie) == Some(true);
+    let na_karte = n.and_then(|n| n.robot_meranie);
+    use sklenik_korene::hyfa::RezimHyfy as R;
+    // obraz u používateľa zberač nemá, na diaľku sa robot nezapne nikdy
+    let na_dialku = !pouzivatel
+        && matches!(dialka, Some(R::Robot | R::RobotSkuska))
+        && na_karte.is_none()
+        && karta != Some(false);
+    let meranie = tv && ((!pouzivatel || skuska) && na_karte == Some(true) || na_dialku);
     ZAPNUTE.store(meranie, Ordering::Relaxed);
     znacka_zapnute(meranie);
     if meranie {
-        let r = n.and_then(|n| n.robot_rozvrh.clone()).unwrap_or_default();
+        let r = match dialka {
+            Some(R::RobotSkuska) if na_dialku => SKUSKA.to_string(),
+            _ => n.and_then(|n| n.robot_rozvrh.clone()).unwrap_or_default(),
+        };
         *crate::posledna_sanca::zamkni(&ROZVRH) = r;
         return (sklenik_korene::hyfa::RezimHyfy::Plna, "robot_meranie");
     }

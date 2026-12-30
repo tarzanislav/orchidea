@@ -93,7 +93,7 @@ pub enum VzorkyZvuku {
 /// **Úprava dekódovaných vzoriek** pred prevodom na HDMI (H433: preladenie LÝRY na 432 Hz, vyrovnanie hlasitosti
 /// – balík `lyra-ladenie`). Blok ostane **rovnako dlhý** (rovnaký počet rámcov aj čas prvej vzorky) – oneskorenie
 /// si úprava drží v sebe, takže hodiny prehrávania ani posun sa nemenia. Dostáva len plávajúce vzorky
-/// ([`VzorkyZvuku::F32`], prekladané kanály); celé čísla prehrávanie pred úpravou prevedie.
+/// ([`VzorkyZvuku::F32`], ako každý blok **po kanáloch**); celé čísla prehrávanie pred úpravou prevedie.
 pub trait UpravaZvuku: Send + std::fmt::Debug {
     /// Upraví blok na mieste (frekvencia a rozloženie sa môžu medzi blokmi zmeniť – úprava sa prispôsobí).
     fn uprav(&mut self, blok: &mut BlokZvuku);

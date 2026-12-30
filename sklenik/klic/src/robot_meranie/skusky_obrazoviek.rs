@@ -4,7 +4,9 @@
 
 use super::*;
 use crate::hyfa::Vystup;
-use crate::s3::{KrokS3, PrikazS3, RelaciaS3, SpravaS3, VysledokS3, robot_obrazovka};
+use crate::s3::{
+    KrokS3, PrikazS3, RelaciaS3, SpravaS3, UlozenyDomov, VysledokS3, ZdrojDomova, robot_obrazovka,
+};
 use orchidea_tv::s3::{UdalostDetailuS3, UdalostDomovaS3, UdalostKniznice};
 use orchidea_tv::{Akcia, Domov, PocasieDomova, PrvokDomova};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
@@ -18,6 +20,27 @@ fn titul(id: &str) -> String {
     format!(
         r#"{{"id":"{id}","kind":"{druh}","title":"T {id}","runtime_minutes":96,"images":{{"poster":"/i/{id}"}}}}"#
     )
+}
+
+/// Domov Kinovne s radmi KLÍČa ako na krabičke (Novo pridané filmy je štvrtý rad).
+fn domov_kinovne() -> lyra_s3::Domov {
+    let rady = [
+        ("orchidea:pokracovat", 0, 3),
+        ("orchidea:dalsia-epizoda", 3, 5),
+        ("orchidea:chcem-vidiet", 5, 9),
+        ("orchidea:novo-filmy", 9, 29),
+        ("orchidea:novo-serialy", 29, 40),
+    ];
+    let bloky: Vec<_> = rady
+        .iter()
+        .map(|&(id, a, b)| {
+            let idy: Vec<_> = (a..b).map(|i| format!(r#""m{i}""#)).collect();
+            format!(r#"{{"id":"{id}","type":"row","item_ids":[{}]}}"#, idy.join(","))
+        })
+        .collect();
+    let polozky: Vec<_> = (0..40).map(|i| format!(r#""m{i}":{}"#, titul(&format!("m{i}")))).collect();
+    let t = format!(r#"{{"blocks":[{}],"items":{{{}}}}}"#, bloky.join(","), polozky.join(","));
+    lyra_s3::typy::rozober_domov(t.as_bytes()).expect("domov")
 }
 
 /// Krabička: proces TV (Domov a Kinovňa) a ponuka vypnutia KLÍČa.
@@ -67,17 +90,7 @@ impl Krabicka {
         match p {
             PrikazS3::Domov => {
                 self.rataj("ine");
-                let ids = |a: usize, b: usize| (a..b).map(|i| format!("m{i}")).collect::<Vec<_>>();
-                let rad = |v: &[String]| v.iter().map(|i| format!(r#""{i}""#)).collect::<Vec<_>>().join(",");
-                let polozky: Vec<_> = ids(0, 30).iter().map(|i| format!(r#""{i}":{}"#, titul(i))).collect();
-                let t = format!(
-                    r#"{{"blocks":[{{"id":"core.continue","type":"row","item_ids":[{}]}},{{"id":"core.latest_movies","type":"row","item_ids":[{}]}}],"items":{{{}}}}}"#,
-                    rad(&ids(0, 3)),
-                    rad(&ids(3, 30)),
-                    polozky.join(",")
-                );
-                let d = lyra_s3::typy::rozober_domov(t.as_bytes()).expect("domov");
-                vec![SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(d)))]
+                vec![SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov_kinovne())))]
             }
             PrikazS3::Polozky(f) => {
                 self.rataj(if f.hladaj.as_ref().is_some_and(|h| !h.is_empty()) {
@@ -151,21 +164,21 @@ impl Krabicka {
         }
     }
 
+    /// Ako na krabičke: domov z pamäte hneď (zameranie v ľavom menu, H224), stav a obnova zo servera potom.
     fn otvor_s3(&mut self, out: &mut Vec<String>) {
-        let (mut r, prikazy) = RelaciaS3::nova(self.stupnica, 1.0);
+        let pamat = UlozenyDomov {
+            domov: domov_kinovne(),
+            obsah: 1,
+            od: std::time::Instant::now(),
+            zdroj: ZdrojDomova::Karta,
+        };
+        let (mut r, v) = RelaciaS3::nova_z_pamate(self.stupnica, 1.0, Some(pamat), None);
         robot_obrazovka::s_tematickymi(&mut r, orchidea_lokalizacia::kalendar::Den::novy(2026, 12, 30));
         self.s3 = Some(r);
-        self.vykonaj(VysledokS3 { krok: KrokS3::Nic, prikazy, zaznam: vec!["S3: otvorené".into()] }, out);
-        // server: spárovaná krabička, potom domov
+        self.vykonaj(v, out);
         if let Some(r) = self.s3.as_mut() {
             let v = r.sprava(SpravaS3::Stav { server: true, sparovane: true });
             self.vykonaj(v, out);
-        }
-        for s in self.odpoved(PrikazS3::Domov) {
-            if let Some(r) = self.s3.as_mut() {
-                let v = r.sprava(s);
-                self.vykonaj(v, out);
-            }
         }
         out.push("TV S3: otvorenie z pamäte 12 ms (vlákno z pozadia 1 ms, relácia 1 ms, obraz 10 ms)".into());
     }

@@ -106,10 +106,18 @@ pub struct MeracHlasitosti {
 impl MeracHlasitosti {
     /// Merač pre `kanaly` kanálov pri frekvencii `fs`; kanály 4 a 5 (zadné pri 5.1) majú váhu 1,41.
     pub fn novy(kanaly: usize, fs: f64) -> MeracHlasitosti {
-        let k = koeficienty_k(fs);
+        Self::s_vahami(
+            (0..kanaly).map(|c| if kanaly >= 5 && (c == 4 || c == 5) { 1.41 } else { 1.0 }).collect(),
+            fs,
+        )
+    }
+
+    /// Merač s váhou pre každý kanál (basový má podľa normy váhu 0).
+    pub fn s_vahami(vahy: Vec<f64>, fs: f64) -> MeracHlasitosti {
+        let (k, kanaly) = (koeficienty_k(fs), vahy.len());
         MeracHlasitosti {
             kanaly,
-            vahy: (0..kanaly).map(|c| if kanaly >= 5 && (c == 4 || c == 5) { 1.41 } else { 1.0 }).collect(),
+            vahy,
             filtre: vec![[Bikvad::novy(k[0]), Bikvad::novy(k[1])]; kanaly],
             podblok: (fs / 10.0).round() as usize,
             v_podbloku: 0,
@@ -117,6 +125,15 @@ impl MeracHlasitosti {
             podbloky: std::collections::VecDeque::with_capacity(30),
             histogram_pocet: vec![0; HISTOGRAM_BINOV],
             histogram_energia: vec![0.0; HISTOGRAM_BINOV],
+        }
+    }
+
+    /// Posun v súbore: okamžitá a krátkodobá hlasitosť sa merajú odznova, integrovaná pokračuje.
+    pub fn zabudni_okno(&mut self) {
+        self.podbloky.clear();
+        (self.sucet_podbloku, self.v_podbloku) = (0.0, 0);
+        for f in self.filtre.iter_mut().flatten() {
+            (f.z1, f.z2) = (0.0, 0.0);
         }
     }
 
@@ -158,6 +175,11 @@ impl MeracHlasitosti {
 
     fn priemer(&self, n: usize) -> Option<f64> {
         (self.podbloky.len() >= n).then(|| lufs(self.podbloky.iter().rev().take(n).sum::<f64>() / n as f64))
+    }
+
+    /// Hlasitosť posledných 100 ms (nie je v norme; na včasné rozpoznanie výbuchu).
+    pub fn najnovsia(&self) -> Option<f64> {
+        self.priemer(1)
     }
 
     /// Okamžitá hlasitosť M (posledných 400 ms); `None` pred prvými 400 ms.

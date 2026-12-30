@@ -9,9 +9,13 @@
 //! obrazu nepostrehnuteľné); keby fronta pretiekla alebo vyschla (nemá – tempo ostáva), počíta sa to v
 //! [`UpravaLyry::podtecenie`] a [`UpravaLyry::pretecenie`].
 //!
+//! Blok má vzorky **po kanáloch** (celý ľavý, potom celý pravý), reťaz aj fronta ich chcú **striedavo**
+//! ([`crate::kanaly`]).
+//!
 //! **Verné preladenie súborov** (len prevzorkovanie, skladba o 1,8 % dlhšia) mení dĺžku – potrebuje upravené
 //! hodiny prehrávania, preto tu zatiaľ nie je (rádiá aj súbory idú so zachovaním tempa).
 
+use crate::kanaly::striedavo;
 use crate::obmedzovac::Obmedzovac;
 use crate::retaz::Preladenie;
 use crate::vyrovnanie::Vyrovnanie;
@@ -145,10 +149,11 @@ impl UpravaZvuku for UpravaLyry {
         if kanaly != self.kanaly || blok.frekvencia != self.fs {
             self.priprav(kanaly, blok.frekvencia);
         }
+        striedavo(v, kanaly, &mut self.medzi2);
         self.medzi.clear();
         match self.preladenie.as_mut() {
-            Some(p) => p.spracuj(v, &mut self.medzi),
-            None => self.medzi.extend_from_slice(v),
+            Some(p) => p.spracuj(&self.medzi2, &mut self.medzi),
+            None => self.medzi.extend_from_slice(&self.medzi2),
         }
         if let Some(vy) = self.vyrovnanie.as_mut() {
             vy.spracuj(&mut self.medzi);
@@ -159,8 +164,10 @@ impl UpravaZvuku for UpravaLyry {
             None => self.medzi2.extend_from_slice(&self.medzi),
         }
         self.fronta.extend(self.medzi2.iter().copied());
-        for x in v.iter_mut() {
-            *x = match self.fronta.pop_front() {
+        let ramcov = v.len() / kanaly;
+        for i in 0..ramcov * kanaly {
+            // striedavá fronta späť po kanáloch
+            v[i % kanaly * ramcov + i / kanaly] = match self.fronta.pop_front() {
                 Some(y) => y,
                 None => {
                     self.podtecenie += 1;
@@ -213,19 +220,26 @@ mod skusky {
         v
     }
 
-    fn blok(v: Vec<f32>, pts: i64) -> BlokZvuku {
+    /// Blok, aký dáva dekodér: vzorky po kanáloch.
+    fn blok(striedave: Vec<f32>, pts: i64) -> BlokZvuku {
+        let kanal = |k: usize| striedave.iter().skip(k).step_by(2).copied();
         BlokZvuku {
             frekvencia: FS,
             rozlozenie: RozlozenieKanalov::STEREO,
-            ramcov: v.len() / 2,
-            vzorky: VzorkyZvuku::F32(v),
+            ramcov: striedave.len() / 2,
+            vzorky: VzorkyZvuku::F32(kanal(0).chain(kanal(1)).collect()),
             pts_ns: Some(pts),
         }
     }
 
-    fn vzorky(b: &BlokZvuku) -> &[f32] {
+    /// Vzorky bloku striedavo.
+    fn vzorky(b: &BlokZvuku) -> Vec<f32> {
         match &b.vzorky {
-            VzorkyZvuku::F32(v) => v,
+            VzorkyZvuku::F32(v) => {
+                let mut von = Vec::new();
+                striedavo(v, 2, &mut von);
+                von
+            }
             VzorkyZvuku::Cele { .. } => panic!("plávajúce"),
         }
     }
@@ -245,7 +259,7 @@ mod skusky {
                 (n, 2 * n, Some(od as i64)),
                 "rovnako dlhý blok"
             );
-            von.extend_from_slice(vzorky(&b));
+            von.extend(vzorky(&b));
             od += n;
             i += 1;
         }
@@ -277,6 +291,36 @@ mod skusky {
         let strop = 10f32.powf(STROP_DBTP as f32 / 20.0);
         let najvacsia = von.iter().fold(0f32, |a, &x| a.max(x.abs()));
         assert!(najvacsia <= strop * 1.001, "{najvacsia}");
+    }
+
+    /// Každý kanál má svoj tón. Kým sa vzorky po kanáloch čítali striedavo, kanály sa pomiešali a tón sa stratil.
+    #[test]
+    fn kanaly_sa_nepomiesaju() {
+        for (preladit_432, tony) in [(false, [440.0, 660.0]), (true, [432.0, 648.0])] {
+            let mut u = UpravaLyry::nova(VolbyUpravy { preladit_432, vyrovnat: true });
+            let (mut von, mut od) = (Vec::new(), 0);
+            while od < FS as usize * 10 {
+                let ton = |hz: f64, i: usize| {
+                    0.25 * (2.0 * std::f64::consts::PI * hz * i as f64 / f64::from(FS)).sin() as f32
+                };
+                let mut b = blok((od..od + 1152).flat_map(|i| [ton(440.0, i), ton(660.0, i)]).collect(), 0);
+                u.uprav(&mut b);
+                von.extend(vzorky(&b));
+                od += 1152;
+            }
+            for (k, hz) in tony.into_iter().enumerate() {
+                let kanal: Vec<f64> =
+                    von[FS as usize * 8..].iter().skip(k).step_by(2).map(|x| f64::from(*x)).collect();
+                let vykon = kanal.iter().map(|x| x * x).sum::<f64>() / kanal.len() as f64;
+                let (mut a, mut b) = (0.0, 0.0);
+                for (i, x) in kanal.iter().enumerate() {
+                    let f = 2.0 * std::f64::consts::PI * hz * i as f64 / f64::from(FS);
+                    (a, b) = (a + x * f.cos(), b + x * f.sin());
+                }
+                let podiel = 2.0 * (a * a + b * b) / (kanal.len() as f64).powi(2) / vykon;
+                assert!(podiel > 0.95, "kanál {k}: {hz} Hz má podiel {podiel:.3}");
+            }
+        }
     }
 
     #[test]

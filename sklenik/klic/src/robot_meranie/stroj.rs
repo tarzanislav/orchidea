@@ -770,6 +770,15 @@ impl Stroj {
                 if o.obrazovka != "domov" {
                     return Some(Dyn::Zlyhalo("nie_domov_kinovne"));
                 }
+                if o.menu {
+                    // po otvorení Kinovne je zameranie v ľavom menu (H224) – najprv ▶ do obsahu
+                    return Some(Dyn::Rozvin(vec![
+                        Krok::Klavesy(vec![Kluc::Vpravo]),
+                        Krok::Stav(Podm::Menu(false), 6_000),
+                        Krok::Pauza(1_000, 2_000),
+                        Krok::RadNa(idy),
+                    ]));
+                }
                 let Some(i) = o.rady.iter().position(|r| idy.contains(&r.as_str())) else {
                     return Some(Dyn::Zlyhalo("rad_nenajdeny"));
                 };
