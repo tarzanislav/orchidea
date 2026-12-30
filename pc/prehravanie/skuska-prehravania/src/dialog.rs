@@ -22,7 +22,7 @@ pub fn vyber_film(okno: HWND) -> Option<PathBuf> {
             d.SetFileTypes(&[
                 COMDLG_FILTERSPEC {
                     pszName: w!("Filmy a hudba"),
-                    pszSpec: w!("*.mkv;*.mp4;*.m4v;*.mov;*.ts;*.m2ts;*.webm;*.mpg;*.mpeg;*.vob;*.flv;*.mp3;*.flac;*.m4a;*.ogg;*.opus;*.wav;*.aiff"),
+                    pszSpec: w!("*.mkv;*.mp4;*.m4v;*.mov;*.ts;*.m2ts;*.webm;*.mpg;*.mpeg;*.vob;*.flv;*.avi;*.mp3;*.flac;*.m4a;*.ogg;*.opus;*.wav;*.aiff"),
                 },
                 COMDLG_FILTERSPEC { pszName: w!("Všetky súbory"), pszSpec: w!("*.*") },
             ])?;

@@ -563,6 +563,14 @@
       "posudenie_charty": "verejná telekomunikačná norma bez vojenského účelu; patenty MPEG-2 v EÚ aj v USA vypršali (rešerš H313)"
     },
     {
+      "meno": "AVI RIFF File Reference (Microsoft) a OpenDML AVI File Format Extensions 1.02 (Matrox, 1997)",
+      "trieda": "B",
+      "licencia": "verejne prístupné opisy formátu súboru – nič sa neprevzalo (len význam polí)",
+      "kde": "nie sú v repozitári ani v programe – vlastný kód v media/src/avi.rs a media/src/poradie.rs",
+      "ucel": "čítanie súborov AVI (index idx1 aj OpenDML, časy obrazov B); pakety a časy overuje FFmpeg (media/nastroje/over_media.py)",
+      "posudenie_charty": "bežný formát videa bez vojenského účelu"
+    },
+    {
       "meno": "Adobe Flash Video File Format Specification 10.1 (príloha E, FLV) a Enhanced RTMP (Veovera)",
       "trieda": "B",
       "licencia": "opis Adobe voľne prístupný na nahliadnutie, Enhanced RTMP Apache-2.0 – nič sa neprevzalo (len význam polí)",

@@ -105,6 +105,12 @@ VARIANTY = [
     ("flv_vp9_mp3", "flv", OBRAZ + ZVUK44 + ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a", "libmp3lame"]),
     ("flv_sorenson_pcm", "flv", OBRAZ + ZVUK44 + ["-c:v", "flv", "-c:a", "pcm_s16le"]),
     ("flv_alaw", "flv", ZVUK + ["-ar", "8000", "-ac", "1", "-c:a", "pcm_alaw"]),
+    # AVI: obrazy B (MPEG-4), rôzny zvuk, veľký index OpenDML
+    ("avi_mpeg4_mp3", "avi", OBRAZ + ZVUK + ["-c:v", "mpeg4", "-bf", "2", "-g", "24", "-c:a", "libmp3lame"]),
+    ("avi_mpeg4_ac3", "avi", OBRAZ + ZVUK + ["-c:v", "mpeg4", "-bf", "2", "-g", "12", "-c:a", "ac3"]),
+    ("avi_mpeg4_pcm", "avi", OBRAZ + ZVUK44 + ["-c:v", "mpeg4", "-c:a", "pcm_s16le"]),
+    ("avi_mpeg2_mp2", "avi", OBRAZ + ZVUK + ["-c:v", "mpeg2video", "-c:a", "mp2"]),
+    ("avi_h264_aac", "avi", OBRAZ + ZVUK + ["-c:v", "libx264", "-bf", "0", "-c:a", "aac"]),
     # surové toky AC-3 a E-AC-3 (`media::ac3_subor`): FFmpeg počíta čas v 1/90 000 s – pri 48 a 32 kHz presne
     ("surovy_ac3_51", "ac3", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3", "-ac", "6",
                                "-c:a", "ac3", "-b:a", "448k"]),
@@ -162,6 +168,15 @@ def rozhodca(cesta):
             "md5": p.get("data_hash", "").split(":")[-1],
         })
     kodeky = {s["index"]: s.get("codec_name", "") for s in j.get("streams", [])}
+    if cesta.endswith(".avi"):
+        # zvuk v rámcoch: náš čas je v 1/90 000 s, pri AAC vo vzorkách, FFmpeg ráta v jednotkách prúdu
+        for s in j.get("streams", []):
+            cit, men = (int(x) for x in s["time_base"].split("/"))
+            tikov = int(s["sample_rate"]) if s["codec_name"] == "aac" else 90_000
+            for p in pakety:
+                if p["stopa"] == s["index"] and s["codec_type"] == "audio":
+                    for k in ("pts", "dts", "trvanie"):
+                        p[k] = None if p[k] is None else round(p[k] * tikov * cit / men)
     if cesta.endswith((".ac3", ".eac3", ".mp3", ".mp2", ".aac")):
         # surový tok: náš čas je v 1/frekvencia (presne z počtu vzoriek), FFmpeg v time_base prúdu
         # (AC-3: 1/90 000, MPEG audio: 1/14 112 000)
@@ -262,6 +277,17 @@ def porovnaj(meno, cesta):
             # prvý paket Vorbis nedá žiadny zvuk: u nás trvá 0, FFmpeg mu dá čas pred začiatkom
             b_s = [dict(b_s[0], pts=b_s[0]["pts"] + b_s[0]["trvanie"], trvanie=0), *b_s[1:]]
             poznamky.append(f"stopa {stopa}: prvý paket Vorbis bez zvuku (FFmpeg mu dáva čas pred začiatkom)")
+        if cesta.endswith(".avi"):
+            bez_casu = sum(b["pts"] is None for b in b_s)
+            casy = [a["pts"] for a in a_s]
+            if len(set(casy)) < len(casy):
+                nezhody.append(f"stopa {stopa}: dva pakety majú rovnaký čas")
+            if bez_casu:
+                poznamky.append(f"stopa {stopa}: {bez_casu} obrazov bez času u rozhodcu")
+            b_s = [dict(b, pts=a["pts"] + posun_pts) if b["pts"] is None or abs(b["pts"] - posun_pts - a["pts"]) <= 1
+                   and b["trvanie"] != 1 else b for a, b in zip(a_s, b_s)]
+            b_s = [dict(b, dts=a["dts"]) if a["dts"] is not None and abs((b["dts"] or 0) - a["dts"]) <= 1 else b
+                   for a, b in zip(a_s, b_s)]
         zaokruhlenych = trvani_zaokruhlenych = trvani_zo_suboru = 0
         predosly_blok = None
         for i, (a, b) in enumerate(zip(a_s, b_s)):
@@ -419,6 +445,40 @@ def zretazeny_ogg():
     RIADKY.append(f"| {meno} | 1 | {len(zive) if not nezhody else '–'} | {stav} |")
 
 
+# FFmpeg obrazom B v AVI čas nedá, preto sa časy porovnajú s tým istým obrazom v Matroske, kde sú zapísané
+# (kodér libxvid ich tam zapisuje v poradí toku, preto tu nie je).
+AVI_CASY = [
+    ("libx264", "-bf 3 -x264opts b-pyramid=2"),
+    ("libx264", "-bf 3 -flags +ilme+ildct -x264opts tff=1:b-pyramid=2"),
+    ("libx264", "-bf 5 -b_strategy 2 -x264opts open-gop=1"),
+    ("mpeg4", "-bf 2"),
+    ("mpeg2video", "-bf 2"),
+    ("mpeg2video", "-bf 2 -flags +ilme+ildct"),
+]
+
+
+def avi_casy():
+    for i, (koder, volby) in enumerate(AVI_CASY):
+        casy = []
+        for pripona in ("mkv", "avi"):
+            cesta = os.path.join(PRAC, f"avi_casy_{i}.{pripona}")
+            argumenty = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=6", "-pix_fmt", "yuv420p",
+                         "-c:v", koder, "-threads", "1", "-g", "40"] + volby.split()
+            ok, chyba = ffmpeg(cesta, argumenty)
+            if not ok:
+                RIADKY.append(f"| časy AVI: {koder} {volby} | – | – | ⏭ zapisovač FFmpeg nevie ({chyba}) |")
+                break
+            casy.append([p["pts"] for p in nas(cesta)[0]])
+        if len(casy) < 2:
+            continue
+        mkv, avi = casy
+        ine = [(j, a, round(m / 40)) for j, (m, a) in enumerate(zip(mkv, avi)) if a != round(m / 40)]
+        sedi = not ine and len(mkv) == len(avi) == 150
+        if not sedi:
+            CHYBY.append(f"časy AVI {koder} {volby}: {len(mkv)} a {len(avi)} obrazov, iné časy {ine[:5]}")
+        RIADKY.append(f"| časy AVI: {koder} {volby} | 1 | {len(avi)} | {'✅ ako v Matroske' if sedi else '❌'} |")
+
+
 def main():
     mkvmerge = shutil.which("mkvmerge")
     na_dekodovanie = []
@@ -437,6 +497,7 @@ def main():
             if r.returncode in (0, 1):
                 porovnaj(f"{meno} (mkvmerge)", druhy)
     zretazeny_ogg()
+    avi_casy()
     print("| Súbor | Stôp | Paketov | Zhoda s rozhodcom (ffprobe) |")
     print("|---|---|---|---|")
     print("\n".join(RIADKY))

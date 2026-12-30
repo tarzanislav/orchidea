@@ -73,7 +73,7 @@ jobs:
           ffmpeg -loglevel error -f lavfi -i testsrc2=s=720x576:r=50:d=14 $ton -vf tinterlace=mode=interleave_top,setfield=tff \
             -pix_fmt yuv420p -c:v mpeg2video -flags +ilme+ildct -b:v 6M -maxrate 8M -bufsize 1835k -g 12 -bf 2 \
             -aspect 4:3 -c:a pcm_dvd -ac 2 film/dvd.vob
-          ffmpeg -loglevel error -f lavfi -i testsrc2=s=1280x720:r=30:d=14 $ton -c:v libx264 -preset medium -g 60 -bf 2 \
+          ffmpeg -loglevel error -f lavfi -i testsrc2=s=1280x720:r=25:d=14 $ton -c:v libx264 -preset medium -g 50 -bf 2 \
             -pix_fmt yuv420p -c:a libmp3lame -ar 44100 -ac 2 film/web.flv
           ffmpeg -loglevel error -f lavfi -i testsrc2=s=1280x720:r=25:d=14 $ton -af "pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0" \
             -c:v libx264 -preset medium -g 50 -bf 2 -pix_fmt yuv420p -c:a libvorbis film/vorbis.mkv

@@ -74,7 +74,7 @@ impl Rbsp {
 }
 
 /// Jednotky NAL toku Annex B (bez počiatočných kódov).
-fn jednotky_nal(d: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn jednotky_nal(d: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut zaciatky = Vec::new();
     let mut i = 0;
     while i + 3 <= d.len() {
@@ -222,21 +222,29 @@ fn zobrazena(v: &mut ParametreVidea, pomer: Option<(u32, u32)>) {
     }
 }
 
-/// H.264: `seq_parameter_set_rbsp` (§7.3.2.1.1) a VUI (E.1.1) po časovanie.
-pub fn h264(nal: &[u8]) -> Option<ParametreVidea> {
-    let mut r = Rbsp::z_nal(nal, 1);
+/// Začiatok sady parametrov H.264 po poradie obrazov.
+struct ZaciatokSps {
+    chroma: u32,
+    bitov: u32,
+    oddelene: bool,
+    bitov_cisla: u32,
+    bitov_poradia: Option<u32>,
+}
+
+fn zaciatok_sps(r: &mut Rbsp) -> Option<ZaciatokSps> {
     let profil = r.u(8)?;
     r.preskoc(16)?; // obmedzenia, úroveň
     r.ue()?; // seq_parameter_set_id
     let mut chroma = 1;
     let mut bitov = 8;
+    let mut oddelene = false;
     if matches!(profil, 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135) {
         chroma = r.ue()?;
         if chroma > 3 {
             return None;
         }
         if chroma == 3 {
-            r.bit()?; // separate_colour_plane_flag
+            oddelene = r.bit()?; // separate_colour_plane_flag
         }
         bitov = 8 + r.ue()?.min(8);
         r.ue()?; // bit_depth_chroma_minus8
@@ -259,11 +267,10 @@ pub fn h264(nal: &[u8]) -> Option<ParametreVidea> {
             }
         }
     }
-    r.ue()?; // log2_max_frame_num_minus4
+    let bitov_cisla = r.ue()?.min(12) + 4; // log2_max_frame_num_minus4
+    let mut bitov_poradia = None;
     match r.ue()? {
-        0 => {
-            r.ue()?; // log2_max_pic_order_cnt_lsb_minus4
-        }
+        0 => bitov_poradia = Some(r.ue()?.min(12) + 4), // log2_max_pic_order_cnt_lsb_minus4
         1 => {
             r.bit()?;
             r.se()?;
@@ -275,6 +282,59 @@ pub fn h264(nal: &[u8]) -> Option<ParametreVidea> {
         2 => {}
         _ => return None,
     }
+    Some(ZaciatokSps { chroma, bitov, oddelene, bitov_cisla, bitov_poradia })
+}
+
+/// Čo treba zo sady parametrov H.264 na prečítanie poradia zobrazenia z hlavičky rezu (7.3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PoradieH264 {
+    oddelene: bool,
+    bitov_cisla: u32,
+    bitov_poradia: u32,
+    len_snimky: bool,
+}
+
+impl PoradieH264 {
+    /// `None` aj vtedy, keď poradie zobrazenia udáva tok inak než číslom v hlavičke (pic_order_cnt_type 1 a 2).
+    pub fn zo_sps(nal: &[u8]) -> Option<PoradieH264> {
+        let mut r = Rbsp::z_nal(nal, 1);
+        let z = zaciatok_sps(&mut r)?;
+        r.ue()?; // max_num_ref_frames
+        r.bit()?;
+        r.ue()?; // rozmery
+        r.ue()?;
+        let len_snimky = r.bit()?;
+        let (oddelene, bitov_cisla) = (z.oddelene, z.bitov_cisla);
+        Some(PoradieH264 { oddelene, bitov_cisla, bitov_poradia: z.bitov_poradia?, len_snimky })
+    }
+
+    /// Dolné bity poradia zobrazenia (pic_order_cnt_lsb) z jednotky s rezom.
+    pub fn z_rezu(&self, nal: &[u8]) -> Option<i64> {
+        let mut r = Rbsp::z_nal(nal, 1);
+        for _ in 0..3 {
+            r.ue()?; // first_mb_in_slice, slice_type, pic_parameter_set_id
+        }
+        r.preskoc(if self.oddelene { 2 } else { 0 })?;
+        r.preskoc(self.bitov_cisla as usize)?;
+        if !self.len_snimky && r.bit()? {
+            r.bit()?; // bottom_field_flag
+        }
+        if nal.first()? & 0x1F == 5 {
+            r.ue()?; // idr_pic_id
+        }
+        r.u(self.bitov_poradia).map(i64::from)
+    }
+
+    /// Modul dolných bitov.
+    pub fn modul(&self) -> i64 {
+        1 << self.bitov_poradia
+    }
+}
+
+/// H.264: `seq_parameter_set_rbsp` (§7.3.2.1.1) a VUI (E.1.1) po časovanie.
+pub fn h264(nal: &[u8]) -> Option<ParametreVidea> {
+    let mut r = Rbsp::z_nal(nal, 1);
+    let ZaciatokSps { chroma, bitov, .. } = zaciatok_sps(&mut r)?;
     r.ue()?; // max_num_ref_frames
     r.bit()?; // gaps_in_frame_num_value_allowed_flag
     let sirka_mb = r.ue()? as i64 + 1;

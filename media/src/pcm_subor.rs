@@ -39,10 +39,10 @@ pub struct SuborPcm<Z> {
 
 /// Popis zvuku z bloku `fmt ` alebo `COMM`.
 #[derive(Debug, Clone, Copy)]
-struct Opis {
-    pcm: PopisPcm,
-    frekvencia: u32,
-    kanalov: u8,
+pub(crate) struct Opis {
+    pub pcm: PopisPcm,
+    pub frekvencia: u32,
+    pub kanalov: u8,
     maska: u32,
 }
 
@@ -63,7 +63,7 @@ fn pole<const N: usize>(d: &[u8], i: usize) -> Option<[u8; N]> {
     d.get(i..i + N)?.try_into().ok()
 }
 
-fn opis_wav(d: &[u8]) -> Option<Opis> {
+pub(crate) fn opis_wav(d: &[u8]) -> Option<Opis> {
     let u16_ = |i| pole(d, i).map(u16::from_le_bytes);
     let u32_ = |i| pole(d, i).map(u32::from_le_bytes);
     let (mut druh, kanalov, frekvencia) = (u16_(0)?, u16_(2)?, u32_(4)?);
@@ -123,7 +123,7 @@ fn opis_aiff(d: &[u8], aifc: bool) -> Option<Opis> {
 }
 
 /// Blok s textom na meno značky (zoznam INFO vo WAV, textové bloky AIFF).
-fn meno_znacky(id: [u8; 4]) -> Option<&'static str> {
+pub(crate) fn meno_znacky(id: [u8; 4]) -> Option<&'static str> {
     Some(match &id {
         b"INAM" | b"NAME" => "TITLE",
         b"IART" | b"AUTH" => "ARTIST",
@@ -192,7 +192,7 @@ impl<Z: ZdrojBajtov> SuborPcm<Z> {
         let (zaciatok, dlzka) = zvuk.ok_or_else(|| chyba("chýba zvuk"))?;
         let dlzka = dlzka.min(koniec.saturating_sub(zaciatok));
         let ramec = u64::from(opis.kanalov) * u64::from(opis.pcm.bajtov);
-        let stopa = stopa(&opis)?;
+        let stopa = zvukova_stopa(&opis)?;
         let ramcov = dlzka / ramec.max(1);
         Ok(SuborPcm {
             c,
@@ -208,7 +208,7 @@ impl<Z: ZdrojBajtov> SuborPcm<Z> {
     }
 }
 
-fn stopa(o: &Opis) -> Vysledok<Stopa> {
+pub(crate) fn zvukova_stopa(o: &Opis) -> Vysledok<Stopa> {
     let zakladna = zakladna_z_frekvencie(o.frekvencia.into()).ok_or_else(|| chyba("frekvencia"))?;
     let rozlozenie = Some(RozlozenieKanalov(o.maska))
         .filter(|r| r.kanalov() == u32::from(o.kanalov))
