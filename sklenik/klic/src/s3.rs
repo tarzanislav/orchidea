@@ -154,6 +154,7 @@ use lyra_s3::{Tokeny, UlozenieTokenov};
 // CRC-32 slotov (ISO 3309 – ten istý ako v PNG) zo spoločného balíka pomôcok (H423)
 use orchidea_pomocky::crc32::crc32;
 
+use crate::karta_pripojenie::{self, bod};
 use crate::sys;
 
 /// **H394, H440:** plagát Kinovne na Domove TV – detail titulu a hneď prehrávanie (`RelaciaS3::prehraj_z_domova_tv`).
@@ -168,10 +169,6 @@ pub(crate) mod robot_obrazovka;
 
 /// Priečinok S3 na oddiele karty.
 pub const PRIECINOK_NA_NOSICI: &str = "S3";
-/// Kam KLÍČ oddiel na chvíľu pripojí.
-const BOD_PRIPOJENIA: &str = "/run/sklenik/s3";
-/// Voľby FAT: len root číta a píše (súbory 0600, priečinky 0700), zápis bez odkladu (`flush`).
-const VOLBY_FAT_S3: &str = "flush,utf8,uid=0,gid=0,fmask=0177,dmask=0077";
 /// Slot: značka, poradové číslo (u64), dĺžka údajov (u32), údaje, CRC-32 všetkého pred ním (u32); všetko LE.
 const ZNACKA_SLOTU: &[u8; 4] = b"OS3\x01";
 const HLAVICKA_SLOTU: usize = 4 + 8 + 4;
@@ -505,8 +502,8 @@ impl Otvorene {
 
 impl Drop for Otvorene {
     fn drop(&mut self) {
-        if let Some(b) = &self.bod {
-            let _ = sys::odpoj(b);
+        if self.bod.is_some() {
+            karta_pripojenie::odpoj();
         }
     }
 }
@@ -571,17 +568,6 @@ impl OddielKarty {
             oddiely: crate::hybrid::oddiely_pre_hybrid(disk, &prvy).into_iter().map(|(o, _)| o).collect(),
         })
     }
-
-    fn pripoj(oddiel: &str) -> io::Result<()> {
-        let zariadenie = if oddiel.starts_with('/') { oddiel.to_string() } else { format!("/dev/{oddiel}") };
-        sys::pripoj_s_volbami(
-            &zariadenie,
-            BOD_PRIPOJENIA,
-            "vfat",
-            sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-            VOLBY_FAT_S3,
-        )
-    }
 }
 
 impl MiestoS3 for OddielKarty {
@@ -622,36 +608,41 @@ impl MiestoS3 for OddielKarty {
 impl OddielKarty {
     /// Priečinok `meno` na oddiele karty: oddiel, na ktorom už je, inak prvý pripojiteľný (R420). `S3/` pre S3;
     /// A14 (4. 12. 2026): `DOMOV/` pre miesto počasia Domova – ten istý spôsob uloženia (`pocasie_domova.rs`).
+    /// H489: zaneprázdnený oddiel (`EBUSY`) sa skúsi znova a nikdy sa nenahradí iným oddielom.
     pub fn otvor_priecinok(&self, meno: &str) -> io::Result<Otvorene> {
+        karta_pripojenie::skus(|| self.otvor_priecinok_raz(meno))
+    }
+
+    fn otvor_priecinok_raz(&self, meno: &str) -> io::Result<Otvorene> {
         // kontrola karty môže práve mazať značku nečistého odpojenia (≈ 1 s) – rovnaký zámok ako hybrid (R420)
         let zamok = zamkni_kartu()?;
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
         let mut prvy_pripojitelny = None;
         let mut chyba = io::Error::new(io::ErrorKind::NotFound, "žiadny oddiel FAT na karte");
         for o in &self.oddiely {
-            match Self::pripoj(o) {
+            match karta_pripojenie::pripoj(o) {
                 Ok(()) => {
-                    let ma = Path::new(BOD_PRIPOJENIA).join(meno).is_dir();
-                    let _ = sys::odpoj(BOD_PRIPOJENIA);
+                    let ma = Path::new(bod()).join(meno).is_dir();
+                    karta_pripojenie::odpoj();
                     if ma {
                         prvy_pripojitelny = Some(o.clone());
                         break;
                     }
                     prvy_pripojitelny.get_or_insert_with(|| o.clone());
                 }
+                Err(e) if karta_pripojenie::je_zaneprazdnena(&e) => return Err(e),
                 Err(e) => chyba = e,
             }
         }
         let Some(o) = prvy_pripojitelny else { return Err(chyba) };
-        Self::pripoj(&o)?;
-        let p = Path::new(BOD_PRIPOJENIA).join(meno);
+        karta_pripojenie::pripoj(&o)?;
+        let p = Path::new(bod()).join(meno);
         if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&p)
             && e.kind() != io::ErrorKind::AlreadyExists
         {
-            let _ = sys::odpoj(BOD_PRIPOJENIA);
+            karta_pripojenie::odpoj();
             return Err(e);
         }
-        Ok(Otvorene { priecinok: p, bod: Some(BOD_PRIPOJENIA.into()), _zamok: Some(zamok) })
+        Ok(Otvorene { priecinok: p, bod: Some(bod().into()), _zamok: Some(zamok) })
     }
 
     /// H60: karta má dátový oddiel (2. – 4. oddiel FAT32 pred prvým v zozname).
@@ -664,38 +655,39 @@ impl OddielKarty {
     /// dostane pri prvom použití opis štruktúry (`CITAJ.TXT`) a verziu (`VERZIA.TXT`); H63: zmenený opis sa raz za
     /// beh prepíše. Bez dátového oddielu chyba.
     pub fn otvor_na_datovom(&self, cesta: &str) -> io::Result<Otvorene> {
+        karta_pripojenie::skus(|| self.otvor_na_datovom_raz(cesta))
+    }
+
+    fn otvor_na_datovom_raz(&self, cesta: &str) -> io::Result<Otvorene> {
         let zamok = zamkni_kartu()?;
         let datove = &self.oddiely[..self.oddiely.len().saturating_sub(1)];
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
         let (mut vybrany, mut pripojeny) = (None, false);
         let mut chyba = io::Error::new(io::ErrorKind::NotFound, "karta nemá 2. oddiel FAT32");
         for o in datove {
-            match Self::pripoj(o) {
+            match karta_pripojenie::pripoj(o) {
                 // oddiel so spoločným priečinkom ostane pripojený (nie znova – jedno pripojenie na dávku)
-                Ok(()) if Path::new(BOD_PRIPOJENIA).join(KOREN_ORCHIDEA).is_dir() => {
+                Ok(()) if Path::new(bod()).join(KOREN_ORCHIDEA).is_dir() => {
                     (vybrany, pripojeny) = (Some(o), true);
                     break;
                 }
                 Ok(()) => {
-                    let _ = sys::odpoj(BOD_PRIPOJENIA);
+                    karta_pripojenie::odpoj();
                     vybrany.get_or_insert(o);
                 }
+                Err(e) if karta_pripojenie::je_zaneprazdnena(&e) => return Err(e),
                 Err(e) => chyba = e,
             }
         }
         let Some(o) = vybrany else { return Err(chyba) };
         if !pripojeny {
-            Self::pripoj(o)?;
+            karta_pripojenie::pripoj(o)?;
         }
         let otvorene = Otvorene {
-            priecinok: Path::new(BOD_PRIPOJENIA).join(cesta),
-            bod: Some(BOD_PRIPOJENIA.into()),
+            priecinok: Path::new(bod()).join(cesta),
+            bod: Some(bod().into()),
             _zamok: Some(zamok),
         };
-        priprav_koren(
-            Path::new(BOD_PRIPOJENIA),
-            !OPIS_OVERENY.swap(true, std::sync::atomic::Ordering::Relaxed),
-        )?;
+        priprav_koren(Path::new(bod()), !OPIS_OVERENY.swap(true, std::sync::atomic::Ordering::Relaxed))?;
         fs::DirBuilder::new().recursive(true).mode(0o700).create(otvorene.priecinok())?;
         Ok(otvorene)
     }
@@ -706,35 +698,35 @@ impl OddielKarty {
     /// Pripája sa s tými istými voľbami ako všetci (nie `MS_RDONLY`): iný proces KLÍČA (kontrola karty, hybrid) môže
     /// ten istý oddiel súčasne pripájať na zápis a jadro by mu pri inom stave „len na čítanie“ vrátilo `EBUSY`.
     pub fn otvor_na_datovom_citanie(&self, cesta: &str) -> io::Result<Otvorene> {
+        karta_pripojenie::skus(|| self.otvor_na_datovom_citanie_raz(cesta))
+    }
+
+    fn otvor_na_datovom_citanie_raz(&self, cesta: &str) -> io::Result<Otvorene> {
         let zamok = zamkni_kartu()?;
         let datove = &self.oddiely[..self.oddiely.len().saturating_sub(1)];
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
         let mut chyba = io::Error::new(io::ErrorKind::NotFound, "karta nemá 2. oddiel FAT32");
         let mut prvy = None;
         for o in datove {
-            match Self::pripoj(o) {
-                Ok(()) if Path::new(BOD_PRIPOJENIA).join(KOREN_ORCHIDEA).is_dir() => {
+            match karta_pripojenie::pripoj(o) {
+                Ok(()) if Path::new(bod()).join(KOREN_ORCHIDEA).is_dir() => {
                     return Ok(Otvorene {
-                        priecinok: Path::new(BOD_PRIPOJENIA).join(cesta),
-                        bod: Some(BOD_PRIPOJENIA.into()),
+                        priecinok: Path::new(bod()).join(cesta),
+                        bod: Some(bod().into()),
                         _zamok: Some(zamok),
                     });
                 }
                 Ok(()) => {
-                    let _ = sys::odpoj(BOD_PRIPOJENIA);
+                    karta_pripojenie::odpoj();
                     prvy.get_or_insert(o);
                 }
+                Err(e) if karta_pripojenie::je_zaneprazdnena(&e) => return Err(e),
                 Err(e) => chyba = e,
             }
         }
         // žiadny oddiel nemá `ORCHIDEA/` – prvý pripojiteľný (priečinok albumu na ňom nebude)
         let Some(o) = prvy else { return Err(chyba) };
-        Self::pripoj(o)?;
-        Ok(Otvorene {
-            priecinok: Path::new(BOD_PRIPOJENIA).join(cesta),
-            bod: Some(BOD_PRIPOJENIA.into()),
-            _zamok: Some(zamok),
-        })
+        karta_pripojenie::pripoj(o)?;
+        Ok(Otvorene { priecinok: Path::new(bod()).join(cesta), bod: Some(bod().into()), _zamok: Some(zamok) })
     }
 
     /// **H60:** zmaže na 1. oddiele v priečinku `meno` súbory, ktoré prejdú `je_nas` (len naše – nič iné), a prázdny
@@ -746,9 +738,8 @@ impl OddielKarty {
         }
         let Some(prvy) = self.oddiely.last() else { return Ok(0) };
         let _zamok = zamkni_kartu()?;
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
-        Self::pripoj(prvy)?;
-        let p = Path::new(BOD_PRIPOJENIA).join(meno);
+        karta_pripojenie::pripoj(prvy)?;
+        let p = Path::new(bod()).join(meno);
         let mut n = 0;
         if let Ok(rd) = fs::read_dir(&p) {
             for e in rd.flatten() {
@@ -760,21 +751,22 @@ impl OddielKarty {
             }
             let _ = fs::remove_dir(&p);
         }
-        let _ = sys::odpoj(BOD_PRIPOJENIA);
+        karta_pripojenie::odpoj();
         Ok(n)
     }
 
     /// **H76:** každý oddiel karty v poradí zoznamu (ako výber v [`Self::otvor_priecinok`]) na chvíľu pripojí
-    /// a zavolá `f(číslo oddielu, koreň)`; nepripojiteľný oddiel preskočí. Prechod nastavení aplikácií na 2. oddiel
-    /// (`nastavenia_oddiel`).
+    /// a zavolá `f(číslo oddielu, koreň)`; nepripojiteľný oddiel preskočí (H489: zaneprázdnený = chyba). Prechod
+    /// nastavení aplikácií na 2. oddiel (`nastavenia_oddiel`).
     pub fn pre_kazdy_oddiel(&self, f: &mut dyn FnMut(usize, &Path)) -> io::Result<()> {
         let _zamok = zamkni_kartu()?;
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
         for (i, o) in self.oddiely.iter().enumerate() {
-            if Self::pripoj(o).is_ok() {
-                f(i, Path::new(BOD_PRIPOJENIA));
-                let _ = sys::odpoj(BOD_PRIPOJENIA);
+            match karta_pripojenie::pripoj(o) {
+                Ok(()) => f(i, Path::new(bod())),
+                Err(e) if karta_pripojenie::je_zaneprazdnena(&e) => return Err(e),
+                Err(_) => continue,
             }
+            karta_pripojenie::odpoj();
         }
         Ok(())
     }
@@ -7141,7 +7133,7 @@ struct VlaknoS3<M> {
     kniznica: crate::s3_kniznica::Kniznica,
     kniznica_zapnuta: bool,
     kniznica_index: Option<u64>,
-    strazca_na_karte: Option<Instant>,
+    strazca_na_karte: crate::s3_strazca::NaKarte,
     parovanie: crate::s3_parovanie::Parovanie,
     parovanie_dalsi: Option<Instant>,
     parovanie_volby: Option<orchidea_tv::s3::tematicke::VolbyTematickych>,
@@ -7345,7 +7337,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             kniznica: crate::s3_kniznica::Kniznica::s_zberacom(),
             kniznica_zapnuta: !cfg!(test),
             kniznica_index: None,
-            strazca_na_karte: None,
+            strazca_na_karte: Default::default(),
             // H252: rozdelenie práce krabičiek – iné poradie doplnenia na každej (semienko z času štartu vlákna)
             parovanie: {
                 let mut p = crate::s3_parovanie::Parovanie::default();
@@ -9274,7 +9266,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     )));
                 }
                 Ok(None) => {}
-                Err(e) => (self.posli)(SpravaS3::Zaznam(format!("S3: predohrev – karta ({:?})", e.kind()))),
+                Err(e) => {
+                    self.predohrev_naprazdno = None; // H489: karta zaneprázdnená – ďalší predohrev ju skúsi znova
+                    (self.posli)(SpravaS3::Zaznam(format!("S3: predohrev – karta ({:?})", e.kind())));
+                }
             }
         }
         if self.obnova_domova.is_some_and(|t| t.elapsed() < PREDOHREV_PO) {

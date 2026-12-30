@@ -15,6 +15,22 @@
 #
 # Skúšky (orchidea-tv) overia, že sa súbor dá prečítať, poradie vydaní a že každý znak je v písme STONKA.
 
+[2026-12-31 08:00]
+ikona: nastavenia
+sk: Nastavenia, hlasitosť a prihlásenie sa načítajú, aj keď je pamäťová karta chvíľu zaneprázdnená.
+cs: Nastavení, hlasitost a přihlášení se načtou, i když je paměťová karta chvíli zaneprázdněná.
+en: Settings, volume and sign-ins load even when the memory card is briefly busy.
+
+ikona: titulky
+sk: Filmy zo súborov MKV ukážu aj titulky, ktoré krabička doteraz nevidela.
+cs: Filmy ze souborů MKV ukážou i titulky, které krabička dosud neviděla.
+en: MKV films now also show subtitles the box could not see before.
+
+ikona: hudba
+sk: Ladenie hudby na 432 Hz znie správne aj v stereu.
+cs: Ladění hudby na 432 Hz zní správně i ve stereu.
+en: Music tuned to 432 Hz now sounds right in stereo.
+
 [2026-12-28 11:22]
 ikona: nastavenia
 sk: Po aktualizácii krabičku hneď normálne používajte – novú verziu si overí sama na pozadí.

@@ -655,15 +655,40 @@ fn stiahni(m: &MiestoPocasia, teraz_s: i64) -> Result<om::Odpoved, DruhChyby> {
     Err(druh(&http::Chyba::PrilisVelaPresmerovani))
 }
 
+/// **H489:** opakované čítanie voľby z karty, ktorá bola pri štarte Domova zaneprázdnená ([`citaj_pri_starte`]).
+pub type CitajZnova = Box<dyn FnMut() -> io::Result<(Option<VolbaPocasia>, Option<String>)> + Send>;
+
+/// H489: jeden pokus o voľbu z karty; prečítaná (alebo iná chyba ako zaneprázdnená karta) → `citaj` sa už nevolá.
+fn docitaj_volbu(citaj: &mut Option<CitajZnova>) -> Option<MiestoPocasia> {
+    let (v, riadok) = match citaj.as_mut()?() {
+        Err(e) if crate::karta_pripojenie::je_zaneprazdnena(&e) => return None,
+        Err(_) => (None, None),
+        Ok(x) => x,
+    };
+    *citaj = None;
+    println!("TV počasie: karta prečítaná dodatočne – {}", popis_volby(Some(v.as_ref())));
+    if let Some(r) = riadok {
+        println!("TV {r}");
+    }
+    match v {
+        Some(VolbaPocasia::Miesto(m)) => Some(m),
+        _ => None,
+    }
+}
+
 /// Spustí vlákno počasia: `karta` = kam sa ukladá voľba, `miesto` = uložené miesto (alebo `None`), `posli` = vloží
 /// počasie do kanála Domova (`None` = bez počasia). Vlákno skončí, keď Domov zahodí odosielač príkazov.
+/// **H489:** `znova` = voľba sa pri štarte nedala prečítať – vlákno ju prečíta samo, keď sa karta uvoľní (riedke
+/// pokusy), a hneď sa pýta služby.
 pub fn spusti_vlakno<M: MiestoS3 + Send + 'static>(
     karta: Option<M>,
     miesto: Option<MiestoPocasia>,
+    mut znova: Option<CitajZnova>,
     posli: Box<dyn Fn(Option<Pocasie>) + Send>,
 ) -> io::Result<mpsc::Sender<PrikazPocasia>> {
     let (tx, rx) = mpsc::channel::<PrikazPocasia>();
     std::thread::Builder::new().name("pocasie".into()).spawn(move || {
+        let mut pokusov = 0;
         let zostavene = crate::aktualizacia::cas() as i64;
         let mut miesto = miesto;
         // čas otázky z CASY, pre ktorý sú údaje; čas posledného neúspechu a jeho druh (do záznamu len pri zmene)
@@ -689,11 +714,21 @@ pub fn spusti_vlakno<M: MiestoS3 + Send + 'static>(
             });
             let prikaz = match cakaj {
                 Some(c) => rx.recv_timeout(c),
+                None if znova.is_some() => {
+                    let r = rx.recv_timeout(crate::karta_pripojenie::dalsi_pokus(pokusov));
+                    if matches!(r, Err(mpsc::RecvTimeoutError::Timeout)) {
+                        pokusov += 1;
+                        miesto = docitaj_volbu(&mut znova);
+                        continue;
+                    }
+                    r
+                }
                 None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
             };
             match prikaz {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 Ok(PrikazPocasia::Volba(v)) => {
+                    znova = None; // voľba človeka platí – stará z karty ju neprepíše
                     match karta.as_ref().map(|k| uloz(k, &v)) {
                         Some(Ok(())) => println!("TV počasie: voľba uložená na kartu"),
                         Some(Err(e)) => println!("TV počasie: voľba sa neuložila na kartu ({e})"),

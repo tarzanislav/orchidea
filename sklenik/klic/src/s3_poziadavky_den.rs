@@ -8,9 +8,12 @@
 //! – len čísla (žiadne tituly, adresy ani mená). `od` = začiatok počítania (polnoc alebo prvý štart dňa), `do` =
 //! polnoc alebo posledný krok pred vypnutím krabičky. `robot=` = koľko z nich poslal robot Hýfy (klávesy robota).
 //!
-//! **Prežije reštart:** počty idú do `/run` (reštart procesu TV, najviac raz za minútu) a na kartu (reštart krabičky,
-//! raz za 10 min – ako stav strážcu); po štarte sa načítajú a pripočítajú k tomu, čo sa medzitým narátalo.
+//! **Prežije reštart:** počty idú do `/run` (reštart procesu TV, najviac raz za minútu a na konci procesu) a na kartu
+//! (reštart krabičky, raz za 10 min – ako stav strážcu); po štarte sa načítajú a pripočítajú k tomu, čo sa medzitým
+//! narátalo. **H489:** karta, ktorá sa nedala prečítať (zaneprázdnená), sa skúsi znova a dovtedy sa neprepíše.
 
+use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Počet polí dňa: šesť druhov ([`crate::s3_strazca::Druh`]), odložené, odmietnuté 429/503, robot.
@@ -41,6 +44,8 @@ pub struct PoctyDna {
     /// posledný krok (miestne sekundy)
     pub posledne: Option<i64>,
     pub pocty: [u64; POLI],
+    /// **H489:** len v `/run` – počty z karty (spred reštartu krabičky) ešte nie sú pripočítané
+    pub bez_karty: bool,
 }
 
 /// Dátum a čas z miestnych sekúnd (`RRRR-MM-DD_HH:MM`) – občiansky kalendár (H. Hinnant, „days_from_civil“).
@@ -80,8 +85,7 @@ impl PoctyDna {
             for (m, n) in MENA.iter().zip(self.pocty) {
                 r += &format!(" {m}={n}");
             }
-            *self =
-                PoctyDna { od: Some(miestne_s.div_euclid(DEN_S) * DEN_S), posledne: None, pocty: [0; POLI] };
+            *self = PoctyDna { od: Some(miestne_s.div_euclid(DEN_S) * DEN_S), ..PoctyDna::default() };
             r
         });
         self.posledne = Some(miestne_s);
@@ -105,6 +109,7 @@ impl PoctyDna {
             match k {
                 "od" => d.od = v.parse().ok(),
                 "posledne" => d.posledne = v.parse().ok(),
+                "bez_karty" => d.bez_karty = v == "1",
                 "pocty" => {
                     for (i, x) in v.split(',').enumerate().take(POLI) {
                         d.pocty[i] = x.parse().ok()?;
@@ -132,40 +137,82 @@ impl PoctyDna {
 /// Stav ukladania v procese TV.
 #[derive(Debug, Default)]
 pub struct Ukladanie {
-    nacitane: bool,
+    /// počty z `/run` (predošlý proces) sú pripočítané
+    z_run: bool,
+    /// **H489:** počty z karty sú pripočítané – kým nie sú (zaneprázdnená karta), karta sa neprepíše
+    z_karty: bool,
+    /// kedy najskôr znova čítať kartu a koľký raz
+    znova: Option<(Instant, usize)>,
     run: Option<Instant>,
     karta: Option<Instant>,
 }
 
+/// Uloženie počtov do `/run` atomicky (`bez_karty` = počty z karty v nich ešte nie sú).
+fn zapis_do_run(run: &Path, text: &str, bez_karty: bool) {
+    if let (Some(d), Some(m)) = (run.parent(), run.file_name().and_then(|m| m.to_str())) {
+        let t = if bez_karty { format!("{text}bez_karty=1\n") } else { text.to_string() };
+        let _ = crate::s3_krajiny::zapis_run(d, m, t.as_bytes());
+    }
+}
+
 impl Ukladanie {
-    /// Vlákno S3 každú chvíľu: pri prvom volaní počty z `/run` (inak z karty – `citaj_kartu`), potom krok dňa a
-    /// zápis do `/run` (raz za minútu) a na kartu (`zapis_kartu`, raz za 10 min). Vráti denný riadok.
+    /// Vlákno S3 každú chvíľu: pri prvom volaní počty z `/run` (nový Domov) alebo z karty (`citaj_kartu` – reštart
+    /// krabičky), potom krok dňa a zápis do `/run` (raz za minútu) a na kartu (`zapis_kartu`, raz za 10 min). Vráti
+    /// denný riadok.
     pub fn krok(
         &mut self,
-        citaj_kartu: impl FnOnce() -> Option<String>,
+        citaj_kartu: impl FnOnce() -> std::io::Result<Option<String>>,
         zapis_kartu: impl FnOnce(&str),
     ) -> Option<String> {
         let miestne = crate::aktualizacia_pouzivatel::miestny_cas()?;
         let s = crate::s3_strazca::spolocny();
-        if !self.nacitane {
-            self.nacitane = true;
-            let ulozene = std::fs::read_to_string(SUBOR_RUN).ok().or_else(citaj_kartu);
-            if let Some(u) = ulozene.as_deref().and_then(PoctyDna::z_textu) {
-                s.lock().unwrap_or_else(|e| e.into_inner()).za_den.zluc(u);
+        self.krok_s(miestne, Instant::now(), Path::new(SUBOR_RUN), &s, citaj_kartu, zapis_kartu)
+    }
+
+    /// [`Self::krok`] s časom, súborom a strážcom od volajúceho.
+    fn krok_s(
+        &mut self,
+        miestne: i64,
+        teraz: Instant,
+        run: &Path,
+        s: &Mutex<crate::s3_strazca::Strazca>,
+        citaj_kartu: impl FnOnce() -> std::io::Result<Option<String>>,
+        zapis_kartu: impl FnOnce(&str),
+    ) -> Option<String> {
+        let s = || s.lock().unwrap_or_else(|e| e.into_inner());
+        if !std::mem::replace(&mut self.z_run, true)
+            && let Some(u) = std::fs::read_to_string(run).ok().as_deref().and_then(PoctyDna::z_textu)
+        {
+            self.z_karty = !u.bez_karty;
+            s().za_den.zluc(u);
+        }
+        if !self.z_karty && self.znova.is_none_or(|(t, _)| teraz >= t) {
+            match citaj_kartu() {
+                Ok(t) => {
+                    self.z_karty = true;
+                    if let Some(u) = t.as_deref().and_then(PoctyDna::z_textu) {
+                        s().za_den.zluc(u);
+                    }
+                }
+                Err(_) => {
+                    let n = self.znova.map_or(0, |(_, n)| n);
+                    self.znova = Some((teraz + crate::karta_pripojenie::dalsi_pokus(n), n + 1));
+                }
             }
         }
         let (riadok, text) = {
-            let mut g = s.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = s();
             let r = g.za_den.krok(miestne);
             (r, g.za_den.na_text())
         };
-        let teraz = Instant::now();
         let novy_den = riadok.is_some();
         if novy_den || self.run.is_none_or(|t| teraz.saturating_duration_since(t) >= DO_RUN_KAZDYCH) {
             self.run = Some(teraz);
-            let _ = std::fs::write(SUBOR_RUN, &text);
+            zapis_do_run(run, &text, !self.z_karty);
         }
-        if novy_den || self.karta.is_none_or(|t| teraz.saturating_duration_since(t) >= NA_KARTU_KAZDYCH) {
+        let na_kartu =
+            novy_den || self.karta.is_none_or(|t| teraz.saturating_duration_since(t) >= NA_KARTU_KAZDYCH);
+        if self.z_karty && na_kartu {
             self.karta = Some(teraz);
             zapis_kartu(&text);
         }
@@ -173,14 +220,26 @@ impl Ukladanie {
     }
 }
 
+static UKLADANIE: Mutex<Ukladanie> =
+    Mutex::new(Ukladanie { z_run: false, z_karty: false, znova: None, run: None, karta: None });
+
 /// Krok spoločného ukladania procesu TV ([`Ukladanie::krok`]).
 pub fn krok_spolocny(
-    citaj_kartu: impl FnOnce() -> Option<String>,
+    citaj_kartu: impl FnOnce() -> std::io::Result<Option<String>>,
     zapis_kartu: impl FnOnce(&str),
 ) -> Option<String> {
-    static U: std::sync::Mutex<Ukladanie> =
-        std::sync::Mutex::new(Ukladanie { nacitane: false, run: None, karta: None });
-    U.lock().unwrap_or_else(|e| e.into_inner()).krok(citaj_kartu, zapis_kartu)
+    UKLADANIE.lock().unwrap_or_else(|e| e.into_inner()).krok(citaj_kartu, zapis_kartu)
+}
+
+/// **H489:** koniec procesu Domova – počty od posledného zápisu do `/run`. Kým sa `/run` neprečítal, nič (neprepísať
+/// počty predošlého procesu).
+pub fn uloz_do_run() {
+    // vlákno S3 môže zámok držať, kým číta kartu – koniec procesu naň nečaká
+    let Ok(u) = UKLADANIE.try_lock() else { return };
+    if u.z_run && !cfg!(test) {
+        let text = crate::s3_strazca::spolocny().lock().unwrap_or_else(|e| e.into_inner()).za_den.na_text();
+        zapis_do_run(Path::new(SUBOR_RUN), &text, !u.z_karty);
+    }
 }
 
 #[cfg(test)]
@@ -237,6 +296,39 @@ mod skusky {
         assert_eq!(n.pocty[3], 1);
         assert_eq!(n.od, Some(POLNOC + 3600));
         assert!(PoctyDna::z_textu("iná značka\npocty=1").is_none());
+    }
+
+    /// **H489:** po reštarte krabičky je karta zaneprázdnená – uložené počty dňa sa neprepíšu nulami, pripočítajú sa,
+    /// keď sa karta uvoľní.
+    #[test]
+    fn h489_zaneprazdnena_karta_pocty_dna_neprepise() {
+        let d = std::env::temp_dir().join(format!("klic-h489-den-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let run = d.join("den.txt");
+        let mut stare = PoctyDna::default();
+        stare.krok(POLNOC + 3600);
+        (0..250).for_each(|_| stare.pridaj(0));
+        let na_karte = std::cell::RefCell::new(stare.na_text());
+        let s = Mutex::new(crate::s3_strazca::Strazca::default());
+        let mut u = Ukladanie::default();
+        let t0 = Instant::now();
+        s.lock().unwrap().za_den.pridaj(0);
+        let zapis = |t: &str| *na_karte.borrow_mut() = t.to_string();
+        let busy = || Err(std::io::Error::from_raw_os_error(16));
+        for i in 0..3u64 {
+            u.krok_s(POLNOC + 7200, t0 + Duration::from_secs(i * 700), &run, &s, busy, zapis);
+        }
+        let k = PoctyDna::z_textu(&na_karte.borrow()).unwrap();
+        assert!(k.pocty[0] >= 250, "počty na karte prepísané: {}", k.pocty[0]);
+        let citaj = || Ok(Some(na_karte.borrow().clone()));
+        let z = std::cell::RefCell::new(String::new());
+        u.krok_s(POLNOC + 9000, t0 + Duration::from_secs(4000), &run, &s, citaj, |t: &str| {
+            *z.borrow_mut() = t.to_string()
+        });
+        assert_eq!(PoctyDna::z_textu(&z.borrow()).unwrap().pocty[0], 251);
+        assert_eq!(s.lock().unwrap().za_den.pocty[0], 251);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

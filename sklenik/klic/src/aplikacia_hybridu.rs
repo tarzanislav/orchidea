@@ -792,6 +792,10 @@ pub fn pre_domov(disk: &str, jazyk: &str, z_balika: bool, zrusit: &AtomicBool) -
             ..Default::default()
         };
     }
+    // H489: Domov zabitý uprostred čítania balíka nechal oddiel pripojený – druhé pripojenie na to isté miesto by jadro
+    // odmietlo (`EBUSY`) a dlaždica by do reštartu krabičky zmizla
+    static ZVYSOK: std::sync::Once = std::sync::Once::new();
+    ZVYSOK.call_once(|| while crate::sys::odpoj_s(BOD_DOMOVA, true).is_ok() {});
     let priznaky =
         crate::sys::MS_NOSUID | crate::sys::MS_NODEV | crate::sys::MS_NOEXEC | crate::sys::MS_NOATIME;
     for (oddiel, _) in crate::hybrid::oddiely_pre_hybrid(disk, &prvy) {
