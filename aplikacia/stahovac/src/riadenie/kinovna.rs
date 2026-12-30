@@ -204,6 +204,8 @@ impl Riadenie {
             (_, _, Some(_)) => "chyba",
             _ => "nepripojene",
         };
+        let setri = "Program si nevie zapisovať na disk, preto sa servera Kinovny pýta menej. Uvoľni miesto na disku.";
+        let sprava = s.sprava.as_deref().or((s.sparovana && self.kinovna.setri()).then_some(setri));
         obj(vec![
             ("stav", stav.into()),
             ("server", volitelny(s.server.as_deref())),
@@ -211,7 +213,7 @@ impl Riadenie {
             ("kod", volitelny(s.kod.as_deref())),
             ("plati_s", plati.map_or(Json::Null, Json::from)),
             ("plati_min", plati.map_or(Json::Null, |s| ((s + 59) / 60).into())),
-            ("sprava", volitelny(s.sprava.as_deref())),
+            ("sprava", volitelny(sprava)),
             ("nacitava", s.nacitava.into()),
             ("filmov", (s.filmov as u64).into()),
             ("serialov", (s.serialov as u64).into()),

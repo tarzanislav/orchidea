@@ -4,7 +4,8 @@
 //!
 //! - [`vlakno`] – jediný klient servera, povely vybavuje po jednom; podrobnosti sa pýtajú až po otvorení titulu a ostanú
 //!   na disku ([`pamat`]),
-//! - [`strazca`] – počty požiadaviek, denné stropy a odstup po odmietnutí,
+//! - [`strazca`] – počty požiadaviek, denné stropy a odstup po odmietnutí a po chybe,
+//! - [`plany`] – plány prehrávania v rade: server robí len tie, na ktoré ešte niekto čaká,
 //! - [`obrazky`] – plagáty toho, čo je vidieť, najviac dve spojenia,
 //! - [`karta`] – čo program o Kinovni vie, [`vyber`] – prezeranie knižnice, [`znacky`] – porovnanie s TV programom,
 //! - [`film`] – dielo pre prehrávač a hlásenie miesta serveru.
@@ -17,6 +18,7 @@ pub mod karta;
 mod kluc;
 mod obrazky;
 mod pamat;
+mod plany;
 mod strazca;
 mod vlakno;
 pub mod vyber;
@@ -151,6 +153,11 @@ impl Kinovna {
     /// Počty dnešných požiadaviek na server podľa druhu.
     pub fn poziadavky(&self) -> Json {
         self.strazca.json()
+    }
+
+    /// Program si počty nevie zapísať, preto sa servera pýta menej.
+    pub fn setri(&self) -> bool {
+        self.strazca.nezapisatelne()
     }
 
     /// Vypýta kód na spárovanie; doterajší server platí, kým divák nový nepotvrdí.

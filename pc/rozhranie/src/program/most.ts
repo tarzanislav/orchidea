@@ -53,7 +53,7 @@ export interface Nastavenia { priecinok: string; predstih_min: number; presah_mi
 /** Synchronizácia s inými počítačmi; `kedy` je posledné úspešné zosúladenie. Bez nej (`null`) sa neponúka. */
 export interface Vymena { stav: 'vypnuta' | 'pripaja' | 'hotova' | 'odmietnuta' | 'caka' | 'plna' | 'neznama' | 'zrusena'; kedy: number | null; ponuka: string | null }
 /** `caka` = na serveri treba potvrdiť `kod`; `chyba` = pripojenie sa nepodarilo alebo kód prepadol, prečo hovorí `sprava`; `server` je meno bez cesty */
-export interface Kinovna { stav: 'nepripojene' | 'caka' | 'pripojene' | 'chyba'; server: string | null; sparovana: boolean; kod: string | null; plati_min: number | null; plati_s: number | null; sprava: string | null; nacitava: boolean; filmov: number; serialov: number; /** koľko požiadaviek dnes odišlo na server */ poziadavky: Record<'zoznam' | 'podrobnosti' | 'obrazky' | 'prehravanie' | 'ostatne' | 'odmietnute', number> }
+export interface Kinovna { stav: 'nepripojene' | 'caka' | 'pripojene' | 'chyba'; server: string | null; sparovana: boolean; kod: string | null; plati_min: number | null; plati_s: number | null; sprava: string | null; nacitava: boolean; filmov: number; serialov: number; /** koľko požiadaviek dnes odišlo na server */ poziadavky: Record<'zoznam' | 'podrobnosti' | 'obrazky' | 'prehravanie' | 'ostatne' | 'odmietnute', number> & { /** hlásenia, kde sa vo filme je */ miesto?: number } }
 
 /* ---- Filmy a seriály z IPTV (vod_*). Kľúč je nepriehľadný text; adresy, mená ani heslá v ňom nie sú. ---- */
 export type DruhVod = 'film' | 'serial'

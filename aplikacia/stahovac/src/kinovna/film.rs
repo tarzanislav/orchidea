@@ -11,6 +11,7 @@ mod prud;
 mod titulky;
 
 use super::Kluc;
+use super::plany::{self, Pride, Vysledok};
 use super::strazca::Strazca;
 use super::vlakno::{Povel, Prehratelne};
 use crate::prehravanie::{
@@ -29,7 +30,7 @@ use orchidea_media::json::Json;
 use orchidea_media::kontajner::Kontajner;
 use prud::Prud;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use titulky::Vonkajsie;
@@ -114,8 +115,8 @@ impl Spojka {
     }
 
     /// Plán príde do prijímača; prehrávač naň pri obnove adresy nečaká.
-    fn vypytaj(&self, z: &Zadanie, zvuk: Option<u32>, od_ms: Option<u64>) -> Receiver<Vysledok> {
-        let (tx, rx) = channel();
+    fn vypytaj(&self, z: &Zadanie, zvuk: Option<u32>, od_ms: Option<u64>) -> Pride {
+        let (kto, pride) = plany::novy();
         let z = PlanZiadost {
             polozka: z.id.clone(),
             subor: z.verzia.clone(),
@@ -124,15 +125,15 @@ impl Spojka {
             schopnosti: Some(schopnosti()),
             ..PlanZiadost::default()
         };
-        let _ = self.posli.send(Povel::Plan(Box::new(z), tx));
-        rx
+        let _ = self.posli.send(Povel::Plan(Box::new(z), kto));
+        pride
     }
 
     fn plan(&self, z: &Zadanie, zvuk: Option<u32>, od_ms: Option<u64>, plati: &dyn Fn() -> bool) -> Vysledok {
-        let rx = self.vypytaj(z, zvuk, od_ms);
+        let pride = self.vypytaj(z, zvuk, od_ms);
         let od = Instant::now();
         loop {
-            match rx.recv_timeout(Duration::from_millis(50)) {
+            match pride.plan.recv_timeout(Duration::from_millis(50)) {
                 Ok(r) if plati() => return r,
                 // človek si medzitým pustil niečo iné
                 Ok(r) => {
@@ -158,8 +159,6 @@ impl Spojka {
         }
     }
 }
-
-type Vysledok = Result<Prehratelne, ChybaZdroja>;
 
 /// Čo si človek pustil; čo nevybral, zvolí program a server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

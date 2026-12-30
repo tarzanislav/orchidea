@@ -2,7 +2,7 @@
 //! O nový plán (vypršaná adresa, skok v HLS mimo pripravenej časti) sa stará sám a prehrávač pritom nečaká.
 
 use super::titulky::Vonkajsie;
-use super::{Prehratelne, Relacia, Spojka, Vysledok, Zadanie, otvor_prud, zamok};
+use super::{Prehratelne, Pride, Relacia, Spojka, Zadanie, otvor_prud, zamok};
 use crate::prehravanie::overenie;
 use lyra_prud::OtvaracHttp;
 use lyra_prud::rozsah::Ovladanie;
@@ -15,7 +15,7 @@ use orchidea_media::stopa::DruhStopy;
 use orchidea_media::znacky::Znacky;
 use orchidea_media::{Paket, Stopa};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 const MS: i64 = 1_000_000;
@@ -27,7 +27,7 @@ const TITULKY_SPAT_NS: i64 = 15_000 * MS;
 const BLIZKO_NS: i64 = 1_500 * MS;
 /// Kľúčová snímka pred miestom posunu býva bližšie; ďalej znamená, že prúd tam ešte nesiaha.
 const DALEKO_NS: i64 = 15_000 * MS;
-/// Nová adresa sa po neúspechu skúša najskôr po tomto čase.
+/// Keď server odmietne aj novú adresu, ďalšia sa pýta najskôr po tomto čase a potom vždy dvakrát redšie.
 const ADRESA_ZNOVA: Duration = Duration::from_secs(5);
 
 /// Keď človek skáče po filme rýchlo za sebou, plán sa pýta až pre miesto, na ktorom ostane.
@@ -37,7 +37,7 @@ const USTALENIE: Duration = Duration::from_millis(300);
 /// HLS sa presúva inam.
 enum Presun {
     Ustaluje(Instant),
-    Plan(Receiver<Vysledok>),
+    Plan(Pride),
     Otvara(Box<OtvorenyPlan>, Box<Prehratelne>),
 }
 
@@ -72,8 +72,10 @@ pub(super) struct Prud {
     /// po posune ešte neprišiel paket: chyba znamená, že prúd tam nesiaha
     po_posune: Option<i64>,
     ovladanie: Option<Ovladanie>,
-    adresa: Option<Receiver<Vysledok>>,
+    adresa: Option<Pride>,
     adresa_o: Option<Instant>,
+    /// koľko adries za sebou neprinieslo ani jeden paket
+    adries: u32,
 }
 
 impl std::fmt::Debug for Prud {
@@ -123,6 +125,7 @@ impl Prud {
             ovladanie: None,
             adresa: None,
             adresa_o: None,
+            adries: 0,
             k,
         }
     }
@@ -200,7 +203,7 @@ impl Prud {
     fn obnov_adresu(&mut self) {
         let Some(o) = self.ovladanie.as_ref().filter(|o| o.treba_novu_adresu()) else { return };
         if let Some(rx) = &self.adresa {
-            let p = match rx.try_recv() {
+            let p = match rx.plan.try_recv() {
                 Err(TryRecvError::Empty) => return,
                 Ok(Ok(p)) => Some(p),
                 _ => None,
@@ -209,8 +212,8 @@ impl Prud {
             if let Some(o2) = p.and_then(|p| OtvaracHttp::novy(&p.adresa, overenie(&p.adresa)).ok()) {
                 o.vymen(Arc::new(o2));
             }
-        } else if self.adresa_o.is_none_or(|a| a.elapsed() >= ADRESA_ZNOVA) {
-            self.adresa_o = Some(Instant::now());
+        } else if self.adresa_o.is_none_or(|a| a.elapsed() >= ADRESA_ZNOVA * (1 << self.adries.min(6)) / 2) {
+            (self.adresa_o, self.adries) = (Some(Instant::now()), self.adries + 1);
             self.adresa = Some(self.spojka.vypytaj(&self.z, self.zvuk, None));
         }
     }
@@ -235,7 +238,7 @@ impl Prud {
         let dalej = match p {
             Presun::Ustaluje(od) if od.elapsed() < USTALENIE => Presun::Ustaluje(od),
             Presun::Ustaluje(_) => self.plan_od(ciel),
-            Presun::Plan(rx) => match rx.try_recv() {
+            Presun::Plan(rx) => match rx.plan.try_recv() {
                 Err(TryRecvError::Empty) => Presun::Plan(rx),
                 Ok(Ok(p)) => {
                     self.prud_servera = p.plan.relacia.clone();
@@ -324,6 +327,7 @@ impl Kontajner for Prud {
         }
         match self.k.dalsi_paket() {
             Ok(Some(p)) => {
+                self.adries = 0;
                 let ciel = self.po_posune.take();
                 if let Some(ciel) = ciel.filter(|c| self.cas_paketu(&p).is_some_and(|t| c - t > DALEKO_NS)) {
                     // prúd ide len po koniec pripravenej časti

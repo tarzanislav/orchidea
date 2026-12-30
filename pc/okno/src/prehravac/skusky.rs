@@ -302,6 +302,20 @@ fn prepinanie_stanic_server_nezatazi() {
     assert_eq!(s.stalo_sa(), ["pusti Zive od 0 zvuk 100", "koniec", "zhasni", "pusti Zive od 0 zvuk 100"]);
 }
 
+/// To isté pri titule z Kinovny: server nepripravuje prúd pre každý z desiatich klikov.
+#[test]
+fn klikanie_server_kinovny_nezatazi() {
+    let s = Skuska::nova("klikanie");
+    drop(s.pusti(r#"{"druh":"kn_film","kluc":"f0"}"#));
+    for i in 1..=10 {
+        s.povedz(&format!(r#""urob":"prehrat","co":{{"druh":"kn_diel","kluc":"d1.{i}"}}"#));
+        thread::sleep(Duration::from_millis(15));
+    }
+    drop(s.dalsi_hlas());
+    let otvorene = zamok(&s.otvorene).clone();
+    assert!(otvorene.len() == 2 && otvorene[1].contains("d1.10"), "{otvorene:?}");
+}
+
 #[test]
 fn chyba_je_veta_a_da_sa_skusit_znova() {
     let s = Skuska::nova("chyba");

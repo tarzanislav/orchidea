@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 /// Najviac podrobností (a zvlášť zoznamov dielov) v pamäti; staršie sú na disku.
 const NAJVIAC: usize = 120;
+/// Tá istá otázka znova najskôr po tomto čase, aj keď odpoveď neprišla.
+const ZNOVA_PO_S: i64 = 10;
 
 /// Odpoveď servera, ktorá sa pýta až na požiadanie.
 #[derive(Debug, Clone)]
@@ -21,36 +23,39 @@ pub struct Udaj<T> {
     /// kedy ju server dal (UTC s)
     pub kedy: i64,
     pub nacitava: bool,
-    /// prečo sa posledný pokus nepodaril; stará hodnota ostáva
+    /// prečo a kedy sa posledný pokus nepodaril; stará hodnota ostáva
     pub chyba: Option<String>,
+    pub neuspech: i64,
 }
 
 impl<T> Default for Udaj<T> {
     fn default() -> Self {
-        Udaj { hodnota: None, kedy: 0, nacitava: false, chyba: None }
+        Udaj { hodnota: None, kedy: 0, nacitava: false, chyba: None, neuspech: 0 }
     }
 }
 
 impl<T> Udaj<T> {
     pub fn prisla(&mut self, hodnota: T, kedy: i64) {
-        *self = Udaj { hodnota: Some(hodnota), kedy, nacitava: false, chyba: None };
+        *self = Udaj { hodnota: Some(hodnota), kedy, ..Udaj::default() };
     }
 
     /// Uložená odpoveď, ktorá už neplatí: ukáže sa, ale na novú sa ešte čaká.
     pub fn stara(&mut self, hodnota: T, kedy: i64) {
-        *self = Udaj { hodnota: Some(hodnota), kedy, nacitava: true, chyba: None };
+        *self = Udaj { hodnota: Some(hodnota), kedy, nacitava: true, ..Udaj::default() };
     }
 
-    pub fn neprisla(&mut self, chyba: String) {
-        (self.nacitava, self.chyba) = (false, Some(chyba));
+    pub fn neprisla(&mut self, chyba: String, teraz: i64) {
+        (self.nacitava, self.chyba, self.neuspech) = (false, Some(chyba), teraz);
     }
 
     /// Treba sa pýtať? Po chybe sa server znova pýta, až keď to človek chce.
     pub fn treba(&self, teraz: i64, plati_s: i64, znova: bool) -> bool {
-        // dvojklik na Skúsiť znova nie sú dve otázky
-        let prave = self.hodnota.is_some() && (0..10).contains(&(teraz - self.kedy));
-        let stare = self.hodnota.is_none() || teraz - self.kedy >= plati_s;
-        !self.nacitava && if znova { !prave } else { stare && self.chyba.is_none() }
+        // dvojklik na Skúsiť znova nie sú dve otázky, ani keď server odpovedá chybou
+        let prave = |kedy| (0..ZNOVA_PO_S).contains(&(teraz - kedy));
+        let nedavno =
+            self.hodnota.is_some() && prave(self.kedy) || self.chyba.is_some() && prave(self.neuspech);
+        let platne = self.hodnota.is_some() && (0..plati_s).contains(&(teraz - self.kedy));
+        !self.nacitava && if znova { !nedavno } else { !platne && self.chyba.is_none() }
     }
 }
 
@@ -293,13 +298,13 @@ impl Karta {
         }
     }
 
-    pub fn neprisla(&mut self, co: &Co, chyba: String) {
+    pub fn neprisla(&mut self, co: &Co, chyba: String, teraz: i64) {
         match co {
-            Co::Prehlad => self.prehlad.neprisla(chyba),
-            Co::Podrobnosti(id) => self.podrobnosti.entry(id.clone()).or_default().neprisla(chyba),
-            Co::Deti(id) => self.deti.entry(id.clone()).or_default().neprisla(chyba),
-            Co::Zoznamy => self.zoznamy.neprisla(chyba),
-            Co::Obsah(id) => self.obsah.entry(id.clone()).or_default().neprisla(chyba),
+            Co::Prehlad => self.prehlad.neprisla(chyba, teraz),
+            Co::Podrobnosti(id) => self.podrobnosti.entry(id.clone()).or_default().neprisla(chyba, teraz),
+            Co::Deti(id) => self.deti.entry(id.clone()).or_default().neprisla(chyba, teraz),
+            Co::Zoznamy => self.zoznamy.neprisla(chyba, teraz),
+            Co::Obsah(id) => self.obsah.entry(id.clone()).or_default().neprisla(chyba, teraz),
         }
     }
 
@@ -422,10 +427,12 @@ mod skusky {
         assert!(u.treba(100, 60, false));
         u.nacitava = true;
         assert!(!u.treba(100, 60, true), "už sa načítava");
-        u.neprisla("nejde".into());
-        assert!(!u.treba(100, 60, false) && u.treba(100, 60, true), "po chybe až na želanie");
+        u.neprisla("nejde".into(), 100);
+        assert!(!u.treba(500, 60, false) && u.treba(110, 60, true), "po chybe až na želanie");
+        assert!(!u.treba(109, 60, true), "Skúsiť znova dookola nie je otázka dookola");
         u.prisla(1, 100);
         assert!(!u.treba(105, 60, true) && u.treba(120, 60, true) && !u.treba(159, 60, false));
         assert!(u.treba(160, 60, false));
+        assert!(u.treba(40, 60, false), "hodiny počítača išli dozadu");
     }
 }
