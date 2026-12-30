@@ -1967,7 +1967,13 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Kontrola skončila. Skúste to neskôr.",
         "The check finished. Try again later.",
     ),
-    ("stav.aktualizacia.skuska", "{v} (na zkoušku)", "{v} (na skúške)", "{v} (on trial)"),
+    // H487 (vlastník 28. 12. 11:08: „človek nevie, či ho nechať pol hodiny len tak ležať“): overenie beží na pozadí
+    (
+        "stav.aktualizacia.skuska",
+        "{v} – ověřuje se sama na pozadí, krabičku normálně používejte",
+        "{v} – overuje sa sama na pozadí, krabičku normálne používajte",
+        "{v} – checks itself in the background, use the box as usual",
+    ),
     // H470 (vlastník 27. 12. 9:33: „treba tam doplniť tlačidlo nainštalovať, a nie čakať ako čakateľ na dôchodok“)
     ("stav.instalacia.tlacidlo", "Nainstalovat teď", "Nainštalovať teraz", "Install now"),
     (
@@ -2078,6 +2084,8 @@ pub fn text(j: Jazyk, kluc: &str) -> &'static str {
         // H469: sťahovanie a archív stanice (aplikácia ORCHIDEA IPTV pre Windows)
         .chain(crate::iptv::stahovanie::KATALOG)
         .chain(crate::tvprogram::KATALOG)
+        // H436: texty hier sú vo vlastnom súbore (`hry/texty.rs`)
+        .chain(crate::hry::texty::KATALOG)
         .find(|(k, ..)| *k == kluc)
     {
         Some((_, cs, sk, en)) => match j {

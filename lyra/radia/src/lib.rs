@@ -422,13 +422,15 @@ pub fn susedna<'a>(stanice: &[&'a Stanica], id: &str, krok: i32) -> Option<&'a S
     Some(stanice[(i as i64 + i64::from(krok)).rem_euclid(n) as usize])
 }
 
-/// Pamäť rádií na krabičke: obľúbené stanice a posledná hraná stanica.
+/// Pamäť rádií na krabičke: obľúbené stanice, posledná hraná stanica a prepínač ladenia 432 Hz (H433).
 ///
-/// Súbor: riadky `posledna=<id>` a `oblubena=<id>` (poradie obľúbených = poradie riadkov).
+/// Súbor: riadky `posledna=<id>` a `oblubena=<id>` (poradie obľúbených = poradie riadkov), `ladenie=432`
+/// (bez riadku = 440 Hz, predvolené – rozhodnutie vlastníka 25. 12.).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pamat {
     posledna: Option<String>,
     oblubene: Vec<String>,
+    ladenie_432: bool,
 }
 
 impl Pamat {
@@ -444,6 +446,7 @@ impl Pamat {
             }
             match kluc.trim() {
                 "posledna" => p.posledna = Some(id.to_string()),
+                "ladenie" => p.ladenie_432 = id == "432",
                 "oblubena" if !p.je_oblubena(id) && p.oblubene.len() < NAJVIAC_OBLUBENYCH => {
                     p.oblubene.push(id.to_string());
                 }
@@ -461,7 +464,19 @@ impl Pamat {
         for id in &self.oblubene {
             t.push_str(&format!("oblubena={id}\n"));
         }
+        if self.ladenie_432 {
+            t.push_str("ladenie=432\n");
+        }
         t
+    }
+
+    /// H433: hrá LÝRA (hudba aj rádiá) preladená na 432 Hz?
+    pub fn ladenie_432(&self) -> bool {
+        self.ladenie_432
+    }
+
+    pub fn nastav_ladenie_432(&mut self, zapnute: bool) {
+        self.ladenie_432 = zapnute;
     }
 
     pub fn posledna(&self) -> Option<&str> {

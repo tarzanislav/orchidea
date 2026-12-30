@@ -24,6 +24,7 @@
 //!
 //! **Súkromie:** do denníka len počty a časy – nikdy mená súborov, priečinkov ani zariadení.
 
+mod hry;
 mod obrazky;
 mod praca;
 mod radia;
@@ -227,12 +228,23 @@ struct Prehravac {
     poistka: PoistkaPrehravaca,
 }
 
+/// H433: prostredie prehrávača pre úpravu zvuku LÝRY – pri zapnutom ladení 432 Hz premenná pre
+/// `lyra_ladenie::uprava::z_prostredia` (prehrávač ju zapne cez `Prehravanie::nastav_upravu_zvuku`); inak nič.
+pub(super) fn prostredie_upravy(ladenie_432: bool) -> Vec<(&'static str, &'static str)> {
+    if ladenie_432 { vec![(lyra_ladenie::uprava::PREMENNA_UPRAVY, "432")] } else { Vec::new() }
+}
+
 impl Prehravac {
-    fn spusti(uloha: &lyra_prud::UlohaS3, odosli: &mpsc::Sender<Vstup>) -> Option<Prehravac> {
+    fn spusti(
+        uloha: &lyra_prud::UlohaS3,
+        odosli: &mpsc::Sender<Vstup>,
+        ladenie_432: bool,
+    ) -> Option<Prehravac> {
         use std::process::{Command, Stdio};
         let mut dieta = Command::new("/proc/self/exe")
             .args(["--prehraj", "--s3"])
             .envs(prostredie_prehravaca())
+            .envs(prostredie_upravy(ladenie_432))
             // obrazovku drží relácia: prehrávač zvuku kartu obrazu neotvára (ako rádio IPTV)
             .env(crate::prehravac_prud::PREMENNA_OBRAZOVKY, "1")
             .stdin(Stdio::piped())
@@ -556,6 +568,14 @@ impl Lyra {
 
     /// Odpovie obrazovke na žiadosť o obsah – z prehľadu miesta; ak ešte nie je, prehľad sa spustí a žiadosť počká.
     fn odpovedz(&mut self, z: Ziadost) {
+        // H436: Hry nepotrebujú zariadenie – katalóg je v systéme
+        if z.zalozka == Zalozka::Hry {
+            let polozky = hry::obsah(&z, self.radia.jazyk(), self.stav.profil_hier);
+            let o =
+                self.s.udalost(Udalost::Obsah { ziadost: z, obsah: Obsah::Polozky(polozky), zamerat: None });
+            self.zluc(o.prekresli);
+            return;
+        }
         // H430: Rádiá nepotrebujú zariadenie – zoznam staníc je v systéme
         if z.zalozka == Zalozka::Radia {
             let (polozky, zamerat) = self.radia.obsah(&z);
@@ -1284,9 +1304,14 @@ impl Lyra {
     }
 
     /// Spustí prehrávač skladby zo súboru `cesta` (už na zariadení alebo v pamäti).
-    fn spusti_skladbu(cesta: &Path, nazov: &str, odosli: &mpsc::Sender<Vstup>) -> Option<Prehravac> {
+    fn spusti_skladbu(&self, cesta: &Path, nazov: &str, odosli: &mpsc::Sender<Vstup>) -> Option<Prehravac> {
         let adresa = lyra_prud::subor::adresa_suboru(cesta)?;
-        Prehravac::spusti(&uloha_suboru(adresa, nazov, None, None, Vec::new()), odosli)
+        // H433: ladenie 432 Hz (prepínač v Rádiách) platí aj pre hudbu
+        Prehravac::spusti(
+            &uloha_suboru(adresa, nazov, None, None, Vec::new()),
+            odosli,
+            self.radia.ladenie_432(),
+        )
     }
 
     /// Hudba: skladby `zoznam` miesta `miesto` od poradia `od`, jedna za druhou. Obrazovku drží relácia – pokojná
@@ -1351,7 +1376,7 @@ impl Lyra {
                 } else {
                     match odkial {
                         Some(Odkial::Cesta(c)) => {
-                            p = Lyra::spusti_skladbu(&c, &nazov, odosli);
+                            p = self.spusti_skladbu(&c, &nazov, odosli);
                             p.is_none().then_some(Hlasenie::Necitatelny)
                         }
                         Some(Odkial::Krabicka(c)) => {
@@ -1383,7 +1408,7 @@ impl Lyra {
                 caka_kopiu = None;
                 let chyba = match subor {
                     Ok(c) => {
-                        p = Lyra::spusti_skladbu(&c, &h.skladba().nazov.clone(), odosli);
+                        p = self.spusti_skladbu(&c, &h.skladba().nazov.clone(), odosli);
                         p.is_none().then_some(Hlasenie::Necitatelny)
                     }
                     Err(ChybaKopie::Privelka) => Some(Hlasenie::Privelky),
@@ -1710,6 +1735,27 @@ impl Lyra {
         id: u32,
         prehrat: bool,
     ) -> Result<(Obrazovka, Option<KoniecRelacie>), String> {
+        // H433: prepínač ladenia 432 Hz v koreni Rádií – prepne, obsah sa obnoví (nový text riadku), nič nehrá
+        if ziadost.zalozka == Zalozka::Radia && id == radia::ID_LADENIE {
+            let z = self.radia.prepni_ladenie();
+            println!("TV {MENO}: LYRA_LADENIE 432={}", if z { "ano" } else { "nie" });
+            self.odpovedz(ziadost);
+            return Ok((o, None));
+        }
+        // H436: riadok profilu hráča – prepne na ďalší profil, obsah sa obnoví, nič nespúšťa
+        if ziadost.zalozka == Zalozka::Hry && id == orchidea_tv::hry::katalog::ID_PROFILU {
+            self.stav.profil_hier = orchidea_tv::hry::katalog::dalsi_profil(self.stav.profil_hier);
+            println!("TV {MENO}: HRY_PROFIL {}", self.stav.profil_hier.kod());
+            self.odpovedz(ziadost);
+            return Ok((o, None));
+        }
+        // H436: hra (kategóriu otvorí obrazovka sama ako priečinok)
+        if ziadost.zalozka == Zalozka::Hry {
+            let koniec = self.hra(&mut o, vstup, v, ine, id);
+            self.posledny_klaves = Instant::now();
+            self.zluc(Prekreslenie::Vsetko);
+            return Ok((o, koniec));
+        }
         // H430: stanica rádia (priečinok skupiny otvorí obrazovka sama; tlačidlo Prehrať na skupine = jej prvá stanica)
         if ziadost.zalozka == Zalozka::Radia {
             let koniec = self.radio(&mut o, vstup, odosli, v, ine, ziadost, id);

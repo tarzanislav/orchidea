@@ -1,0 +1,39 @@
+name: Ladenie LÝRY – skúšky a rozhodca FFmpeg (H433)
+
+# Prúd D (H433, krok L11): skúšky balíka lyra-ladenie (preladenie 440 → 432 Hz, hlasitosť BS.1770, obmedzovač,
+# merač ladenia) a nezávislý rozhodca FFmpeg (nastroje/ladenie_rozhodca.py): ebur128 (hlasitosť, skutočná špička),
+# rubberband (zachované tempo, údery), asetrate + aresample (verné preladenie). FFmpeg je len rozhodca – nič sa z neho
+# nepreberá. Beží LEN ručne (GitHub Free má 20 úloh – vlákno A, 25. 12.).
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  ladenie:
+    name: Ladenie – skúšky a rozhodca FFmpeg
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rozhodca FFmpeg
+        run: sh nastroje/balicky.sh ffmpeg
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - name: Skúšky balíka lyra-ladenie
+        run: cargo test --locked --release -p lyra-ladenie
+      - name: Nástroj ladenie_wav
+        run: cargo build --locked --release -p lyra-ladenie --example ladenie_wav
+      - name: Rozhodca FFmpeg
+        run: |
+          echo "### Ladenie LÝRY (H433) – rozhodca FFmpeg" >> "$GITHUB_STEP_SUMMARY"
+          python3 nastroje/ladenie_rozhodca.py target/release/examples/ladenie_wav "$RUNNER_TEMP/ladenie" | tee -a "$GITHUB_STEP_SUMMARY"

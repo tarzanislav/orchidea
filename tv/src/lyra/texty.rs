@@ -111,6 +111,28 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
         "OK – pauza · šípky alebo CH – ďalšia stanica · 1–9 – obľúbené · Ponuka – obľúbená · Späť – zastaviť",
         "OK – pause · arrows or CH – next station · 1–9 – favourites · Menu – favourite · Back – stop",
     ),
+    // H433 – okno merača (ladenie, hlasitosť; mínus a čísla dopĺňa kód)
+    (
+        "lyra.napoveda.merac",
+        "OK – další pohled · Zpět – zavřít",
+        "OK – ďalší pohľad · Späť – zavrieť",
+        "OK – next view · Back – close",
+    ),
+    ("lyra.merac.ladenie", "Ladění: {hz} Hz", "Ladenie: {hz} Hz", "Tuning: {hz} Hz"),
+    ("lyra.merac.ladenie_priblizne", "Ladění: ≈ {hz} Hz", "Ladenie: ≈ {hz} Hz", "Tuning: ≈ {hz} Hz"),
+    ("lyra.merac.ladenie_neurcene", "Ladění: nelze určit", "Ladenie: nedá sa určiť", "Tuning: cannot tell"),
+    ("lyra.merac.ladenie_meria", "Ladění: měřím…", "Ladenie: meriam…", "Tuning: measuring…"),
+    ("lyra.merac.po_prevode", "po převodu {hz} Hz", "po prevode {hz} Hz", "after conversion {hz} Hz"),
+    (
+        "lyra.merac.hlasitost",
+        "Hlasitost S: {lufs} LUFS",
+        "Hlasitosť S: {lufs} LUFS",
+        "Loudness S: {lufs} LUFS",
+    ),
+    ("lyra.merac.hlasitost_meria", "Hlasitost S: měřím…", "Hlasitosť S: meriam…", "Loudness S: measuring…"),
+    ("lyra.merac.integrovana", "I {lufs} LUFS", "I {lufs} LUFS", "I {lufs} LUFS"),
+    ("lyra.merac.spicka", "špička {db} dBTP", "špička {db} dBTP", "peak {db} dBTP"),
+    ("lyra.merac.zisk", "zisk {db} dB", "zisk {db} dB", "gain {db} dB"),
     // poradie zameranej položky v zozname a fotky na celej obrazovke
     ("lyra.poradie", "{i} / {n}", "{i} / {n}", "{i} / {n}"),
     // fotka na celej obrazovke
@@ -138,6 +160,15 @@ pub(crate) const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     // rádiá (H430): skupiny staníc ako priečinky, druhý údaj riadku stanice, obrazovka prehrávania
     ("lyra.radia.oblubene", "Oblíbené", "Obľúbené", "Favourites"),
+    // H433 – prepínač ladenia (hudba aj rádiá LÝRY; predvolene 440 Hz)
+    ("lyra.radia.ladenie_vyp", "Ladění 432 Hz: vypnuto", "Ladenie 432 Hz: vypnuté", "432 Hz tuning: off"),
+    ("lyra.radia.ladenie_zap", "Ladění 432 Hz: zapnuto", "Ladenie 432 Hz: zapnuté", "432 Hz tuning: on"),
+    (
+        "lyra.radia.ladenie_popis",
+        "hudba i rádia · OK – změnit",
+        "hudba aj rádiá · OK – zmeniť",
+        "music and radio · OK – change",
+    ),
     ("lyra.radia.temy", "Témata", "Témy", "Topics"),
     ("lyra.radia.skupina.sk", "Slovensko", "Slovensko", "Slovakia"),
     ("lyra.radia.skupina.cz", "Česko", "Česko", "Czechia"),
@@ -324,6 +355,7 @@ mod skusky {
             include_str!("fotka.rs"),
             include_str!("hudba.rs"),
             include_str!("radia.rs"),
+            include_str!("merac.rs"),
         ];
         let mut pouzite = std::collections::BTreeSet::new();
         for z in zdroje {

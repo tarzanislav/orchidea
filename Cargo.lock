@@ -23,6 +23,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "lyra-klaviatura"
+version = "0.1.0"
+dependencies = [
+ "orchidea-jadro",
+]
+
+[[package]]
+name = "lyra-ladenie"
+version = "0.1.0"
+dependencies = [
+ "orchidea-jadro",
+ "orchidea-media",
+]
+
+[[package]]
 name = "lyra-mpv"
 version = "0.1.0"
 dependencies = [
@@ -278,6 +293,8 @@ version = "0.1.0"
 name = "orchidea-tv"
 version = "0.1.0"
 dependencies = [
+ "lyra-klaviatura",
+ "lyra-ladenie",
  "lyra-s3",
  "orchidea-formaty",
  "orchidea-lokalizacia",
@@ -328,6 +345,7 @@ version = "0.1.0"
 dependencies = [
  "lyra-doplnky",
  "lyra-iptv",
+ "lyra-ladenie",
  "lyra-pozrete",
  "lyra-prud",
  "lyra-radia",

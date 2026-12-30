@@ -2225,6 +2225,8 @@ fn prehraj_len_zvuk(
     let vystup = vystup.ok_or_else(|| format!("zvuk: {popis_zvuku}"))?;
     let volby = volby_prehravania();
     let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| e.to_string())?;
+    // H433: ladenie 432 Hz a vyrovnanie hlasitosti – len hudba a rádiá, keď ich LÝRA zapla (inak nič)
+    p.nastav_upravu_zvuku(lyra_ladenie::uprava::z_prostredia());
     let z = p.info().zvuk.clone().ok_or_else(|| {
         format!("zvuk: {}", p.info().chyba_zvuku.clone().unwrap_or_else(|| "prúd bez zvuku".into()))
     })?;

@@ -90,6 +90,29 @@ pub enum VzorkyZvuku {
     F32(Vec<f32>),
 }
 
+/// **Úprava dekódovaných vzoriek** pred prevodom na HDMI (H433: preladenie LÝRY na 432 Hz, vyrovnanie hlasitosti
+/// – balík `lyra-ladenie`). Blok ostane **rovnako dlhý** (rovnaký počet rámcov aj čas prvej vzorky) – oneskorenie
+/// si úprava drží v sebe, takže hodiny prehrávania ani posun sa nemenia. Dostáva len plávajúce vzorky
+/// ([`VzorkyZvuku::F32`], prekladané kanály); celé čísla prehrávanie pred úpravou prevedie.
+pub trait UpravaZvuku: Send + std::fmt::Debug {
+    /// Upraví blok na mieste (frekvencia a rozloženie sa môžu medzi blokmi zmeniť – úprava sa prispôsobí).
+    fn uprav(&mut self, blok: &mut BlokZvuku);
+    /// Posun alebo prerušenie: zabudnúť rozpracované vzorky (nový začiatok bez dozvuku starého miesta).
+    fn prerusenie(&mut self);
+    /// ReplayGain súboru (značky ID3 TXXX, Vorbis, iTunes, Matroska – [`crate::znacky::Znacky::replaygain`]) pri
+    /// zapnutí úpravy; `None` = súbor ich nemá (živý prúd, rádio). Predvolene nič.
+    fn replaygain(&mut self, _rg: Option<&crate::znacky::ReplayGain>) {}
+}
+
+/// Celé vzorky bloku na plávajúce (±1,0) – pred [`UpravaZvuku`]; plávajúce ostanú.
+pub fn na_plavajuce(blok: &mut BlokZvuku) {
+    if let VzorkyZvuku::Cele { bitov, data } = &blok.vzorky {
+        let mierka = 1.0 / (1u64 << (u32::from(*bitov).clamp(1, 32) - 1)) as f32;
+        let v: Vec<f32> = data.iter().map(|&x| x as f32 * mierka).collect();
+        blok.vzorky = VzorkyZvuku::F32(v);
+    }
+}
+
 /// Blok dekódovaných vzoriek.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlokZvuku {
