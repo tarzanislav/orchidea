@@ -1,5 +1,6 @@
-//! **Zoznam titulov servera na značky** („Máš v Kinovni“ v TV programe): mená, roky a čísla filmov a seriálov, bez
-//! popisov a obrázkov. Porovnáva sa doma, server o tom nevie.
+//! **Zoznam titulov servera:** filmy a seriály od naposledy pridaného s tým, čo o nich strana zoznamu povie. Je jeden
+//! pre všetko: značky „Máš v Kinovni“ v TV programe aj knižnicu (prezeranie, hľadanie, filtre), ktoré sú preto celé doma
+//! a server o nich nevie. Popis deja, obsadenie ani obrázky v ňom nie sú, len cesta plagátu bez podpisu.
 //!
 //! **Minimum požiadaviek** (H460 a zadanie vlastníka 28. 12. 2026 – server nezaťažovať):
 //! - celý zoznam raz po [`STRANA`], strana najviac raz za [`ODSTUP_PRVEHO_S`]; prerušený pokračuje od poslednej strany,
@@ -11,11 +12,13 @@
 //!
 //! Časť je čistá: čas aj sieť dáva volajúci. `Debug` vypíše len počty.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
+use orchidea_media::json::Json;
+
 use crate::chyba::Chyba;
-use crate::typy::{DruhPolozky, StranaPoloziek, SuhrnPolozky};
+use crate::typy::{DruhPolozky, UdajePouzivatela, rozober_json, rozober_suhrn};
 use crate::ziadosti::FilterPoloziek;
 
 /// Titulov na strane celého zoznamu.
@@ -42,10 +45,14 @@ pub const NAJVIAC_TITULOV: usize = 20_000;
 /// Rozpracovaný zoznam sa uloží po toľkých stranách.
 const ULOZIT_PO: u32 = 5;
 const DEN_S: i64 = 24 * 3600;
-const ZNACKA: &str = "orchidea-tituly-1";
+const ZNACKA: &str = "orchidea-tituly-2";
+/// Zoznam len na značky (bez plagátov a hodnotení): kým sa načíta nový, slúži ďalej.
+const ZNACKA_1: &str = "orchidea-tituly-1";
+/// Oddeľovač mien v jednom poli zápisu.
+const MEDZI: char = '\u{1f}';
 
 /// Film alebo seriál na serveri.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Default)]
 pub struct TitulServera {
     pub id: String,
     pub serial: bool,
@@ -55,12 +62,54 @@ pub struct TitulServera {
     /// čísla v databázach, ak ich server v zozname pošle
     pub tmdb: Option<u64>,
     pub imdb: Option<String>,
+    pub hodnotenie: Option<f64>,
+    /// adresy obrázkov bez podpisu ([`bez_podpisu`])
+    pub plagat: Option<String>,
+    pub pozadie: Option<String>,
+    /// 4K, HDR, Atmos a pod.
+    pub odznaky: Vec<String>,
+    /// žánre, krajiny a jazyk originálu, len ak ich server v zozname pošle
+    pub zanre: Vec<String>,
+    pub krajiny: Vec<String>,
+    pub jazyk: Option<String>,
+    /// rodičovský zámok
+    pub zamknuty: bool,
+    pub pouzivatel: UdajePouzivatela,
 }
 
 impl std::fmt::Debug for TitulServera {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "TitulServera({})", if self.serial { "seriál" } else { "film" })
     }
+}
+
+/// Strana zoznamu ([`crate::Klient::strana_titulov`]).
+#[derive(Debug, Default)]
+pub struct StranaTitulov {
+    pub tituly: Vec<TitulServera>,
+    pub dalsi_kurzor: Option<String>,
+}
+
+/// Rozloží `GET /items`; tituly bez súboru (chystané) a iné druhy vynechá.
+pub fn rozober_stranu_titulov(telo: &[u8]) -> Result<StranaTitulov, Chyba> {
+    let j = rozober_json(telo)?;
+    Ok(StranaTitulov {
+        tituly: j.kluc("items").map(Json::prvky).unwrap_or_default().into_iter().filter_map(titul).collect(),
+        dalsi_kurzor: j.kluc("next_cursor").and_then(Json::neprazdny_text),
+    })
+}
+
+/// Adresa bez podpisu a účtu; taká sa smie uložiť. Server obrázok dá aj s prístupovým tokenom
+/// ([`crate::Klient::otvor_s_tokenom`]). Úplná adresa (iný server) sa neukladá.
+pub fn bez_podpisu(adresa: &str) -> Option<String> {
+    const PODPIS: [&str; 7] = ["sig", "signature", "uid", "exp", "expires", "token", "w"];
+    if adresa.contains("://") || adresa.starts_with("//") {
+        return None;
+    }
+    let (cesta, otazka) = adresa.split_once('?').unwrap_or((adresa, ""));
+    let ostane = |p: &&str| !p.is_empty() && !PODPIS.contains(&p.split('=').next().unwrap_or(""));
+    let otazka: Vec<&str> = otazka.split('&').filter(ostane).collect();
+    Some(if otazka.is_empty() { cesta.to_string() } else { format!("{cesta}?{}", otazka.join("&")) })
 }
 
 /// Čo sa má sledovať.
@@ -134,6 +183,8 @@ pub struct ZoznamTitulov {
     dalsia: i64,
     chyb: u32,
     ulozit: bool,
+    /// tituly, ktoré od posledného [`Self::vezmi_posunute`] pribudli alebo dostali nový súbor
+    posunute: Vec<String>,
 }
 
 impl std::fmt::Debug for ZoznamTitulov {
@@ -150,14 +201,21 @@ pub fn odtlacok_servera(adresa: &str) -> String {
     format!("{h:016x}")
 }
 
-fn titul(p: SuhrnPolozky) -> Option<TitulServera> {
+fn titul(j: &Json) -> Option<TitulServera> {
+    let p = rozober_suhrn(j)?;
     let serial = match p.druh {
         DruhPolozky::Film => false,
         DruhPolozky::Serial => true,
         _ => return None,
     };
     // titul bez súboru (chystaný) divák nemá
-    (p.dostupne && !p.id.is_empty() && !p.nazov.trim().is_empty()).then(|| TitulServera {
+    if !p.dostupne || p.id.is_empty() || p.nazov.trim().is_empty() {
+        return None;
+    }
+    let meno = |g: &&Json| g.neprazdny_text().or_else(|| g.kluc("name")?.neprazdny_text());
+    let zanre = j.kluc("genres").map(Json::prvky).unwrap_or_default();
+    let obrazok = |o: Option<String>| o.as_deref().and_then(bez_podpisu);
+    Some(TitulServera {
         id: p.id,
         serial,
         povodny: p.povodny_nazov.filter(|n| !n.trim().is_empty() && *n != p.nazov),
@@ -165,7 +223,31 @@ fn titul(p: SuhrnPolozky) -> Option<TitulServera> {
         rok: p.rok,
         tmdb: p.oznacenia.tmdb,
         imdb: p.oznacenia.imdb,
+        hodnotenie: p.hodnotenie.filter(|h| *h > 0.0),
+        plagat: obrazok(p.obrazky.plagat),
+        pozadie: obrazok(p.obrazky.pozadie),
+        odznaky: p.odznaky,
+        zanre: zanre.iter().filter_map(meno).collect(),
+        krajiny: p.krajiny,
+        jazyk: p.jazyk_originalu,
+        zamknuty: p.zamknute,
+        pouzivatel: p.pouzivatel,
     })
+}
+
+/// Tituly, ktoré strana noviniek dala pred doterajšie: nové a posunuté dopredu (seriál s novým dielom). Po zmazanom
+/// titule vyzerajú tak aj tie za ním; to nevadí, ich podrobnosti sa len raz vypýtajú znova.
+fn posunute(nove: &[TitulServera], doterajsie: &[TitulServera]) -> Vec<String> {
+    let mut stare = doterajsie.iter().map(|t| t.id.as_str()).peekable();
+    let mut v = Vec::new();
+    for t in nove {
+        if stare.peek() == Some(&t.id.as_str()) {
+            stare.next();
+        } else {
+            v.push(t.id.clone());
+        }
+    }
+    v
 }
 
 impl ZoznamTitulov {
@@ -174,13 +256,26 @@ impl ZoznamTitulov {
         ZoznamTitulov { server: server.into(), ..Default::default() }
     }
 
-    /// Tituly druhu. Kým sa prvý zoznam načítava, aj tie doterajšie.
+    /// Tituly druhu od naposledy pridaného. Kým sa prvý zoznam načítava, aj tie doterajšie.
     pub fn tituly(&self, serial: bool) -> &[TitulServera] {
         let d = &self.diely[usize::from(serial)];
         match &d.prechod {
-            Some(p) if !d.hotovy() => &p.nove,
+            Some(p) if !d.hotovy() && p.nove.len() > d.tituly.len() => &p.nove,
             _ => &d.tituly,
         }
+    }
+
+    /// Prejde všetky tituly a dovolí ich zmeniť: čo si divák označil, kde skončil, čo povedali podrobnosti.
+    pub fn zmen(&mut self, zmena: &mut dyn FnMut(&mut TitulServera)) {
+        for d in &mut self.diely {
+            let prechod = d.prechod.iter_mut().flat_map(|p| p.nove.iter_mut());
+            d.tituly.iter_mut().chain(prechod).for_each(&mut *zmena);
+        }
+    }
+
+    /// Nové tituly a seriály s novým dielom od posledného opýtania; ich uložené podrobnosti už neplatia.
+    pub fn vezmi_posunute(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.posunute)
     }
 
     pub fn pocet(&self, serial: bool) -> usize {
@@ -243,7 +338,7 @@ impl ZoznamTitulov {
         &mut self,
         teraz: i64,
         z: Zapnute,
-        nacitaj: &mut dyn FnMut(&FilterPoloziek) -> Result<StranaPoloziek, Chyba>,
+        nacitaj: &mut dyn FnMut(&FilterPoloziek) -> Result<StranaTitulov, Chyba>,
     ) -> Krok {
         if self.budenie(teraz, z) != Some(Duration::ZERO) {
             return Krok::Nic;
@@ -297,10 +392,9 @@ impl ZoznamTitulov {
         self.chyb = 0;
         self.dalsia = teraz + ODSTUP_PRVEHO_S;
         let kurzor = s.dalsi_kurzor.filter(|k| !k.is_empty() && Some(k) != f.kurzor.as_ref());
-        let tituly: Vec<TitulServera> = s.polozky.into_iter().filter_map(titul).collect();
         Krok::Hotovo(match praca {
-            Praca::Cely(i) => self.strana_celeho(i, tituly, kurzor, teraz),
-            Praca::Novinky(d) => self.strana_noviniek(d, tituly, kurzor, teraz),
+            Praca::Cely(i) => self.strana_celeho(i, s.tituly, kurzor, teraz),
+            Praca::Novinky(d) => self.strana_noviniek(d, s.tituly, kurzor, teraz),
         })
     }
 
@@ -356,24 +450,25 @@ impl ZoznamTitulov {
         for (i, d) in self.diely.iter_mut().enumerate().filter(|(i, _)| druhy.druh(*i)) {
             d.novinky = teraz;
             d.kontrola |= !koniec;
-            let kde: HashMap<String, usize> =
-                d.tituly.iter().enumerate().map(|(k, t)| (t.id.clone(), k)).collect();
-            for t in n.nove.iter().filter(|t| t.serial == (i == 1)) {
-                match kde.get(&t.id) {
-                    Some(&k) if d.tituly[k] == *t => {}
-                    Some(&k) => {
-                        // server začal posielať čísla TMDB: raz celý zoznam, nech ich majú všetky tituly
-                        d.kontrola |= d.tituly[k].tmdb.is_none() && t.tmdb.is_some();
-                        d.tituly[k] = t.clone();
-                        zmena = true;
-                    }
-                    None if d.tituly.len() < NAJVIAC_TITULOV => {
-                        d.tituly.push(t.clone());
-                        zmena = true;
-                    }
-                    None => {}
-                }
+            let mut videne = HashSet::new();
+            let nove: Vec<TitulServera> = (n.nove.iter())
+                .filter(|t| t.serial == (i == 1) && videne.insert(t.id.as_str()))
+                .cloned()
+                .collect();
+            // server začal posielať čísla TMDB: raz celý zoznam, nech ich majú všetky tituly
+            let tmdb: HashSet<&str> =
+                nove.iter().filter(|t| t.tmdb.is_some()).map(|t| t.id.as_str()).collect();
+            d.kontrola |= d.tituly.iter().any(|t| t.tmdb.is_none() && tmdb.contains(t.id.as_str()));
+            let posunute = posunute(&nove, &d.tituly);
+            if posunute.is_empty() && d.tituly.starts_with(&nove) {
+                continue;
             }
+            self.posunute.extend(posunute);
+            let ostatne = std::mem::take(&mut d.tituly);
+            d.tituly = nove;
+            d.tituly.extend(ostatne.into_iter().filter(|t| !videne.contains(t.id.as_str())));
+            d.tituly.truncate(NAJVIAC_TITULOV);
+            zmena = true;
         }
         self.ulozit = true;
         zmena
@@ -381,50 +476,36 @@ impl ZoznamTitulov {
 
     /// Zápis na disk: riadky s tabulátormi, bez adresy servera.
     pub fn text(&self) -> String {
-        let cisty = |t: &str| t.replace(['\t', '\n', '\r'], " ");
         let mut o = format!(
             "{ZNACKA}\t{}\nd\t{}\t{}\t{}\t{}\n",
             self.server, self.den, self.poslane, self.dalsia, self.chyb
         );
-        let mut riadky = |znak: char, i: usize, v: &[TitulServera]| {
-            for t in v {
-                o.push_str(&format!(
-                    "{znak}\t{i}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                    cisty(&t.id),
-                    t.rok.map(|x| x.to_string()).unwrap_or_default(),
-                    t.tmdb.map(|x| x.to_string()).unwrap_or_default(),
-                    cisty(t.imdb.as_deref().unwrap_or("")),
-                    cisty(&t.nazov),
-                    cisty(t.povodny.as_deref().unwrap_or("")),
-                ));
-            }
-        };
         let mut stavy = String::new();
         for (i, d) in self.diely.iter().enumerate() {
             stavy.push_str(&format!("s\t{i}\t{}\t{}\t{}\n", d.cely, d.novinky, u8::from(d.kontrola)));
-            riadky('t', i, &d.tituly);
+            d.tituly.iter().for_each(|t| t.zapis('t', &mut o));
             // prechod bez kurzora ešte nemá ani jednu stranu
             if let Some((p, k)) = d.prechod.as_ref().and_then(|p| Some((p, p.kurzor.as_ref()?)))
                 && *k == cisty(k)
             {
                 stavy.push_str(&format!("p\t{i}\t{}\t{k}\n", p.stran));
-                riadky('n', i, &p.nove);
+                p.nove.iter().for_each(|t| t.zapis('n', &mut o));
             }
         }
         o + &stavy
     }
 
-    /// Zoznam zo súboru; iný server, iná verzia alebo poškodený súbor → `None`.
+    /// Zoznam zo súboru; iný server, neznáma verzia alebo poškodený súbor → `None`.
     pub fn z_textu(t: &str, server: &str) -> Option<ZoznamTitulov> {
         let mut riadky = t.lines();
-        let hlavicka: Vec<&str> = riadky.next()?.split('\t').collect();
-        if hlavicka != [ZNACKA, server] {
+        let (znacka, jeho) = riadky.next()?.split_once('\t')?;
+        let stary = znacka == ZNACKA_1;
+        if jeho != server || !(stary || znacka == ZNACKA) {
             return None;
         }
         let mut z = ZoznamTitulov::novy(server);
         for r in riadky {
             let p: Vec<&str> = r.split('\t').collect();
-            let neprazdne = |x: &str| Some(x.to_string()).filter(|x| !x.is_empty());
             match p.as_slice() {
                 ["d", den, poslane, dalsia, chyb] => {
                     z.den = den.parse().ok()?;
@@ -432,6 +513,8 @@ impl ZoznamTitulov {
                     z.dalsia = dalsia.parse().ok()?;
                     z.chyb = chyb.parse().ok()?;
                 }
+                // starý zoznam nemá plagáty ani hodnotenia: tituly platia, kým sa celý nenačíta znova
+                ["s", ..] | ["p", ..] | ["n", ..] if stary => {}
                 ["s", i, cely, novinky, kontrola] => {
                     let d = z.diely.get_mut(i.parse::<usize>().ok()?)?;
                     d.cely = cely.parse().ok()?;
@@ -443,23 +526,14 @@ impl ZoznamTitulov {
                     p.stran = stran.parse().ok()?;
                     p.kurzor = neprazdne(kurzor);
                 }
-                [znak @ ("t" | "n"), i, id, rok, tmdb, imdb, nazov, povodny] => {
-                    let i = i.parse::<usize>().ok()?;
-                    let d = z.diely.get_mut(i)?;
-                    let v = if *znak == "t" {
-                        &mut d.tituly
+                [znak @ ("t" | "n"), zvysok @ ..] => {
+                    let titul = TitulServera::citaj(zvysok, stary)?;
+                    let d = &mut z.diely[usize::from(titul.serial)];
+                    if *znak == "t" {
+                        d.tituly.push(titul);
                     } else {
-                        &mut d.prechod.get_or_insert_default().nove
-                    };
-                    v.push(TitulServera {
-                        id: (*id).into(),
-                        serial: i == 1,
-                        nazov: (*nazov).into(),
-                        povodny: neprazdne(povodny),
-                        rok: rok.parse().ok(),
-                        tmdb: tmdb.parse().ok(),
-                        imdb: neprazdne(imdb),
-                    });
+                        d.prechod.get_or_insert_default().nove.push(titul);
+                    }
                 }
                 _ => return None,
             }
@@ -472,6 +546,116 @@ impl ZoznamTitulov {
     }
 }
 
+/// Text do jedného poľa zápisu.
+fn cisty(t: &str) -> String {
+    t.replace(['\t', '\n', '\r', MEDZI], " ")
+}
+
+fn neprazdne(t: &str) -> Option<String> {
+    Some(t.to_string()).filter(|t| !t.is_empty())
+}
+
+fn mena(v: &[String]) -> String {
+    v.iter().map(|x| cisty(x)).collect::<Vec<_>>().join(&MEDZI.to_string())
+}
+
+fn z_mien(t: &str) -> Vec<String> {
+    t.split(MEDZI).filter_map(neprazdne).collect()
+}
+
+/// Čo si divák o titule označil a kde skončil: písmená príznakov, miesto (ms), podiel, nepozreté diely.
+fn zapis_udajov(u: &UdajePouzivatela) -> String {
+    let priznaky = [(u.pozrete, 'v'), (u.oblubene, 'o'), (u.na_neskor, 'c'), (u.zacate, 'z')];
+    let priznaky: String = priznaky.iter().filter(|(ano, _)| *ano).map(|(_, z)| *z).collect();
+    let cislo = |c: Option<u64>| c.map(|c| c.to_string()).unwrap_or_default();
+    let podiel = u.priebeh.map(|p| format!("{p:.4}")).unwrap_or_default();
+    let t = format!("{priznaky},{},{podiel},{}", cislo(u.pozicia_ms), cislo(u.nepozretych.map(u64::from)));
+    if t == ",,," { String::new() } else { t }
+}
+
+fn citaj_udaje(t: &str) -> UdajePouzivatela {
+    let mut p = t.split(',');
+    let priznaky = p.next().unwrap_or("");
+    let mut dalsie = || p.next().unwrap_or("");
+    UdajePouzivatela {
+        pozrete: priznaky.contains('v'),
+        oblubene: priznaky.contains('o'),
+        na_neskor: priznaky.contains('c'),
+        zacate: priznaky.contains('z'),
+        pozicia_ms: dalsie().parse().ok(),
+        priebeh: dalsie().parse().ok(),
+        nepozretych: dalsie().parse().ok(),
+        ..UdajePouzivatela::default()
+    }
+}
+
+impl TitulServera {
+    fn zapis(&self, znak: char, o: &mut String) {
+        let text = |t: &Option<String>| cisty(t.as_deref().unwrap_or(""));
+        let cislo = |c: Option<u64>| c.map(|c| c.to_string()).unwrap_or_default();
+        let polia = [
+            u8::from(self.serial).to_string(),
+            cisty(&self.id),
+            cislo(self.rok.map(u64::from)),
+            cislo(self.tmdb),
+            text(&self.imdb),
+            cisty(&self.nazov),
+            text(&self.povodny),
+            self.hodnotenie.map(|h| h.to_string()).unwrap_or_default(),
+            text(&self.plagat),
+            text(&self.pozadie),
+            mena(&self.odznaky),
+            mena(&self.zanre),
+            mena(&self.krajiny),
+            text(&self.jazyk),
+            u8::from(self.zamknuty).to_string(),
+            zapis_udajov(&self.pouzivatel),
+        ];
+        o.push(znak);
+        for p in polia {
+            o.push('\t');
+            o.push_str(&p);
+        }
+        o.push('\n');
+    }
+
+    fn citaj(p: &[&str], stary: bool) -> Option<TitulServera> {
+        let [serial, id, rok, tmdb, imdb, nazov, povodny, navyse @ ..] = p else { return None };
+        let t = TitulServera {
+            id: (*id).into(),
+            serial: match *serial {
+                "0" => false,
+                "1" => true,
+                _ => return None,
+            },
+            nazov: (*nazov).into(),
+            povodny: neprazdne(povodny),
+            rok: rok.parse().ok(),
+            tmdb: tmdb.parse().ok(),
+            imdb: neprazdne(imdb),
+            ..TitulServera::default()
+        };
+        match navyse {
+            [] if stary => Some(t),
+            [hodnotenie, plagat, pozadie, odznaky, zanre, krajiny, jazyk, zamknuty, udaje] if !stary => {
+                Some(TitulServera {
+                    hodnotenie: hodnotenie.parse().ok(),
+                    plagat: neprazdne(plagat),
+                    pozadie: neprazdne(pozadie),
+                    odznaky: z_mien(odznaky),
+                    zanre: z_mien(zanre),
+                    krajiny: z_mien(krajiny),
+                    jazyk: neprazdne(jazyk),
+                    zamknuty: *zamknuty == "1",
+                    pouzivatel: citaj_udaje(udaje),
+                    ..t
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Praca {
     Cely(usize),
@@ -481,7 +665,7 @@ enum Praca {
 #[cfg(test)]
 mod skusky {
     use super::*;
-    use crate::typy::{Problem, rozober_stranu};
+    use crate::typy::Problem;
 
     const T0: i64 = 1_798_460_000;
     const OBE: Zapnute = Zapnute { filmy: true, serialy: true };
@@ -501,7 +685,7 @@ mod skusky {
             Server { tituly: f.chain(s).collect(), poziadavky: Vec::new(), chyba: None, tmdb: false }
         }
 
-        fn strana(&mut self, f: &FilterPoloziek) -> Result<StranaPoloziek, Chyba> {
+        fn strana(&mut self, f: &FilterPoloziek) -> Result<StranaTitulov, Chyba> {
             assert_eq!((f.triedenie.as_deref(), f.poradie.as_deref()), (Some("added"), Some("desc")));
             self.poziadavky.push((f.druh.clone(), f.kurzor.clone(), f.limit.unwrap()));
             if let Some(stav) = self.chyba {
@@ -528,7 +712,9 @@ mod skusky {
                 })
                 .collect();
             let dalsi = if v.len() > limit { format!(r#""{}""#, od + limit) } else { "null".into() };
-            rozober_stranu(format!(r#"{{"items":[{}],"next_cursor":{dalsi}}}"#, polozky.join(",")).as_bytes())
+            rozober_stranu_titulov(
+                format!(r#"{{"items":[{}],"next_cursor":{dalsi}}}"#, polozky.join(",")).as_bytes(),
+            )
         }
 
         /// Program beží do `koniec`; vráti čas poslednej požiadavky.
@@ -663,6 +849,68 @@ mod skusky {
         assert_eq!(s.poziadavky.len(), 1 + 2);
         s.bez(&mut z, T0 + 2 * DEN_S + 120, T0 + 2 * DEN_S + 3600, filmy);
         assert_eq!(s.poziadavky.len(), 1 + 2 + 1, "len raz");
+    }
+
+    #[test]
+    fn udaje_kniznice() {
+        let telo = br#"{"items":[
+            {"id":"a","kind":"movie","title":"Lipa\tv poli","original_title":"Linden","year":2019,"rating":7.5,"badges":["4K","HDR10"],
+             "genres":["Dr\u00e1ma",{"name":"Krimi"}],"original_language":"fr","locked":true,
+             "images":{"poster":"/api/v1/images/p1?v=2&uid=u&exp=9&sig=tajne","backdrop":"https://inde.example/b"},
+             "user_data":{"position_ms":60000,"progress":0.25,"favorite":true,"started":true}},
+            {"id":"b","kind":"movie","title":"Chystan\u00fd","available":false},{"id":"c","kind":"season","title":"S1"}],
+            "next_cursor":null}"#;
+        let s = rozober_stranu_titulov(telo).unwrap();
+        assert_eq!((s.tituly.len(), &s.dalsi_kurzor), (1, &None), "len filmy a seriály so súborom");
+        let t = &s.tituly[0];
+        assert_eq!((t.plagat.as_deref(), &t.pozadie), (Some("/api/v1/images/p1?v=2"), &None), "bez podpisu");
+        assert_eq!((t.zanre.join("+"), t.zamknuty), ("Dráma+Krimi".into(), true));
+        let mut z = ZoznamTitulov::novy("a");
+        let filmy = Zapnute { filmy: true, serialy: false };
+        let mut raz = Some(s);
+        z.krok(T0, filmy, &mut |_| Ok(raz.take().unwrap()));
+        let text = z.text();
+        assert!(!text.contains("tajne"), "{text}");
+        let mut z = ZoznamTitulov::z_textu(&text, "a").unwrap();
+        let t = z.tituly(false)[0].clone();
+        assert_eq!((t.nazov.as_str(), t.hodnotenie, t.odznaky.len()), ("Lipa v poli", Some(7.5), 2));
+        assert_eq!((t.pouzivatel.pozicia_ms, t.pouzivatel.priebeh), (Some(60_000), Some(0.25)));
+        assert!(t.pouzivatel.oblubene && t.pouzivatel.zacate && !t.pouzivatel.pozrete);
+        z.zmen(&mut |t| t.pouzivatel = UdajePouzivatela { pozrete: true, ..Default::default() });
+        let z = ZoznamTitulov::z_textu(&z.text(), "a").unwrap();
+        assert!(z.tituly(false)[0].pouzivatel.pozrete && !z.tituly(false)[0].pouzivatel.oblubene);
+    }
+
+    #[test]
+    fn novinky_idu_dopredu() {
+        let mut s = Server::novy(120, 60);
+        let mut z = ZoznamTitulov::novy("a");
+        s.bez(&mut z, T0, T0 + 600, OBE);
+        assert!(z.vezmi_posunute().is_empty(), "prvé načítanie nie sú novinky");
+        let prve = |z: &ZoznamTitulov, serial| z.tituly(serial)[0].id.clone();
+        // seriál s novým dielom a nový film
+        s.tituly.retain(|t| t.0 != "s40");
+        s.tituly.splice(0..0, [("s40".to_string(), true), ("novy".to_string(), false)]);
+        s.bez(&mut z, T0 + DEN_S + 60, T0 + DEN_S + 600, OBE);
+        assert_eq!((prve(&z, false), prve(&z, true)), ("novy".into(), "s40".into()));
+        assert_eq!((z.pocet(false), z.pocet(true)), (121, 60));
+        assert_eq!(z.vezmi_posunute(), ["novy", "s40"]);
+        s.bez(&mut z, T0 + 2 * DEN_S + 120, T0 + 2 * DEN_S + 600, OBE);
+        assert!(z.vezmi_posunute().is_empty());
+    }
+
+    /// Zoznam z verzie programu, ktorá mala len značky.
+    #[test]
+    fn stary_zoznam_plati_kym_nie_je_novy() {
+        let stary = format!(
+            "orchidea-tituly-1\ta\nd\t{}\t7\t0\t0\nt\t0\tf0\t2001\t\t\tTitul f0\t\nt\t1\ts0\t2001\t\t\tTitul s0\t\ns\t0\t{T0}\t{T0}\t0\ns\t1\t{T0}\t{T0}\t0\n",
+            T0.div_euclid(DEN_S)
+        );
+        let mut z = ZoznamTitulov::z_textu(&stary, "a").unwrap();
+        assert_eq!((z.pocet(false), z.pocet(true), z.nacitava(OBE)), (1, 1, true));
+        let mut s = Server::novy(450, 30);
+        s.bez(&mut z, T0, T0 + 600, OBE);
+        assert_eq!((s.poziadavky.len(), z.pocet(false), z.pocet(true)), (3 + 1, 450, 30));
     }
 
     #[test]

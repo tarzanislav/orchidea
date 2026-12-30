@@ -45,7 +45,7 @@ pub use klient::{
 };
 pub use obrazky::SirkyServera;
 pub use schopnosti::{Schopnosti, TitulkySchopnost, VideoSchopnost, ZvukSchopnost};
-pub use tituly::{Krok as KrokTitulov, TitulServera, Zapnute as ZapnuteTituly, ZoznamTitulov};
+pub use tituly::{Krok as KrokTitulov, StranaTitulov, TitulServera, Zapnute as ZapnuteTituly, ZoznamTitulov};
 pub use tokeny::{PametTokenov, SuborTokenov, UlozenieTokenov, ZamokTokenov};
 pub use typy::{
     Blok, BlokRozlozenia, DetailPolozky, Domov, DorucenieTitulkov, DruhBloku, DruhPolozky, DruhPrudu,
