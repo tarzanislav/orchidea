@@ -43,6 +43,8 @@ pub enum TokVidea {
     Vp8,
     /// MPEG-2 video – elementárny tok, sekvenčná hlavička pred kľúčovým snímkom.
     Mpeg2,
+    /// MPEG-4 časť 2 (DivX, Xvid) – elementárny tok, hlavička toku (VOL) pred kľúčovým snímkom.
+    Mpeg4,
 }
 
 impl TokVidea {
@@ -55,6 +57,7 @@ impl TokVidea {
             Kodek::Vp9 => TokVidea::Vp9,
             Kodek::Vp8 => TokVidea::Vp8,
             Kodek::Mpeg2Video => TokVidea::Mpeg2,
+            Kodek::Mpeg4Cast2 => TokVidea::Mpeg4,
             _ => return None,
         })
     }
@@ -296,7 +299,7 @@ impl PrevodnikVidea {
             }
             // av1C: 4 bajty hlavičky, potom konfiguračné OBU (hlavička sekvencie) s poľom veľkosti
             TokVidea::Av1 => (None, k.get(4..).unwrap_or_default().to_vec()),
-            TokVidea::Mpeg2 => (None, k.clone()),
+            TokVidea::Mpeg2 | TokVidea::Mpeg4 => (None, k.clone()),
             TokVidea::Vp9 | TokVidea::Vp8 => (None, vec![]),
         };
         Ok(PrevodnikVidea { tok, nal, hlavicka, zakladna: stopa.zakladna, dalsie_id: 1, prerusenie: true })

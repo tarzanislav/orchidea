@@ -229,6 +229,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-mpeg4-dekoder"
+version = "0.1.0"
+dependencies = [
+ "orchidea-hevc",
+ "orchidea-mpeg2-dekoder",
+]
+
+[[package]]
 name = "orchidea-neuron"
 version = "0.1.0"
 dependencies = [

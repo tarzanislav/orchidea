@@ -13,6 +13,7 @@ struct Zapis {
 }
 
 /// Tabuľka priamo podľa najbližších `bitov`.
+#[derive(Debug)]
 pub struct Kody {
     bitov: u32,
     v: Vec<Zapis>,
@@ -23,7 +24,7 @@ fn bity_zapisu(kod: &str) -> (u32, u32) {
 }
 
 impl Kody {
-    fn nove(bitov: u32, kody: &[(&str, u8)]) -> Self {
+    pub fn nove(bitov: u32, kody: &[(&str, u8)]) -> Self {
         let mut v = vec![Zapis::default(); 1 << bitov];
         for &(kod, hodnota) in kody {
             let (k, n) = bity_zapisu(kod);

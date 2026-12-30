@@ -588,6 +588,14 @@
       "verzia": "H.262 (02/2000), obsah a licenčné podmienky prezreté 30. 12. 2026"
     },
     {
+      "meno": "ISO/IEC 14496-2 – Coding of audio-visual objects, Part 2: Visual (MPEG-4 časť 2; DivX od verzie 4, Xvid)",
+      "trieda": "B",
+      "licencia": "medzinárodná norma, text sa nekupoval ani neotváral – nič sa neprevzalo (len znalosť syntaxe, kódov a výpočtov)",
+      "kde": "nie je v repozitári ani v programe – vlastnými slovami a vlastným kódom je napísaný balík mpeg4-dekoder (B, prehrávanie vo Windows); cudzí kód (FFmpeg, Xvid ani iné knižnice) sa nečítal",
+      "ucel": "obraz súborov AVI, starších MKV a MP4. Kódy s premenlivou dĺžkou sú zapísané zo znalosti normy, nie odpísané z jej textu; každý z nich overuje FFmpeg ako nezávislý rozhodca na náhodných tokoch a na tokoch kodérov FFmpeg a Xvid (nastroje/mpeg4_rozhodca.py)",
+      "posudenie_charty": "verejná norma bez vojenského účelu; patenty z portfólia MPEG-4 Visual vypršali, v Európe 9. 4. 2021, posledný (Brazília) 19. 7. 2026"
+    },
+    {
       "meno": "DirectX Video Acceleration Specification for H.264/AVC Decoding (Microsoft, december 2007, úprava 2010) a DirectX Video Acceleration Specification for HEVC (Microsoft)",
       "trieda": "B",
       "licencia": "dokumenty Microsoftu, voľne na stiahnutie; smú slúžiť ako pomôcka pri návrhu programu pre Windows, nesmú sa kopírovať ani dávať ďalej a neudeľujú patentové práva – nič sa neprevzalo (len význam polí a dohodnuté hodnoty)",

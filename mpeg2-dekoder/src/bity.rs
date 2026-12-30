@@ -51,6 +51,16 @@ impl<'a> Bity<'a> {
         (self.citaj(n) << (32 - n)).cast_signed() >> (32 - n)
     }
 
+    /// Koľko bitov chýba po začiatok ďalšieho bajtu (1 až 8).
+    pub fn do_bajtu(&self) -> u32 {
+        8 - (self.poz & 7) as u32
+    }
+
+    /// Bitov od začiatku.
+    pub fn poloha(&self) -> usize {
+        self.poz
+    }
+
     pub fn za_koncom(&self) -> bool {
         self.poz > self.d.len() * 8
     }

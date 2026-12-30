@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["jadro", "pomocky", "gpu", "neuron", "pismo", "zariadenie", "teplo", "dlazdice", "farba", "formaty", "pohlad", "vzhlad", "lupen", "tv", "hevc", "hevc-dekoder", "h264", "h264-dekoder", "mpeg2-dekoder", "aac-dekoder", "media", "siet", "kryptografia", "lokalizacia", "sklenik/karta", "sklenik/klic", "sklenik/korene", "sklenik/sadic", "sklenik/v4l2", "sklenik/zberac", "sklenik/kreslenie", "lyra/mpv", "lyra/sledovanie", "lyra/zvuk", "lyra/s3", "lyra/pozrete", "lyra/prud", "lyra/doplnky", "lyra/iptv", "lyra/radia", "lyra/stiahnutie", "tvprogram", "vymena", "aplikacia/stahovac", "lyra/ladenie", "lyra/klaviatura"]
+members = ["jadro", "pomocky", "gpu", "neuron", "pismo", "zariadenie", "teplo", "dlazdice", "farba", "formaty", "pohlad", "vzhlad", "lupen", "tv", "hevc", "hevc-dekoder", "h264", "h264-dekoder", "mpeg2-dekoder", "mpeg4-dekoder", "aac-dekoder", "media", "siet", "kryptografia", "lokalizacia", "sklenik/karta", "sklenik/klic", "sklenik/korene", "sklenik/sadic", "sklenik/v4l2", "sklenik/zberac", "sklenik/kreslenie", "lyra/mpv", "lyra/sledovanie", "lyra/zvuk", "lyra/s3", "lyra/pozrete", "lyra/prud", "lyra/doplnky", "lyra/iptv", "lyra/radia", "lyra/stiahnutie", "tvprogram", "vymena", "aplikacia/stahovac", "lyra/ladenie", "lyra/klaviatura"]
 
 [workspace.package]
 version = "0.1.0"
@@ -31,6 +31,7 @@ orchidea-hevc-dekoder = { path = "hevc-dekoder" }
 orchidea-h264 = { path = "h264" }
 orchidea-h264-dekoder = { path = "h264-dekoder" }
 orchidea-mpeg2-dekoder = { path = "mpeg2-dekoder" }
+orchidea-mpeg4-dekoder = { path = "mpeg4-dekoder" }
 orchidea-aac-dekoder = { path = "aac-dekoder" }
 orchidea-media = { path = "media" }
 lyra-zvuk = { path = "lyra/zvuk" }

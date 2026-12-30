@@ -21,6 +21,7 @@ use crate::cas::{na_ns, z_ns, zakladna_z_ns};
 use crate::kontajner::{FormatKontajnera, Kapitola, Kontajner, PolohaPaketu, Posun};
 use crate::limity::Limity;
 use crate::paket::Paket;
+use crate::poradie::PodlaCasu;
 use crate::stopa::{
     CisloPcm, DruhStopy, FarbaVidea, Kodek, ParametreVidea, ParametreZvuku, PopisPcm, PoradieBajtov, Stopa,
 };
@@ -303,6 +304,8 @@ struct StavStopy {
     prerusenie: bool,
     /// `CodecDelay` v tikoch – RFC 9559: odčíta sa od času každého rámca (čas, keď rámec naozaj zaznie).
     oneskorenie: i64,
+    /// stopa prevzatá z AVI (`V_MS/VFW/FOURCC`) má časy v poradí toku, nie zobrazenia
+    poradie: Option<PodlaCasu>,
 }
 
 /// Bod posunu z `Cues`.
@@ -438,11 +441,7 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
         }
         self.c.nastav_davku(davka);
         self.p = od;
-        self.zhluk = None;
-        self.fronta.clear();
-        for s in &mut self.stav {
-            s.prerusenie = true;
-        }
+        self.zabudni();
         let najmensi =
             |len_av: bool| prve.iter().zip(&av).filter(|&(_, &a)| !len_av || a).filter_map(|(t, _)| *t).min();
         self.zaciatok_ns = najmensi(true).or_else(|| najmensi(false)).filter(|&t| t > 0);
@@ -859,7 +858,17 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
             return Err(Chyba::PoskodeneData("stopa bez čísla".into()));
         }
         let bitov = bitov.and_then(|b| u8::try_from(b).ok()).filter(|b| (1..=64).contains(b));
+        let mut privat = if zlib_privat { zlib_rozbal(&privat, NAJVIAC_PRIVAT)? } else { privat };
         let mut k = kodek(&codec_id, bitov);
+        let mut poradie = None;
+        if codec_id == "V_MS/VFW/FOURCC"
+            && let Some(meno) = privat.get(16..20).and_then(|m| m.try_into().ok())
+        {
+            // súkromné údaje sú hlavička obrazu z AVI (40 bajtov) a za ňou konfigurácia kodeku
+            k = crate::avi::kodek_obrazu(meno);
+            poradie = PodlaCasu::pre(&k);
+            privat.drain(..privat.len().min(40));
+        }
         if let Some(s) = nepodporene {
             // stopa ostáva viditeľná, ale jej pakety dekodér nepozná
             k = Kodek::Neznamy(format!("{codec_id} ({s})"));
@@ -871,7 +880,7 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
             0x11 => DruhStopy::Titulky,
             _ => stopa.druh,
         };
-        stopa.konfiguracia = if zlib_privat { zlib_rozbal(&privat, NAJVIAC_PRIVAT)? } else { privat };
+        stopa.konfiguracia = privat;
         stopa.meno = meno;
         stopa.jazyk = jazyk_bcp.or(jazyk).or_else(|| Some("eng".into()));
         stopa.predvolena = predvolena;
@@ -899,7 +908,7 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
                 bitov,
             });
         }
-        let stav = StavStopy { cislo, hlavicka, zlib, trvanie_ns, prerusenie: true, oneskorenie: 0 };
+        let stav = StavStopy { cislo, hlavicka, zlib, trvanie_ns, prerusenie: true, oneskorenie: 0, poradie };
         Ok((stopa, stav))
     }
 
@@ -1086,7 +1095,10 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
                 let vzorky = (ns as u128 * frekvencia as u128 + 500_000_000) / 1_000_000_000;
                 paket.orezat_koniec = u32::try_from(vzorky).unwrap_or(u32::MAX);
             }
-            self.fronta.push_back(paket);
+            match &mut self.stav[ix].poradie {
+                Some(o) => o.pridaj(paket, &mut self.fronta),
+                None => self.fronta.push_back(paket),
+            }
         }
         Ok(())
     }
@@ -1384,6 +1396,76 @@ impl<Z: ZdrojBajtov> Kontajner for Mkv<Z> {
     }
 
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
+        if let Some(p) = self.citaj_paket()? {
+            return Ok(Some(p));
+        }
+        for o in self.stav.iter_mut().filter_map(|s| s.poradie.as_mut()) {
+            o.uzavri(&mut self.fronta);
+        }
+        Ok(self.fronta.pop_front())
+    }
+
+    fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<i64> {
+        let predbeh = match sposob {
+            Posun::KlucovyPred => 0,
+            Posun::Presny | Posun::KlucBlizko => {
+                self.stopy.iter().map(|s| s.predbeh_posunu_ns).max().unwrap_or(0)
+            }
+        };
+        let ciel = z_ns(ciel_ns.saturating_sub(predbeh).max(0), self.zakladna).unwrap_or(0);
+        // stopa, podľa ktorej sa posúva: prvé video, inak prvá stopa s bodmi posunu
+        let cislo = self
+            .stopy
+            .iter()
+            .find(|s| s.druh == DruhStopy::Video)
+            .or_else(|| self.stopy.first())
+            .map(|s| s.cislo)
+            .unwrap_or(0);
+        let cislo = if self.body.iter().any(|b| b.stopa == cislo) {
+            Some(cislo)
+        } else {
+            self.body.first().map(|b| b.stopa)
+        };
+        let (pozicia, cas) = match cislo {
+            Some(c) => {
+                let body: Vec<_> = self.body.iter().filter(|b| b.stopa == c).collect();
+                let mut i = body.partition_point(|b| b.cas <= ciel).saturating_sub(1);
+                // H195: pretáčanie – bod posunu (kľúč z `Cues`) najbližší cieľu do 1 s, pred ním aj za ním
+                if sposob == Posun::KlucBlizko {
+                    let z = z_ns(ciel_ns.max(0), self.zakladna).unwrap_or(0);
+                    let j = body.partition_point(|b| b.cas <= z);
+                    let ns = |k: usize| body.get(k).and_then(|b| na_ns(b.cas, self.zakladna));
+                    match crate::kontajner::blizky_kluc(j.checked_sub(1).and_then(ns), ns(j), ciel_ns) {
+                        Some(false) => i = j - 1,
+                        Some(true) => i = j,
+                        None => {}
+                    }
+                }
+                (body[i].pozicia, body[i].cas)
+            }
+            None => self.posun_delenim_ku_klucu(ciel)?,
+        };
+        self.p = pozicia;
+        self.zabudni();
+        Ok(na_ns(cas, self.zakladna).unwrap_or(0))
+    }
+}
+
+impl<Z: ZdrojBajtov> Mkv<Z> {
+    /// Čítanie pokračuje odinakiaľ.
+    fn zabudni(&mut self) {
+        self.zhluk = None;
+        self.fronta.clear();
+        for s in &mut self.stav {
+            s.prerusenie = true;
+            if let Some(o) = &mut s.poradie {
+                o.vynuluj();
+            }
+        }
+    }
+
+    /// Ďalší paket v poradí súboru; `None` = koniec.
+    fn citaj_paket(&mut self) -> Vysledok<Option<Paket>> {
         loop {
             if let Some(p) = self.fronta.pop_front() {
                 return Ok(Some(p));
@@ -1466,57 +1548,6 @@ impl<Z: ZdrojBajtov> Kontajner for Mkv<Z> {
         }
     }
 
-    fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<i64> {
-        let predbeh = match sposob {
-            Posun::KlucovyPred => 0,
-            Posun::Presny | Posun::KlucBlizko => {
-                self.stopy.iter().map(|s| s.predbeh_posunu_ns).max().unwrap_or(0)
-            }
-        };
-        let ciel = z_ns(ciel_ns.saturating_sub(predbeh).max(0), self.zakladna).unwrap_or(0);
-        // stopa, podľa ktorej sa posúva: prvé video, inak prvá stopa s bodmi posunu
-        let cislo = self
-            .stopy
-            .iter()
-            .find(|s| s.druh == DruhStopy::Video)
-            .or_else(|| self.stopy.first())
-            .map(|s| s.cislo)
-            .unwrap_or(0);
-        let cislo = if self.body.iter().any(|b| b.stopa == cislo) {
-            Some(cislo)
-        } else {
-            self.body.first().map(|b| b.stopa)
-        };
-        let (pozicia, cas) = match cislo {
-            Some(c) => {
-                let body: Vec<_> = self.body.iter().filter(|b| b.stopa == c).collect();
-                let mut i = body.partition_point(|b| b.cas <= ciel).saturating_sub(1);
-                // H195: pretáčanie – bod posunu (kľúč z `Cues`) najbližší cieľu do 1 s, pred ním aj za ním
-                if sposob == Posun::KlucBlizko {
-                    let z = z_ns(ciel_ns.max(0), self.zakladna).unwrap_or(0);
-                    let j = body.partition_point(|b| b.cas <= z);
-                    let ns = |k: usize| body.get(k).and_then(|b| na_ns(b.cas, self.zakladna));
-                    match crate::kontajner::blizky_kluc(j.checked_sub(1).and_then(ns), ns(j), ciel_ns) {
-                        Some(false) => i = j - 1,
-                        Some(true) => i = j,
-                        None => {}
-                    }
-                }
-                (body[i].pozicia, body[i].cas)
-            }
-            None => self.posun_delenim_ku_klucu(ciel)?,
-        };
-        self.p = pozicia;
-        self.zhluk = None;
-        self.fronta.clear();
-        for s in &mut self.stav {
-            s.prerusenie = true;
-        }
-        Ok(na_ns(cas, self.zakladna).unwrap_or(0))
-    }
-}
-
-impl<Z: ZdrojBajtov> Mkv<Z> {
     /// **H223:** blok z polohy indexu do fronty: hlavička zhluku a jeho `Timestamp` (prvé prvky zhluku – pred
     /// blokmi, RFC 9559 §5.1.3), potom blok na `CueRelativePosition` od začiatku údajov zhluku.
     fn blok_na(&mut self, poloha: &PolohaPaketu) -> Vysledok<()> {

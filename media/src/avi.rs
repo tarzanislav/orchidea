@@ -117,7 +117,7 @@ fn prud_bloku(id: &[u8]) -> Option<usize> {
     druh.then_some(cislica(id[0])? * 10 + cislica(id[1])?)
 }
 
-fn kodek_obrazu(meno: [u8; 4]) -> Kodek {
+pub(crate) fn kodek_obrazu(meno: [u8; 4]) -> Kodek {
     match &meno.map(|b| b.to_ascii_uppercase()) {
         b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" | b"3IV2" | b"RMP4" | b"M4S2" | b"SEDG" | b"BLZ0" => {
             Kodek::Mpeg4Cast2

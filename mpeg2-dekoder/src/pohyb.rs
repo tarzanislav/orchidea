@@ -4,7 +4,7 @@
 use crate::obraz::Rovina;
 
 /// Predloha: rovina, prípadne len jej jedno pole.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct Predloha<'a> {
     pub rovina: &'a Rovina,
     /// `Some(0)` = len horné pole, `Some(1)` = dolné
@@ -12,7 +12,7 @@ pub struct Predloha<'a> {
 }
 
 /// Kde blok leží a kam ukazuje vektor (v polbodoch).
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct Blok {
     pub x: usize,
     /// riadok v poli, keď je predlohou pole
@@ -20,18 +20,20 @@ pub struct Blok {
     pub sirka: usize,
     pub vyska: usize,
     pub vektor: [i32; 2],
+    /// medzihodnoty zaokrúhli nadol (len MPEG-4)
+    pub nadol: bool,
 }
 
-/// Spriemeruje so zaokrúhlením nahor.
+/// Priemer; `hore` = 1 zaokrúhli nahor.
 #[inline(always)]
-fn priemer(a: u8, b: u8) -> u8 {
-    ((u16::from(a) + u16::from(b) + 1) >> 1) as u8
+pub fn priemer(a: u8, b: u8, hore: u16) -> u8 {
+    ((u16::from(a) + u16::from(b) + hore) >> 1) as u8
 }
 
 /// Štyri rohy; `a` a `b` sú susedné riadky dlhšie o jeden bod.
 #[inline(always)]
-fn stred(a: &[u8], b: &[u8], x: usize) -> u8 {
-    ((u16::from(a[x]) + u16::from(a[x + 1]) + u16::from(b[x]) + u16::from(b[x + 1]) + 2) >> 2) as u8
+fn stred(a: &[u8], b: &[u8], x: usize, hore: u16) -> u8 {
+    ((u16::from(a[x]) + u16::from(a[x + 1]) + u16::from(b[x]) + u16::from(b[x + 1]) + 1 + hore) >> 2) as u8
 }
 
 /// Napíše predikciu do `ciel` s krokom riadkov `krok`; `spriemeruj` = druhá predloha k tomu, čo tam už je.
@@ -50,13 +52,13 @@ fn riadky<const N: usize, const M: usize>(
     spriemeruj: bool,
 ) {
     let r = p.rovina;
-    let (od, riadkov, skok) = p.pole.map_or((0, r.vyska, 1), |f| (f, r.vyska / 2, 2));
+    let (od, skok) = p.pole.map_or((0, 1), |f| (f as i32, 2));
     let [vx, vy] = b.vektor;
     let (x, y) = (b.x as i32 + (vx >> 1), b.y as i32 + (vy >> 1));
-    // platný tok mimo obrazu neukazuje, poškodený áno
-    let posledny = riadkov as i32 - 1;
+    // za okrajom sa opakuje krajný bod snímky, aj keď je predlohou pole. V MPEG-2 tam ukáže len poškodený tok
+    let posledny = r.vyska as i32 - 1;
     let riadok = |i: i32| -> [u8; M] {
-        let zaciatok = (od + skok * (y + i).clamp(0, posledny) as usize) * r.sirka;
+        let zaciatok = (od + skok * (y + i)).clamp(0, posledny) as usize * r.sirka;
         let z = &r.v[zaciatok..zaciatok + r.sirka];
         let v_obraze = usize::try_from(x).ok().and_then(|x| z.get(x..)?.first_chunk::<M>());
         match v_obraze {
@@ -64,17 +66,18 @@ fn riadky<const N: usize, const M: usize>(
             None => std::array::from_fn(|j| z[(x + j as i32).clamp(0, r.sirka as i32 - 1) as usize]),
         }
     };
+    let hore = u16::from(!b.nadol);
     let mut nad = riadok(0);
     for (i, c) in ciel.chunks_mut(krok).take(b.vyska).enumerate() {
         let pod = if vy & 1 == 1 || i + 1 < b.vyska { riadok(i as i32 + 1) } else { nad };
         let nove: [u8; N] = match (vx & 1, vy & 1) {
             (0, 0) => std::array::from_fn(|x| nad[x]),
-            (1, 0) => std::array::from_fn(|x| priemer(nad[x], nad[x + 1])),
-            (0, _) => std::array::from_fn(|x| priemer(nad[x], pod[x])),
-            _ => std::array::from_fn(|x| stred(&nad, &pod, x)),
+            (1, 0) => std::array::from_fn(|x| priemer(nad[x], nad[x + 1], hore)),
+            (0, _) => std::array::from_fn(|x| priemer(nad[x], pod[x], hore)),
+            _ => std::array::from_fn(|x| stred(&nad, &pod, x, hore)),
         };
         if let Some(c) = c.first_chunk_mut::<N>() {
-            *c = if spriemeruj { std::array::from_fn(|x| priemer(c[x], nove[x])) } else { nove };
+            *c = if spriemeruj { std::array::from_fn(|x| priemer(c[x], nove[x], 1)) } else { nove };
         }
         nad = pod;
     }
@@ -90,7 +93,7 @@ mod skusky {
         let r = Rovina { v, sirka: 32, vyska: 32 };
         let daj = |pole, vektor| {
             let mut c = [0; 64];
-            let b = Blok { x: 8, y: 8, sirka: 8, vyska: 8, vektor };
+            let b = Blok { x: 8, y: 8, sirka: 8, vyska: 8, vektor, nadol: false };
             predikuj(Predloha { rovina: &r, pole }, b, &mut c, 8, false);
             (c[0], c[7], c[56])
         };
@@ -106,7 +109,7 @@ mod skusky {
         let mut c = [100; 64];
         predikuj(
             Predloha { rovina: &r, pole: None },
-            Blok { x: 8, y: 8, sirka: 8, vyska: 8, vektor: [0, 0] },
+            Blok { x: 8, y: 8, sirka: 8, vyska: 8, vektor: [0, 0], nadol: false },
             &mut c,
             8,
             true,

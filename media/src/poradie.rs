@@ -1,4 +1,5 @@
-//! **Časy obrazov v poradí zobrazenia** pre súbory, kde má obraz len poradové číslo v toku (AVI).
+//! **Časy obrazov v poradí zobrazenia** pre súbory, kde má obraz len poradie alebo čas v toku (AVI a staré MKV
+//! prevedené z AVI).
 //!
 //! - MPEG-4 časť 2, MPEG-1 a MPEG-2: obraz B sa zobrazí hneď, obraz I alebo P až tesne pred ďalším takým.
 //! - DivX niekedy uloží dva obrazy do jedného bloku a za ne prázdny (packed bitstream), tu sa rozdelia.
@@ -22,7 +23,7 @@ enum Druh {
     Prazdny,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Poradie {
     kodek: Kodek,
     /// dva obrazy v jednom bloku
@@ -32,7 +33,7 @@ pub(crate) struct Poradie {
     h264: H264,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct H264 {
     udaje: Option<PoradieH264>,
     /// obraz, od ktorého sa ráta: číslo jeho bloku a poradie zobrazenia; a poradie predošlého obrazu
@@ -123,6 +124,55 @@ impl Poradie {
     }
 }
 
+/// To isté pre súbor, ktorý má pri každom bloku čas: obraz dostane čas toho bloku, na mieste ktorého sa zobrazí.
+#[derive(Debug, Clone)]
+pub(crate) struct PodlaCasu {
+    poradie: Poradie,
+    /// číslo ďalšieho bloku a časy posledných blokov
+    dalsi: i64,
+    casy: VecDeque<i64>,
+}
+
+impl PodlaCasu {
+    pub fn pre(kodek: &Kodek) -> Option<PodlaCasu> {
+        Poradie::pre(kodek).map(|poradie| PodlaCasu { poradie, dalsi: 0, casy: VecDeque::new() })
+    }
+
+    pub fn vynuluj(&mut self) {
+        self.poradie.vynuluj();
+        self.casy.clear();
+    }
+
+    pub fn pridaj(&mut self, p: Paket, von: &mut VecDeque<Paket>) {
+        let predosly = self.casy.back().copied().unwrap_or(0);
+        self.casy.push_back(p.pts.unwrap_or(predosly));
+        if self.casy.len() > 64 {
+            self.casy.pop_front();
+        }
+        let vzor = Paket { data: Vec::new(), dts: p.pts, pts: None, ..p };
+        let mut nove = VecDeque::new();
+        self.poradie.pridaj(&p.data, self.dalsi, &vzor, &mut nove);
+        self.dalsi += 1;
+        self.s_casom(nove, von);
+    }
+
+    /// Koniec súboru.
+    pub fn uzavri(&mut self, von: &mut VecDeque<Paket>) {
+        let mut nove = VecDeque::new();
+        self.poradie.uzavri(self.dalsi, &mut nove);
+        self.s_casom(nove, von);
+    }
+
+    fn s_casom(&self, nove: VecDeque<Paket>, von: &mut VecDeque<Paket>) {
+        let prvy = self.dalsi - self.casy.len() as i64;
+        von.extend(nove.into_iter().map(|mut p| {
+            let i = usize::try_from(p.pts.unwrap_or(0) - prvy).ok();
+            p.pts = i.and_then(|i| self.casy.get(i)).copied().or(p.dts);
+            p
+        }));
+    }
+}
+
 impl H264 {
     fn cas(&mut self, d: &[u8], n: i64) -> i64 {
         let mut rez = None;
@@ -169,6 +219,26 @@ mod skusky {
         }
         o.uzavri(bloky.len() as i64, &mut von);
         von.iter().map(|p| (p.pts.unwrap(), p.data.len())).collect()
+    }
+
+    #[test]
+    fn podla_casu_blokov() {
+        // I0 P3 B1 B2 P4 s nerovnomernými časmi v poradí toku
+        let casy = [0, 40, 83, 120, 170];
+        let bloky = [vop(0, 100), vop(1, 90), vop(2, 10), vop(2, 11), vop(1, 80)];
+        let mut o = PodlaCasu::pre(&Kodek::Mpeg4Cast2).unwrap();
+        let mut von = VecDeque::new();
+        for _ in 0..2 {
+            for (t, d) in casy.iter().zip(&bloky) {
+                o.pridaj(Paket { pts: Some(*t), data: d.clone(), ..Paket::default() }, &mut von);
+            }
+            o.uzavri(&mut von);
+            let nase: Vec<_> =
+                von.drain(..).map(|p| (p.pts.unwrap(), p.dts.unwrap(), p.data.len())).collect();
+            assert_eq!(nase, [(0, 0, 105), (120, 40, 95), (40, 83, 15), (83, 120, 16), (170, 170, 85)]);
+            o.vynuluj();
+        }
+        assert!(PodlaCasu::pre(&Kodek::Vp8).is_none());
     }
 
     #[test]

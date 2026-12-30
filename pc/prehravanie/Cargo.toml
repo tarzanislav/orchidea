@@ -26,6 +26,7 @@ orchidea-h264 = { path = "../../h264" }
 orchidea-h264-dekoder = { path = "../../h264-dekoder" }
 orchidea-hevc = { path = "../../hevc" }
 orchidea-mpeg2-dekoder = { path = "../../mpeg2-dekoder" }
+orchidea-mpeg4-dekoder = { path = "../../mpeg4-dekoder" }
 # vyrovnanie hlasitosti a obmedzovač, spoločné s LÝROU
 lyra-ladenie = { path = "../../lyra/ladenie" }
 

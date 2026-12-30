@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! **Dekódovanie procesorom** vlastnými dekodérmi: H.264, keď to grafická karta nevie alebo jej ovládač chýba,
-//! a MPEG-2 s MPEG-1 vždy, lebo je to pre procesor málo práce (1080i asi 7 ms na snímku).
+//! a MPEG-2, MPEG-1 a MPEG-4 časť 2 (DivX, Xvid) vždy, lebo je to pre procesor málo práce (MPEG-2 1080i asi 7 ms na
+//! snímku).
 //!
 //! HEVC tu nie je: softvérový dekodér HEVC má v projekte výnimku len pre krabičky (R214).
 
@@ -12,6 +13,7 @@ use orchidea_h264_dekoder::{Dekoder, Obraz};
 use orchidea_hevc::nal::jednotky_annex_b;
 use orchidea_hevc::{PopisObrazu, rbsp};
 use orchidea_mpeg2_dekoder as mpeg2;
+use orchidea_mpeg4_dekoder as mpeg4;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Koľko hotových snímok smie naraz čakať na zobrazenie.
@@ -150,13 +152,50 @@ impl Dekodovac for SoftverH264 {
 }
 
 /// MPEG-2 a MPEG-1: staršie stanice, DVD a súbory MPG.
+pub type SoftverMpeg2 = SoftverStarsi<mpeg2::Dekoder>;
+/// MPEG-4 časť 2: súbory AVI s obrazom DivX a Xvid.
+pub type SoftverMpeg4 = SoftverStarsi<mpeg4::Dekoder>;
+
+/// Čo majú dekodéry MPEG-2 a MPEG-4 spoločné.
+pub trait StarsiDekoder: Default {
+    fn paket(&mut self, d: &[u8], id: u64) -> Result<Vec<mpeg2::Obraz>, String>;
+    fn koniec(&mut self) -> Vec<mpeg2::Obraz>;
+    fn preskakuj_b(&mut self, ano: bool);
+    fn skryte(&mut self) -> Vec<u64>;
+    fn reset(&mut self);
+}
+
+macro_rules! starsi {
+    ($d:ty) => {
+        impl StarsiDekoder for $d {
+            fn paket(&mut self, d: &[u8], id: u64) -> Result<Vec<mpeg2::Obraz>, String> {
+                self.paket(d, id)
+            }
+            fn koniec(&mut self) -> Vec<mpeg2::Obraz> {
+                self.koniec()
+            }
+            fn preskakuj_b(&mut self, ano: bool) {
+                self.preskakuj_b(ano);
+            }
+            fn skryte(&mut self) -> Vec<u64> {
+                self.skryte()
+            }
+            fn reset(&mut self) {
+                self.reset();
+            }
+        }
+    };
+}
+starsi!(mpeg2::Dekoder);
+starsi!(mpeg4::Dekoder);
+
 #[derive(Default)]
-pub struct SoftverMpeg2 {
-    dekoder: mpeg2::Dekoder,
+pub struct SoftverStarsi<D> {
+    dekoder: D,
     zasoba: Arc<Zasoba>,
 }
 
-impl SoftverMpeg2 {
+impl<D> SoftverStarsi<D> {
     fn vydaj(&self, obrazy: Vec<mpeg2::Obraz>, von: &mut Vec<(u64, SnimkaPamate)>) {
         for o in obrazy {
             let s =
@@ -168,7 +207,7 @@ impl SoftverMpeg2 {
     }
 }
 
-impl Dekodovac for SoftverMpeg2 {
+impl<D: StarsiDekoder> Dekodovac for SoftverStarsi<D> {
     type Snimka = SnimkaPamate;
 
     fn volno(&self) -> bool {

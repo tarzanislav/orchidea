@@ -452,6 +452,7 @@ AVI_CASY = [
     ("libx264", "-bf 3 -flags +ilme+ildct -x264opts tff=1:b-pyramid=2"),
     ("libx264", "-bf 5 -b_strategy 2 -x264opts open-gop=1"),
     ("mpeg4", "-bf 2"),
+    ("mpeg4", "-bf 2 -vtag XVID"),
     ("mpeg2video", "-bf 2"),
     ("mpeg2video", "-bf 2 -flags +ilme+ildct"),
 ]
@@ -472,6 +473,12 @@ def avi_casy():
         if len(casy) < 2:
             continue
         mkv, avi = casy
+        # AVI prevedené do Matrosky má časy v poradí toku (V_MS/VFW/FOURCC), čítačka ich musí prerovnať rovnako
+        prevedene = os.path.join(PRAC, f"avi_casy_{i}_prevedene.mkv")
+        if koder == "mpeg4" and shutil.which("mkvmerge"):
+            subprocess.run(["mkvmerge", "-q", "-o", prevedene, cesta], check=True)
+            if [p["pts"] for p in nas(prevedene)[0]] != mkv:
+                CHYBY.append(f"časy AVI {koder} {volby}: po prevode do Matrosky sú iné")
         ine = [(j, a, round(m / 40)) for j, (m, a) in enumerate(zip(mkv, avi)) if a != round(m / 40)]
         sedi = not ine and len(mkv) == len(avi) == 150
         if not sedi:
