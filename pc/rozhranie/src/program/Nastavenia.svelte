@@ -13,7 +13,9 @@
   let tmdb = $state(''), histra = $state(''), adresa = $state('')
   const jazyky = $derived(n ? n.jazyky.split(/[ ,]+/).filter(Boolean) : [])
   async function nacitaj() { n = await prikaz<Nastavenia>('nastavenia') }
-  onMount(() => void nacitaj())
+  /* Okno zberača meraní sa ponúka len na počítači, kde je zberač nastavený. */
+  let zberac = $state(false)
+  onMount(() => { void nacitaj(); prikaz<boolean>('zberac').then((je) => (zberac = je), () => {}) })
   /* Priečinok z dialógu Windows a overenie kľúča prídu ako udalosť. */
   $effect(() => { void app.stahovanie?.priecinok; void app.stav; void nacitaj() })
   async function nastav(kluc: string, hodnota: string | number | boolean) {
@@ -86,6 +88,11 @@
       <label class="riadok"><span><b>Seriály</b>{#if n.kinovna.serialov}<small class="cisla">v Kinovni {n.kinovna.serialov.toLocaleString('sk')}</small>{/if}</span><input type="checkbox" role="switch" checked={n.kinovna_serialy} onchange={(e) => nastav('kinovna_serialy', e.currentTarget.checked)} /></label>{/if}
     </section>
     {#if n.vymena}<div class="ine"><InePocitace v={n.vymena} zmena={nacitaj} /></div>{/if}
+    {#if zberac && !test}
+    <section><h2>Zberač meraní</h2>
+      <div class="riadok"><span><b>Stav krabičiek a merania</b><small>Otvorí sa vo vlastnom okne</small></span><button class="tl" onclick={() => urob('zberac', { urob: 'otvor' })}><Ikona meno="okno" v={18} />Otvoriť okno zberača</button></div>
+    </section>
+    {/if}
     <section><h2>Testovací režim</h2>
       <label class="riadok"><span><b>Vymyslené údaje namiesto tvojich</b><small>{test ? 'Zapnutý. Po vypnutí uvidíš svoje stanice a filmy presne tak, ako predtým.' : 'Na vyskúšanie programu. Tvoje IPTV, sťahovanie aj prenos medzi počítačmi sa odpoja, nič sa nezmaže. Rozrobené sťahovania sa pozastavia.'}</small></span><input type="checkbox" role="switch" checked={test} disabled={prepina} onchange={async (e) => { const ano = e.currentTarget.checked; prepina = true; await testovaciRezim(ano); prepina = false }} /></label>
     </section>

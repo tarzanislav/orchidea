@@ -30,6 +30,12 @@ Obraz kreslí motor **pod** stránkou. Kde má byť, hlási jediné miesto, `src
 Živej TV, roh, editor orezania), a na tom mieste sa stránka vyreže (`src/komponenty/vyrez.ts`, `Kostra`). Nová stránka
 s obrazom si pridá miesto tam, sama príkaz `plocha` neposiela.
 
+**Okno zberača meraní** (`src/zberac/`, `zberac.html`) je druhé okno toho istého programu (`ORCHIDEA.exe --zberac`)
+s vlastnou hlavičkou a kartami podľa schváleného návrhu. Zostavuje ho `vite.zberac.config.ts`, spoločné má farby, písma
+a tlačidlá okna; údaje mu dáva `aplikacia/zberac-okno`. Na počítači, kde zberač nie je nastavený, sa nikde neponúka.
+Skúšanie s vymyslenými údajmi: `cargo run -p orchidea-zberac-okno --features ukazky --example zberac_server` a adresa
+`http://127.0.0.1:8792/zberac.html?scena=bezny` (tiež `pokoj`, `prazdne`, `bezspojenia`, `nebezi`).
+
 ## Pravidlá
 
 - Mená súborov sa nesmú líšiť len veľkosťou písmen (`Ziva.svelte` a `ziva.svelte.ts`): Windows ich nerozlíši. Stráži to
