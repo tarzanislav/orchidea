@@ -111,7 +111,7 @@ fn prepne_a_vrati_sa() {
     cakaj(filmy, &|o| o.contains("Prvý film"));
     ok(r#"{"prikaz":"oblubena","stanica":"x42"}"#);
     ok(r#"{"prikaz":"vod_oznac","kluc":"f501","co":"pozrete","ano":true}"#);
-    let hral = h.otvor(r#"{"druh":"film","kluc":"f502"}"#.into()).unwrap();
+    let hral = h.otvor(r#"{"druh":"film","kluc":"f502"}"#.into(), &|| true).unwrap();
     // nech dobehne, čo má pracovník rozrobené
     std::thread::sleep(Duration::from_millis(700));
 
@@ -138,7 +138,12 @@ fn prepne_a_vrati_sa() {
     ] {
         assert!(most(t).zapis().contains("V testovacom režime"), "{t}");
     }
-    assert!(h.otvor(r#"{"druh":"stanica","kluc":"x1"}"#.into()).unwrap_err().text.contains("neprehráva"));
+    assert!(
+        h.otvor(r#"{"druh":"stanica","kluc":"x1"}"#.into(), &|| true)
+            .unwrap_err()
+            .text
+            .contains("neprehráva")
+    );
     // film, ktorý hral pred prepnutím, svoje miesto do nového režimu nezapíše
     hral.pozeranie.miesto(900_000, Some(5_400_000), Chvila::Stoji);
     ok(r#"{"prikaz":"testovaci_rezim","ano":true}"#);

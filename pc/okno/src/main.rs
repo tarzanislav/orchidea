@@ -215,9 +215,9 @@ fn priprav(app: &AppHandle, samotest: Option<Samotest>) -> Result<(), Box<dyn Er
         prikazov: AtomicU32::new(0),
     });
     let okno = otvor(app, priecinok.join("okno.txt"))?;
-    let otvor_dielo = move |co: String| match film.clone() {
+    let otvor_dielo = move |co: String, plati: &dyn Fn() -> bool| match film.clone() {
         Some(f) if co.contains(samotest::DIELO) => Ok(Dielo::zo_suboru(f)),
-        _ => h.otvor(co),
+        _ => h.otvor(co, plati),
     };
     let obraz = Obraz::novy(&okno, &priecinok);
     // Nastavenia Windows sa otvárajú z vlákna okna

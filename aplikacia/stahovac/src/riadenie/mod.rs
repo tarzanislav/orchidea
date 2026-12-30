@@ -19,6 +19,7 @@
 mod akcie;
 mod filmy;
 mod karty;
+mod kinovna;
 mod most;
 pub mod pc;
 mod prave_bezi;
@@ -268,6 +269,8 @@ pub struct Riadenie {
     stiahnute_ulohy: std::collections::HashSet<u64>,
     stiahnute_prehladane: bool,
     v_kinovni: crate::kinovna::Hladac,
+    /// karta Kinovne pre nové rozhranie
+    karta_kinovny: kinovna::KartaKinovny,
     stav_vecernice_kedy: Option<std::time::Instant>,
     /// hlásenie nad obrazovkou (zmizne pri ďalšom klávese)
     hlasenie: Option<String>,
@@ -503,6 +506,7 @@ impl Riadenie {
             kinovna,
             karty,
             v_kinovni: crate::kinovna::Hladac::default(),
+            karta_kinovny: kinovna::KartaKinovny::default(),
             stav_vecernice_kedy: None,
             priecinok: p.priecinok,
             nastavenia,
@@ -596,7 +600,8 @@ impl Riadenie {
     /// Zatvorenie okna – sťahovanie sa zastaví (stav ostane na pokračovanie).
     pub fn pri_zatvoreni(&mut self) {
         self.rad.zastav_a_cakaj(std::time::Duration::from_secs(3));
-        self.kinovna.ukonci(std::time::Duration::from_millis(500));
+        // miesto v práve zatvorenom filme sa ešte pošle serveru
+        self.kinovna.ukonci(std::time::Duration::from_millis(1500));
         self.stiahnute.zrus();
         let teraz = self.teraz();
         // čo sa pošle na server, musí byť skôr na disku
@@ -799,6 +804,9 @@ impl Riadenie {
             self.zmena = true;
         }
         self.zmena |= self.kinovna.vezmi_zmenu();
+        if let Some(t) = self.kinovna.vezmi_oznam() {
+            self.hlas(t);
+        }
         self.zmena |= self.karty.vezmi_zmenu();
         self.dopln_stiahnute();
         self.zmena |= self.stiahnute.vezmi_zmenu();

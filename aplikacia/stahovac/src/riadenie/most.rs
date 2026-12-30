@@ -291,15 +291,7 @@ impl Riadenie {
                 self.pracovnik.poziadaj(Poziadavka::OpravSubory(self.nastavenia.priecinok.clone()));
                 Ok(Json::Null)
             }
-            "kinovna_sparuj" => self.kinovna.sparuj(&text("adresa")).map(|()| Json::Null),
-            "kinovna_zrus" => {
-                self.kinovna.zrus_parovanie();
-                Ok(Json::Null)
-            }
-            "kinovna_odhlas" => {
-                self.kinovna.odhlas();
-                Ok(Json::Null)
-            }
+            p if p.starts_with("kn_") || p.starts_with("kinovna_") => self.prikaz_kinovny(p, j),
             "vymena" => self.prikaz_vymeny(&text("urob"), &text("a"), &text("b")),
             "nastavenia" => Ok(self.most_nastavenia()),
             "vynechana_zrus" => {
@@ -357,6 +349,7 @@ impl Riadenie {
             ("dalsi_sam", self.nastavenia.dalsi_sam.into()),
             ("titulky_velkost", self.nastavenia.titulky_velkost.into()),
             ("vod", (self.ucet.is_some() && self.ma_vod()).into()),
+            ("kinovna", self.kinovna.stav().sparovana.into()),
             ("testovaci", self.testovaci.into()),
             // zoznam z Večernice sa zmenil: rozhranie si stanice načíta znova
             (
@@ -829,19 +822,6 @@ impl Riadenie {
             ("titulky_kedy", n.titulky_kedy.slovo().into()),
             ("hdr_obrazovka", n.hdr_obrazovka.into()),
             ("vymena", self.most_vymena()),
-        ])
-    }
-
-    fn most_kinovna(&self) -> Json {
-        let k = self.kinovna.stav();
-        obj(vec![
-            ("server", volitelny(k.server.as_deref())),
-            ("sparovana", k.sparovana.into()),
-            ("kod", volitelny(k.kod.as_deref())),
-            ("sprava", volitelny(k.sprava.as_deref())),
-            ("nacitava", k.nacitava.into()),
-            ("filmov", (k.filmov as u64).into()),
-            ("serialov", (k.serialov as u64).into()),
         ])
     }
 

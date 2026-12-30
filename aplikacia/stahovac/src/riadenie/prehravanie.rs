@@ -41,7 +41,7 @@ pub(super) struct Popis {
     pub co: Polozka,
 }
 
-fn podnazov_dielu(seria: u32, cislo: Option<u32>, meno: &str) -> Option<String> {
+pub(super) fn podnazov_dielu(seria: u32, cislo: Option<u32>, meno: &str) -> Option<String> {
     let cislo = cislo.map(|c| format!("{seria}. séria, {c}. diel"));
     let meno = Some(meno.trim().to_string()).filter(|m| !m.is_empty());
     let casti: Vec<String> = [cislo, meno].into_iter().flatten().collect();
@@ -116,6 +116,7 @@ impl Riadenie {
                 let ano = |k: &str| j.kluc(k).and_then(Json::logicka) == Some(true);
                 self.subor_na_prehratie(id, ano("novy"), ano("strih"), hlas)
             }
+            "kn_film" | "kn_diel" => self.kinovna_na_prehratie(&j),
             _ => Err("Toto zatiaľ program prehrať nevie.".into()),
         }
     }
@@ -202,7 +203,10 @@ impl Riadenie {
             na_hdr: self.nastavenia.hdr_obrazovka,
             predosly: None,
             dalsi: None,
-            pozeranie: Pozeranie { co, hlas: hlas.clone(), zrus },
+            uvod: None,
+            zaver: None,
+            pozeranie: Pozeranie { co, hlas: hlas.clone(), zrus, titulky: None },
+            priprav: None,
         })
     }
 
@@ -300,7 +304,10 @@ impl Riadenie {
             na_hdr: self.nastavenia.hdr_obrazovka,
             predosly: None,
             dalsi: None,
-            pozeranie: Pozeranie { co: p.co, hlas: hlas.clone(), zrus },
+            uvod: None,
+            zaver: None,
+            pozeranie: Pozeranie { co: p.co, hlas: hlas.clone(), zrus, titulky: None },
+            priprav: None,
         }
     }
 

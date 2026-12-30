@@ -31,13 +31,13 @@ const OTVORENIE: Duration = Duration::from_secs(60);
 const PRVY_OBRAZ: Duration = Duration::from_secs(10);
 const KROK: Duration = Duration::from_millis(20);
 
-const ZRUSENE: &str = "Prehrávanie je zrušené.";
+pub(crate) const ZRUSENE: &str = "Prehrávanie je zrušené.";
 const OBSADENY: &str = "Účet je práve obsadený sťahovaním. Skús to o chvíľu znova.";
 
 type Kontajnerik = Box<dyn Kontajner>;
 
 /// Overenie servera pre `https://`.
-fn overenie(adresa: &str) -> Option<Arc<dyn Overovac + Send + Sync>> {
+pub(crate) fn overenie(adresa: &str) -> Option<Arc<dyn Overovac + Send + Sync>> {
     let https = adresa.get(..6).is_some_and(|a| a.eq_ignore_ascii_case("https:"));
     https.then(|| Arc::new(Overenie::mozilla(crate::system::teraz()).0) as _)
 }
@@ -131,6 +131,23 @@ fn veta(chyba: &str, co: Co) -> ChybaZdroja {
     ChybaZdroja { text: t.into(), znova }
 }
 
+/// Počká, kým sa zdroj otvorí alebo človek skončí.
+pub(crate) fn pockaj(o: &mut Otvaranie, zrus: &AtomicBool) -> Result<Kontajnerik, String> {
+    let od = Instant::now();
+    loop {
+        if let Some(r) = o.hotove() {
+            return r.map(|k| Box::new(k) as Kontajnerik).map_err(|e| e.to_string());
+        }
+        if zrus.load(Ordering::SeqCst) {
+            return Err(ZRUSENE.into());
+        }
+        if od.elapsed() >= OTVORENIE {
+            return Err(format!("otvorenie trvá dlhšie ako {} s", OTVORENIE.as_secs()));
+        }
+        std::thread::sleep(KROK);
+    }
+}
+
 /// Spoločné pre každé otvorenie jedného diela.
 pub(crate) struct Otvarac {
     ucet: Arc<Vyhradenie>,
@@ -156,19 +173,7 @@ impl Otvarac {
     }
 
     fn pockaj(&self, mut o: Otvaranie) -> Result<Kontajnerik, String> {
-        let od = Instant::now();
-        loop {
-            if let Some(r) = o.hotove() {
-                return r.map(|k| Box::new(k) as Kontajnerik).map_err(|e| e.to_string());
-            }
-            if self.zrusene() {
-                return Err(ZRUSENE.into());
-            }
-            if od.elapsed() >= OTVORENIE {
-                return Err(format!("otvorenie trvá dlhšie ako {} s", OTVORENIE.as_secs()));
-            }
-            std::thread::sleep(KROK);
-        }
+        pockaj(&mut o, &self.zrus)
     }
 
     /// Ktoré vydanie HLS si človek vybral.

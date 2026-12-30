@@ -1,37 +1,48 @@
-//! **Kinovna v TV programe:** ktoré relácie už divák na svojom serveri má. Vlákno na pozadí drží spárovanie
-//! a zoznam titulov ([`lyra_s3::ZoznamTitulov`] – celý raz, potom jedna požiadavka denne, vypnuté nič), porovnanie
-//! s TV programom je celé v tomto počítači ([`Hladac`]).
+//! **Kinovna:** súkromný server s filmami a seriálmi, ku ktorému má divák účet. Jeden zoznam titulov
+//! ([`lyra_s3::ZoznamTitulov`] – celý raz, potom jedna požiadavka denne) slúži značkám „Máš v Kinovni“ v TV programe
+//! aj karte Kinovne; prezeranie, hľadanie a filtre sú z neho celé v tomto počítači.
 //!
-//! Adresa servera a tokeny sú v tajných údajoch ([`crate::tajne`]), zoznam titulov v pamäti programu
-//! (`pamat/kinovna-tituly.txt`). Do denníka ani hlásení nejdú názvy titulov, adresa ani tokeny.
+//! - [`vlakno`] – jediný klient servera, povely vybavuje po jednom; podrobnosti sa pýtajú až po otvorení titulu a ostanú
+//!   na disku ([`pamat`]),
+//! - [`strazca`] – počty požiadaviek, denné stropy a odstup po odmietnutí,
+//! - [`obrazky`] – plagáty toho, čo je vidieť, najviac dve spojenia,
+//! - [`karta`] – čo program o Kinovni vie, [`vyber`] – prezeranie knižnice, [`znacky`] – porovnanie s TV programom,
+//! - [`film`] – dielo pre prehrávač a hlásenie miesta serveru.
+//!
+//! Adresa servera a tokeny sú v tajných údajoch ([`crate::tajne`]), ostatné v priečinku `pamat` programu. Do denníka ani
+//! hlásení nejdú názvy titulov, adresa ani tokeny.
+
+pub mod film;
+pub mod karta;
+mod kluc;
+mod obrazky;
+mod pamat;
+mod strazca;
+mod vlakno;
+pub mod vyber;
+mod znacky;
 
 use crate::tajne::UloziskoTajnych;
-use lyra_s3::typy::{rozober_json, tokeny_json, tokeny_z_json};
-use lyra_s3::{
-    Chyba, Klient, KrokTitulov, StavParovania, Tokeny, UlozenieTokenov, ZapnuteTituly, ZoznamTitulov,
-};
-use orchidea_siet::x509::Overenie;
-use orchidea_tvprogram::text::kluc_nazvu;
-use orchidea_tvprogram::{DruhTitulu, Index, Relacia, Titul};
-use std::collections::HashSet;
-use std::io;
+use karta::{Co, Karta, Znacka};
+pub use kluc::Kluc;
+use lyra_s3::ZapnuteTituly;
+use obrazky::{Obrazky, Okolie};
+pub use obrazky::{Tvar, ZiadostObrazka};
+use orchidea_media::json::Json;
+use orchidea_tvprogram::Titul;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::path::Path;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use strazca::Strazca;
+pub use vlakno::UpravaZoznamu;
+use vlakno::{Povel, Vlakno};
+pub use znacky::Hladac;
 
-const TAJNA_ADRESA: &str = "adresa-kinovna";
-const TAJNY_TOKEN: &str = "token-kinovna";
 /// Zoznam titulov v priečinku `pamat`.
 pub const SUBOR: &str = "kinovna-tituly.txt";
-/// Meno zariadenia, ktoré divák uvidí na serveri pri potvrdení kódu.
-const MENO_ZARIADENIA: &str = "ORCHIDEA (Windows)";
-/// Klient sa po hodine vytvorí nanovo (platnosť certifikátov sa posudzuje podľa času vzniku).
-const OBNOVA_KLIENTA: Duration = Duration::from_secs(3600);
-/// Počas prvého načítania sa značky doplnia po toľkých stranách.
-const UKAZAT_PO: u32 = 5;
 
 /// Čo o Kinovni vidí riadenie.
 #[derive(Clone, Default)]
@@ -39,8 +50,9 @@ pub struct StavKinovny {
     /// meno servera bez cesty (len na obrazovku)
     pub server: Option<String>,
     pub sparovana: bool,
-    /// kód na potvrdenie na serveri
+    /// kód na potvrdenie na serveri a dokedy platí (UTC s)
     pub kod: Option<String>,
+    pub kod_do: i64,
     pub sprava: Option<String>,
     pub nacitava: bool,
     pub filmov: usize,
@@ -56,22 +68,20 @@ impl std::fmt::Debug for StavKinovny {
     }
 }
 
-enum Povel {
-    Sparuj(String),
-    ZrusParovanie,
-    Odhlas,
-    Zapnute(ZapnuteTituly),
-}
-
+/// Spoločné pre riadenie a vlákno.
+#[derive(Default)]
 struct Spolocne {
     stav: StavKinovny,
+    karta: Karta,
     zmena: bool,
 }
 
 /// Bežiaca Kinovna. Zánik vlákno ukončí a rozpracovaný zoznam uloží.
 pub struct Kinovna {
-    posli: Option<Sender<Povel>>,
+    posli: Sender<Povel>,
     spolocne: Arc<Mutex<Spolocne>>,
+    strazca: Arc<Strazca>,
+    obrazky: Arc<Obrazky>,
     vlakno: Option<JoinHandle<()>>,
 }
 
@@ -88,38 +98,59 @@ impl Kinovna {
         zapnute: ZapnuteTituly,
         zobud: Arc<dyn Fn() + Send + Sync>,
     ) -> Kinovna {
-        let spolocne = Arc::new(Mutex::new(Spolocne { stav: StavKinovny::default(), zmena: false }));
+        let spolocne = Arc::<Mutex<Spolocne>>::default();
         let (posli, prijmi) = channel();
-        let mut v = Vlakno {
-            priecinok: priecinok.to_path_buf(),
+        let pamat = priecinok.join("pamat");
+        let strazca = Strazca::novy(pamat.join(strazca::SUBOR));
+        let (s, z, p) = (spolocne.clone(), zobud.clone(), posli.clone());
+        let okolie = Okolie {
+            strazca: strazca.clone(),
+            hotovo: Arc::new(move || {
+                s.lock().unwrap_or_else(PoisonError::into_inner).zmena = true;
+                z();
+            }),
+            treba_pristup: Arc::new(move |odmietnuty| drop(p.send(Povel::Pristup(odmietnuty)))),
+        };
+        let obrazky = Arc::new(Obrazky::spusti(&pamat, &okolie));
+        let v = Vlakno::nove(
+            priecinok.to_path_buf(),
             tajne,
             zapnute,
             zobud,
-            spolocne: spolocne.clone(),
-            adresa: None,
-            klient: None,
-            zoznam: ZoznamTitulov::novy(""),
-            parovanie: None,
-            stran: 0,
-        };
-        v.nacitaj();
+            spolocne.clone(),
+            strazca.clone(),
+            obrazky.clone(),
+        );
         let vlakno = std::thread::Builder::new().name("kinovna".into()).spawn(move || v.bez(&prijmi)).ok();
-        Kinovna { posli: Some(posli), spolocne, vlakno }
+        Kinovna { posli, spolocne, strazca, obrazky, vlakno }
     }
 
     fn povel(&self, p: Povel) {
-        if let Some(s) = &self.posli {
-            let _ = s.send(p);
-        }
+        let _ = self.posli.send(p);
     }
 
     pub fn stav(&self) -> StavKinovny {
         self.spolocne.lock().unwrap_or_else(PoisonError::into_inner).stav.clone()
     }
 
+    /// Čo o Kinovni program vie; volaný nesmie čakať.
+    pub fn karta<R>(&self, f: impl FnOnce(&Karta) -> R) -> R {
+        f(&self.spolocne.lock().unwrap_or_else(PoisonError::into_inner).karta)
+    }
+
     /// Zmenilo sa niečo od posledného opýtania?
     pub fn vezmi_zmenu(&self) -> bool {
         std::mem::take(&mut self.spolocne.lock().unwrap_or_else(PoisonError::into_inner).zmena)
+    }
+
+    /// Veta pre človeka, ktorú ešte nevidel.
+    pub fn vezmi_oznam(&self) -> Option<String> {
+        self.spolocne.lock().unwrap_or_else(PoisonError::into_inner).karta.oznam.take()
+    }
+
+    /// Počty dnešných požiadaviek na server podľa druhu.
+    pub fn poziadavky(&self) -> Json {
+        self.strazca.json()
     }
 
     /// Vypýta kód na spárovanie; doterajší server platí, kým divák nový nepotvrdí.
@@ -140,16 +171,85 @@ impl Kinovna {
         self.povel(Povel::Zapnute(z));
     }
 
-    /// Ukončí vlákno; na požiadavku, ktorá práve beží, počká najviac `najdlhsie`.
+    /// Človek otvoril kartu; od tejto chvíle sa zoznam obnovuje celý, aj keď sú značky vypnuté.
+    pub fn otvorena_karta(&self) {
+        self.povel(Povel::Karta);
+    }
+
+    /// Vypýta údaj, ak ho karta nemá alebo je starý; `znova` = človek chce čerstvý. Vráti, či sa pýta.
+    pub fn ziadaj(&self, co: Co, znova: bool) -> bool {
+        let teraz = crate::system::teraz();
+        let ziada = {
+            let mut s = self.spolocne.lock().unwrap_or_else(PoisonError::into_inner);
+            s.stav.sparovana && s.karta.ziada(&co, teraz, znova)
+        };
+        if ziada {
+            self.povel(Povel::Nacitaj(co, znova));
+        }
+        ziada
+    }
+
+    /// Označenie platí hneď; keď ho server neprijme, vráti sa a človek dostane vetu.
+    pub fn oznac(&self, id: &str, co: Znacka, ano: bool) {
+        let predtym = {
+            let mut s = self.spolocne.lock().unwrap_or_else(PoisonError::into_inner);
+            let predtym = s.karta.udaje(id).cloned();
+            s.karta.oznac(id, co, ano);
+            s.zmena = true;
+            predtym
+        };
+        self.povel(Povel::Oznac { id: id.into(), co, ano, predtym });
+    }
+
+    pub fn uprav_zoznam(&self, u: UpravaZoznamu) {
+        self.povel(Povel::Zoznam(u));
+    }
+
+    /// Obrázky, ktoré sú na disku; ostatné sa začnú sťahovať namiesto predošlého zoznamu.
+    pub fn obrazky(&self, v: Vec<(String, ZiadostObrazka)>) -> Vec<(String, Vec<u8>)> {
+        let (mut hotove, mut chybaju) = (Vec::new(), Vec::new());
+        for (id, z) in v {
+            match self.obrazky.z_disku(&z) {
+                Ok(b) => hotove.push((id, b)),
+                Err(_) => chybaju.push(z),
+            }
+        }
+        self.obrazky.nastav(chybaju);
+        hotove
+    }
+
+    /// Jeden obrázok navyše (pozadie podrobností); druhá hodnota = ešte sa načítava.
+    pub fn obrazok(&self, z: &ZiadostObrazka) -> (Option<Vec<u8>>, bool) {
+        if let Ok(b) = self.obrazky.z_disku(z) {
+            return (Some(b), false);
+        }
+        self.obrazky.pridaj(z.clone());
+        (None, self.obrazky.caka(z))
+    }
+
+    /// Spojenie pre prehrávač.
+    pub(crate) fn spojka(&self) -> film::Spojka {
+        film::Spojka::nova(self.posli.clone(), self.strazca.clone())
+    }
+
+    /// Ukončí vlákna; na požiadavku, ktorá práve beží, počká najviac `najdlhsie`. Miesto vo filme sa ešte pošle.
     pub fn ukonci(&mut self, najdlhsie: Duration) {
-        self.posli = None;
-        let od = Instant::now();
-        while self.vlakno.as_ref().is_some_and(|v| !v.is_finished()) && od.elapsed() < najdlhsie {
+        let dokedy = Instant::now() + najdlhsie;
+        self.povel(Povel::Koniec);
+        while self.vlakno.as_ref().is_some_and(|v| !v.is_finished()) && Instant::now() < dokedy {
             std::thread::sleep(Duration::from_millis(10));
         }
         if let Some(v) = self.vlakno.take_if(|v| v.is_finished()) {
             let _ = v.join();
         }
+        self.obrazky.ukonci(dokedy);
+    }
+}
+
+impl Drop for Kinovna {
+    fn drop(&mut self) {
+        self.povel(Povel::Koniec);
+        self.obrazky.ukonci(Instant::now());
     }
 }
 
@@ -180,342 +280,14 @@ fn uprav_adresu(a: &str) -> Result<String, String> {
     Ok(format!("{schema}://{zvysok}"))
 }
 
-/// Tokeny zariadenia v tajných údajoch programu.
-struct TajneTokeny(PathBuf, UloziskoTajnych);
-
-impl UlozenieTokenov for TajneTokeny {
-    fn nacitaj(&mut self) -> io::Result<Option<Tokeny>> {
-        Ok((self.1.nacitaj)(&self.0, TAJNY_TOKEN)
-            .and_then(|t| rozober_json(t.as_bytes()).ok())
-            .and_then(|j| tokeny_z_json(&j)))
-    }
-
-    fn uloz(&mut self, t: &Tokeny) -> io::Result<()> {
-        (self.1.uloz)(&self.0, TAJNY_TOKEN, &tokeny_json(t).zapis())
-    }
-
-    fn zmaz(&mut self) -> io::Result<()> {
-        (self.1.zmaz)(&self.0, TAJNY_TOKEN)
-    }
-}
-
-struct Cakanie {
-    klient: Klient,
-    adresa: String,
-    p: lyra_s3::Parovanie,
-    dalsia: Instant,
-    dokedy: Instant,
-}
-
-struct Vlakno {
-    priecinok: PathBuf,
-    tajne: UloziskoTajnych,
-    zapnute: ZapnuteTituly,
-    zobud: Arc<dyn Fn() + Send + Sync>,
-    spolocne: Arc<Mutex<Spolocne>>,
-    /// adresa spárovaného servera
-    adresa: Option<String>,
-    klient: Option<(Klient, Instant)>,
-    zoznam: ZoznamTitulov,
-    parovanie: Option<Cakanie>,
-    /// strany prvého načítania od posledného ukázania značiek
-    stran: u32,
-}
-
-impl Vlakno {
-    fn subor(&self) -> PathBuf {
-        self.priecinok.join("pamat").join(SUBOR)
-    }
-
-    fn zmen(&self, f: impl FnOnce(&mut StavKinovny)) {
-        {
-            let mut s = self.spolocne.lock().unwrap_or_else(PoisonError::into_inner);
-            f(&mut s.stav);
-            s.zmena = true;
-        }
-        (self.zobud)();
-    }
-
-    /// Stav po štarte programu (bez siete).
-    fn nacitaj(&mut self) {
-        let nacitaj = |m| (self.tajne.nacitaj)(&self.priecinok, m);
-        if let (Some(a), Some(_)) = (nacitaj(TAJNA_ADRESA), nacitaj(TAJNY_TOKEN)) {
-            let odtlacok = lyra_s3::tituly::odtlacok_servera(&a);
-            self.zoznam = std::fs::read_to_string(self.subor())
-                .ok()
-                .and_then(|t| ZoznamTitulov::z_textu(&t, &odtlacok))
-                .unwrap_or_else(|| ZoznamTitulov::novy(&odtlacok));
-            self.adresa = Some(a);
-        }
-        self.ukaz(None);
-    }
-
-    /// Nový stav pre riadenie aj s titulmi.
-    fn ukaz(&mut self, sprava: Option<String>) {
-        self.stran = 0;
-        let titul = |t: &lyra_s3::TitulServera| Titul {
-            druh: if t.serial { DruhTitulu::Serial } else { DruhTitulu::Film },
-            cislo: 0,
-            nazov: t.nazov.clone(),
-            povodny: t.povodny.clone().unwrap_or_default(),
-            rok: t.rok.and_then(|r| i32::try_from(r).ok()),
-            tmdb: t.tmdb,
-            imdb: t.imdb.clone(),
-            hodnotenie: None,
-            dlzka: None,
-            opis: None,
-        };
-        let tituly: Vec<Titul> =
-            [false, true].iter().flat_map(|&s| self.zoznam.tituly(s).iter().map(titul)).collect();
-        let (filmov, serialov) = (self.zoznam.pocet(false), self.zoznam.pocet(true));
-        let nacitava = self.adresa.is_some() && self.zoznam.nacitava(self.zapnute);
-        let server = self.adresa.as_deref().map(meno_servera);
-        let sparovana = self.adresa.is_some();
-        self.zmen(|s| {
-            *s = StavKinovny {
-                server,
-                sparovana,
-                kod: s.kod.take(),
-                sprava,
-                nacitava,
-                filmov,
-                serialov,
-                tituly: Arc::new(tituly),
-                verzia: s.verzia + 1,
-            }
-        });
-    }
-
-    fn uloz_zoznam(&mut self) {
-        if self.adresa.is_none() || !self.zoznam.treba_ulozit() {
-            return;
-        }
-        let c = self.subor();
-        let nove = c.with_extension("nove");
-        let _ = c.parent().map(std::fs::create_dir_all);
-        // bez miesta na disku ostane starý súbor, program ide ďalej z pamäte
-        let _ = std::fs::write(&nove, self.zoznam.text()).and_then(|()| std::fs::rename(&nove, &c));
-    }
-
-    fn novy_klient(&self, adresa: &str) -> Result<Klient, Chyba> {
-        let overenie = adresa.starts_with("https://").then(|| {
-            Box::new(Overenie::mozilla(crate::system::teraz()).0)
-                as Box<dyn orchidea_siet::tls::Overovac + Send + Sync>
-        });
-        Klient::cez_siet(adresa, overenie, Box::new(TajneTokeny(self.priecinok.clone(), self.tajne)))
-    }
-
-    fn budenie(&self) -> Option<Duration> {
-        if let Some(c) = &self.parovanie {
-            return Some(c.dalsia.saturating_duration_since(Instant::now()));
-        }
-        self.adresa.as_ref()?;
-        self.zoznam.budenie(crate::system::teraz(), self.zapnute)
-    }
-
-    fn bez(mut self, prijmi: &Receiver<Povel>) {
-        loop {
-            let povel = match self.budenie() {
-                Some(d) => prijmi.recv_timeout(d),
-                None => prijmi.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            };
-            match povel {
-                Ok(Povel::Sparuj(a)) => self.zacni_parovanie(a),
-                Ok(Povel::ZrusParovanie) => self.koniec_parovania(None),
-                Ok(Povel::Odhlas) => {
-                    if let Some(a) = self.adresa.clone()
-                        && let Ok(mut k) = self.novy_klient(&a)
-                    {
-                        let _ = k.odhlas();
-                    }
-                    self.zabudni(None);
-                }
-                Ok(Povel::Zapnute(z)) => {
-                    self.zapnute = z;
-                    self.ukaz(None);
-                }
-                Err(RecvTimeoutError::Timeout) if self.parovanie.is_some() => self.over_parovanie(),
-                Err(RecvTimeoutError::Timeout) => self.krok(),
-                Err(RecvTimeoutError::Disconnected) => {
-                    self.uloz_zoznam();
-                    return;
-                }
-            }
-        }
-    }
-
-    fn krok(&mut self) {
-        let Some(adresa) = self.adresa.clone() else { return };
-        if self.klient.as_ref().is_none_or(|(_, od)| od.elapsed() >= OBNOVA_KLIENTA) {
-            self.klient = self.novy_klient(&adresa).ok().map(|k| (k, Instant::now()));
-        }
-        let klient = &mut self.klient;
-        let mut nacitaj = |f: &lyra_s3::FilterPoloziek| match klient {
-            Some((k, _)) => k.polozky(f),
-            None => Err(Chyba::Adresa("neplatná adresa servera".into())),
-        };
-        let nacitava = self.zoznam.nacitava(self.zapnute);
-        match self.zoznam.krok(crate::system::teraz(), self.zapnute, &mut nacitaj) {
-            KrokTitulov::Nic => return,
-            KrokTitulov::Hotovo(zmena) => {
-                self.stran += 1;
-                let skoncilo = nacitava && !self.zoznam.nacitava(self.zapnute);
-                let mal_spravu =
-                    self.spolocne.lock().unwrap_or_else(PoisonError::into_inner).stav.sprava.is_some();
-                if skoncilo || mal_spravu || (zmena && (!nacitava || self.stran >= UKAZAT_PO)) {
-                    self.ukaz(None);
-                }
-            }
-            KrokTitulov::Chyba(Chyba::Nesparovane | Chyba::Odhlasene(_)) => {
-                return self.zabudni(Some("Server Kinovny program odhlásil. Spáruj ho znova.".into()));
-            }
-            KrokTitulov::Chyba(_) => {
-                let t = "Server Kinovny teraz neodpovedá. Skúsim to neskôr sám.";
-                self.zmen(|s| s.sprava = Some(t.into()));
-            }
-        }
-        self.uloz_zoznam();
-    }
-
-    fn zacni_parovanie(&mut self, adresa: String) {
-        self.parovanie = None;
-        let r = self.novy_klient(&adresa).and_then(|mut k| {
-            k.platforma = "windows".into();
-            let p = match k.parovanie_zacni(MENO_ZARIADENIA) {
-                // server, ktorý túto platformu nepozná
-                Err(e) if matches!(e.stav(), Some(400 | 422)) => {
-                    k.platforma = lyra_s3::PLATFORMA.into();
-                    k.parovanie_zacni(MENO_ZARIADENIA)
-                }
-                r => r,
-            }?;
-            Ok((k, p))
-        });
-        match r {
-            Ok((klient, p)) => {
-                let teraz = Instant::now();
-                let kod = p.kod.clone();
-                let dokedy = teraz + Duration::from_secs(p.plati_s.unwrap_or(600).min(3600));
-                let dalsia = teraz + p.interval();
-                self.parovanie = Some(Cakanie { klient, adresa, p, dalsia, dokedy });
-                self.zmen(|s| (s.kod, s.sprava) = (Some(kod), None));
-            }
-            Err(e) => {
-                let t = match e {
-                    Chyba::Siet { .. } => "Na server Kinovny sa nedá pripojiť. Skontroluj adresu.",
-                    _ => "Server na tejto adrese neodpovedal ako Kinovna. Skontroluj adresu.",
-                };
-                self.koniec_parovania(Some(t.into()));
-            }
-        }
-    }
-
-    fn koniec_parovania(&mut self, sprava: Option<String>) {
-        self.parovanie = None;
-        self.zmen(|s| (s.kod, s.sprava) = (None, sprava));
-    }
-
-    fn over_parovanie(&mut self) {
-        let Some(c) = &mut self.parovanie else { return };
-        let prepadol = "Kód už neplatí. Vypýtaj si nový.";
-        match c.klient.parovanie_over(&c.p.kod) {
-            Ok(StavParovania::Schvalene(_)) => {
-                let Some(c) = self.parovanie.take() else { return };
-                let ulozene = (self.tajne.uloz)(&self.priecinok, TAJNA_ADRESA, &c.adresa);
-                self.klient = Some((c.klient, Instant::now()));
-                self.zoznam = ZoznamTitulov::novy(&lyra_s3::tituly::odtlacok_servera(&c.adresa));
-                self.adresa = Some(c.adresa);
-                self.zmen(|s| s.kod = None);
-                self.ukaz(ulozene.err().map(|e| format!("Spárovanie sa nepodarilo uložiť ({e}).")));
-            }
-            Ok(StavParovania::Prepadol) => self.koniec_parovania(Some(prepadol.into())),
-            Ok(StavParovania::Iny(_)) => {
-                self.koniec_parovania(Some("Server spárovanie odmietol.".into()));
-            }
-            Ok(StavParovania::Caka) | Err(_) if Instant::now() >= c.dokedy => {
-                self.koniec_parovania(Some(prepadol.into()));
-            }
-            // výpadok siete otázku len odloží
-            Ok(StavParovania::Caka) | Err(_) => c.dalsia = Instant::now() + c.p.interval(),
-        }
-    }
-
-    /// Odhlásenie: adresa, tokeny aj zoznam preč.
-    fn zabudni(&mut self, sprava: Option<String>) {
-        for m in [TAJNA_ADRESA, TAJNY_TOKEN] {
-            let _ = (self.tajne.zmaz)(&self.priecinok, m);
-        }
-        let _ = std::fs::remove_file(self.subor());
-        (self.adresa, self.klient, self.parovanie) = (None, None, None);
-        self.zoznam = ZoznamTitulov::novy("");
-        self.zmen(|s| s.kod = None);
-        self.ukaz(sprava);
-    }
-}
-
 /// Meno servera z adresy (bez schémy a cesty).
 fn meno_servera(a: &str) -> String {
     a.split_once("://").map_or(a, |(_, z)| z).split('/').next().unwrap_or("").to_string()
 }
 
-/// Porovnanie relácií s titulmi servera.
-#[derive(Debug, Default)]
-pub struct Hladac {
-    verzia: u64,
-    index: Index,
-    /// filmy podľa názvu a pôvodného názvu, keď program nepovie rok
-    dvojice: HashSet<(String, String)>,
-}
-
-impl Hladac {
-    /// Nové tituly, ak sa odvtedy zmenili.
-    pub fn obnov(&mut self, s: &StavKinovny) {
-        if self.verzia == s.verzia {
-            return;
-        }
-        self.verzia = s.verzia;
-        // ten istý film dva razy (dve verzie) nie je nejasná zhoda
-        let mut videne = HashSet::new();
-        let tituly = s.tituly.iter().filter(|t| {
-            videne.insert((t.druh == DruhTitulu::Serial, kluc_nazvu(&t.nazov), kluc_nazvu(&t.povodny), t.rok))
-        });
-        self.index = Index::novy(tituly.cloned());
-        self.dvojice = s
-            .tituly
-            .iter()
-            .filter(|t| t.druh == DruhTitulu::Film)
-            .map(|t| (kluc_nazvu(&t.nazov), kluc_nazvu(&t.povodny)))
-            .filter(|(a, b)| !a.is_empty() && !b.is_empty() && a != b)
-            .collect();
-    }
-
-    /// Je relácia medzi titulmi servera, ako film alebo ako seriál (o jednotlivom diele zoznam nevie)? Neistá
-    /// zhoda = nie.
-    pub fn najdi(&mut self, r: &Relacia, z: ZapnuteTituly) -> Option<DruhTitulu> {
-        if self.index.tituly().is_empty() {
-            return None;
-        }
-        let dvojica = |p: &String| self.dvojice.contains(&(kluc_nazvu(&r.nazov), kluc_nazvu(p)));
-        let druh = match self.index.najdi(r) {
-            Some(t) => t.druh,
-            None if r.rok.is_none()
-                && r.cast.is_none()
-                && r.seria.is_none()
-                && r.povodny.as_ref().is_some_and(dvojica) =>
-            {
-                DruhTitulu::Film
-            }
-            None => return None,
-        };
-        let zapnuty = if druh == DruhTitulu::Film { z.filmy } else { z.serialy };
-        zapnuty.then_some(druh)
-    }
-}
-
 #[cfg(test)]
 mod skusky {
     use super::*;
-    use orchidea_tvprogram::Druh;
 
     #[test]
     fn adresa_servera() {
@@ -530,48 +302,5 @@ mod skusky {
             assert!(u(zla).is_err(), "{zla}");
         }
         assert_eq!(meno_servera("https://kinovna.example:8443/a"), "kinovna.example:8443");
-    }
-
-    #[test]
-    fn znacka_len_pri_istej_zhode() {
-        let t = |druh, nazov: &str, povodny: &str, rok| Titul {
-            druh,
-            cislo: 0,
-            nazov: nazov.into(),
-            povodny: povodny.into(),
-            rok: Some(rok),
-            tmdb: None,
-            imdb: None,
-            hodnotenie: None,
-            dlzka: None,
-            opis: None,
-        };
-        let tituly = vec![
-            t(DruhTitulu::Film, "Lipa a javor", "Linden and Maple", 2019),
-            t(DruhTitulu::Film, "Lipa a javor", "Linden and Maple", 2019),
-            t(DruhTitulu::Film, "Dub", "", 1998),
-            t(DruhTitulu::Serial, "Záhradníci", "Gardeners", 2010),
-        ];
-        let mut h = Hladac::default();
-        h.obnov(&StavKinovny { tituly: Arc::new(tituly), verzia: 1, ..Default::default() });
-        let obe = ZapnuteTituly { filmy: true, serialy: true };
-        let r = |druh, nazov: &str, povodny: Option<&str>, rok| Relacia {
-            povodny: povodny.map(Into::into),
-            rok,
-            ..Relacia::nova("1", "a", 0, 6_000, nazov, druh)
-        };
-        let film = Some(DruhTitulu::Film);
-        assert_eq!(
-            h.najdi(&r(Druh::Film, "LIPA A JAVOR", None, Some(2020)), obe),
-            film,
-            "dve verzie, rok ±1"
-        );
-        assert_eq!(h.najdi(&r(Druh::Film, "Lipa a javor", None, Some(1975)), obe), None, "iný film");
-        assert_eq!(h.najdi(&r(Druh::Film, "Dub", None, None), obe), None, "bez roku len názov nestačí");
-        assert_eq!(h.najdi(&r(Druh::Film, "Lipa a javor", Some("Linden and Maple"), None), obe), film);
-        let mut diel = r(Druh::Serial, "Záhradníci III (12)", None, None);
-        diel.cast = Some(12);
-        assert_eq!(h.najdi(&diel, obe), Some(DruhTitulu::Serial));
-        assert_eq!(h.najdi(&diel, ZapnuteTituly { filmy: true, serialy: false }), None, "seriály vypnuté");
     }
 }
