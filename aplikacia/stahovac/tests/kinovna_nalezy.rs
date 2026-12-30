@@ -489,3 +489,119 @@ fn pomaly_prevod_sa_pocka() {
     assert!(zoznamov.count() <= 10, "na nepripravený zoznam sa pýta čoraz redšie");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+// ------------------------------------------------------------------------------------ koľko ostáva do stropu
+
+/// Najnáročnejší večer, aký si vieme predstaviť: tridsať skokov vo filme, ktorý server prevádza, šestnásť krátkych
+/// dielov za sebou, desať zobudení počítača uprostred dielu, šesťdesiat otvorených titulov a dlhé prezeranie. Človek
+/// nesmie na strop naraziť ani raz; čísla vypíše `--nocapture`.
+#[test]
+#[ignore = "trvá dve minúty"]
+fn narocny_vecer_ma_od_stropu_daleko() {
+    let _hodiny = HODINY.lock();
+    let s = Skuska::nova("narocny", 400, 40, 60);
+    s.cakaj(r#"{"prikaz":"kn_prehlad"}"#, |o| !karta::ano(o, "nacitava"));
+    let paket = |k: &mut Box<dyn Kontajner>| {
+        let od = Instant::now();
+        while k.dalsi_paket().unwrap().is_none() {
+            assert!(od.elapsed() < Duration::from_secs(12), "človek čakal pridlho");
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        od.elapsed()
+    };
+    // prezeranie: 400 plagátov, 60 otvorených titulov
+    for od in (0..400).step_by(40) {
+        let o = s.ok(&format!(r#"{{"prikaz":"kn_zoznam","druh":"film","od":{od},"pocet":40}}"#));
+        s.plagaty(&o, "polozky", "plagat");
+    }
+    for i in 0..60 {
+        s.hotove(&format!(r#"{{"prikaz":"kn_detail","kluc":"ff{i}"}}"#));
+    }
+    // film cez HLS, človek hľadá scénu: tridsať skokov, medzi nimi sa vždy chvíľu pozerá
+    let mut najdlhsie = Duration::ZERO;
+    let d = s.h().otvor(r#"{"druh":"kn_film","kluc":"ff70"}"#.into(), &|| true).unwrap();
+    let mut k = otvor(&d).unwrap();
+    for i in 0..30i64 {
+        let kam = 200 + (i * 7 % 30) * 200;
+        k.posun(kam * 1_000_000_000, orchidea_media::kontajner::Posun::Presny).unwrap();
+        najdlhsie = najdlhsie.max(paket(&mut k));
+        CAS.fetch_add(60, Ordering::SeqCst);
+        d.pozeranie.miesto(kam.unsigned_abs() * 1000, Some(DLZKA_MS), Chvila::Posun);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    drop((k, d));
+    // šestnásť dvadsaťminútových dielov, súbor bez zmeny; počítač pri desiatich zaspí a podpísaná adresa vyprší
+    s.k.svet().subor = Some(kinovna::film());
+    for i in 0..16 {
+        let co = format!(r#"{{"druh":"kn_diel","kluc":"ds4.s4-r{}-e{}"}}"#, i / 8 + 1, i % 8 + 1);
+        let d = s.h().otvor(co, &|| true).unwrap();
+        let mut k = otvor(&d).unwrap();
+        paket(&mut k);
+        if i < 10 {
+            s.k.svet().podpis_prudu += 1;
+            k.posun(48_000_000_000, orchidea_media::kontajner::Posun::Presny).unwrap();
+            paket(&mut k);
+        }
+        for min in 1..=20 {
+            CAS.fetch_add(60, Ordering::SeqCst);
+            d.pozeranie.miesto(min * 60_000, Some(20 * 60_000), Chvila::Hra);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop((k, d));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let p = s.ok(r#"{"prikaz":"kn_stav"}"#).kluc("poziadavky").cloned().unwrap();
+    println!("náročný večer: {}; najdlhšie čakanie po skoku {} ms", p.zapis(), najdlhsie.as_millis());
+    assert!(najdlhsie < Duration::from_secs(3), "{najdlhsie:?}");
+    for (druh, strop) in
+        [("zoznam", 200), ("podrobnosti", 300), ("obrazky", 3_000), ("prehravanie", 600), ("miesto", 3_000)]
+    {
+        assert!(karta::cislo(&p, druh) * 3 <= strop, "{druh}: {}", p.zapis());
+    }
+    s.uprac();
+}
+
+/// Koľko dostane server v najhoršom prípade; čísla vypíše `--nocapture`.
+#[test]
+#[ignore = "meranie, trvá minútu"]
+fn najhorsi_pripad() {
+    let prikazy = [
+        r#"{"prikaz":"kn_detail","kluc":"ff3","znova":true}"#,
+        r#"{"prikaz":"kn_prehlad","znova":true}"#,
+        r#"{"prikaz":"kn_zoznamy","znova":true}"#,
+        r#"{"prikaz":"kn_detail","kluc":"ss2","znova":true}"#,
+        r#"{"prikaz":"kn_zoznam","moje":"oblubene","znova":true}"#,
+    ];
+    for stav in [500, 429] {
+        let s = Skuska::nova(&format!("najhorsi{stav}"), 300, 20, 60);
+        std::thread::sleep(Duration::from_millis(300));
+        s.k.svet().odmieta = Some(stav);
+        let (pred, od) = (s.k.celkom(), Instant::now());
+        while od.elapsed() < Duration::from_secs(8) {
+            prikazy.iter().for_each(|t| drop(s.posli(t)));
+        }
+        println!("server stále {stav}, stránka dookola 8 s: {}", kinovna::spocitaj(&s.k.pocty(pred)));
+        let (pred, od) = (s.k.celkom(), Instant::now());
+        for _ in 0..40 {
+            let klik = Instant::now();
+            let plati = || klik.elapsed() < Duration::from_millis(500);
+            let _ = s.h().otvor(r#"{"druh":"kn_film","kluc":"ff5"}"#.into(), &plati);
+            std::thread::sleep(Duration::from_millis(500).saturating_sub(klik.elapsed()));
+        }
+        let trvalo = od.elapsed().as_secs();
+        println!("server stále {stav}, 40 klikov za {trvalo} s: {}", kinovna::spocitaj(&s.k.pocty(pred)));
+        s.uprac();
+    }
+    let s = Skuska::nova("klikov", 300, 20, 60);
+    let (pred, od) = (s.k.celkom(), Instant::now());
+    for _ in 0..40 {
+        let klik = Instant::now();
+        let _ = s.h().otvor(r#"{"druh":"kn_film","kluc":"ff5"}"#.into(), &|| {
+            klik.elapsed() < Duration::from_millis(50)
+        });
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    let trvalo = od.elapsed().as_secs();
+    println!("zdravý server, 40 klikov za {trvalo} s: {}", kinovna::spocitaj(&s.k.pocty(pred)));
+    s.uprac();
+}

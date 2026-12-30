@@ -4,16 +4,15 @@
 use super::vlakno::Prehratelne;
 use crate::prehravanie::ChybaZdroja;
 use lyra_s3::PlanZiadost;
-use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, SendError, Sender, channel};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-/// Ten istý plán znova najskôr po tomto čase.
-const TEN_ISTY: Duration = Duration::from_millis(1_500);
-/// Najviac toľko plánov za taký čas. Pustenie filmu z HLS potrebuje dva (druhý s vybraným zvukom), skok vo filme jeden.
-const NARAZ: usize = 4;
-const ZA: Duration = Duration::from_secs(8);
+/// Ten istý plán znova najskôr po tomto čase a tak často môžu dlhodobo odchádzať aj rôzne.
+const ROZOSTUP: Duration = Duration::from_millis(1_500);
+/// Toľko rôznych plánov môže odísť hneď za sebou. Pustenie filmu z HLS potrebuje dva (druhý s vybraným zvukom), skok
+/// vo filme jeden. Kto skáče ešte rýchlejšie, počká na každý ďalší najviac [`ROZOSTUP`].
+const NARAZ: u32 = 4;
 
 pub type Vysledok = Result<Prehratelne, ChybaZdroja>;
 
@@ -46,27 +45,27 @@ impl Kto {
     }
 }
 
-/// Kedy ktorý plán odišiel.
+/// Kedy plány odišli.
 #[derive(Default)]
 pub struct Rozostup {
-    odisli: VecDeque<(PlanZiadost, Instant)>,
+    posledny: Option<(PlanZiadost, Instant)>,
+    /// kedy bude zasa voľných všetkých [`NARAZ`] plánov
+    volne_vsetky: Option<Instant>,
     najskor: Option<Instant>,
 }
 
 impl Rozostup {
     /// O koľko smie plán odísť.
     pub fn za(&self, z: &PlanZiadost, teraz: Instant) -> Duration {
-        let ten_isty = self.odisli.iter().rev().find(|x| x.0 == *z).map(|x| x.1 + TEN_ISTY);
-        let naraz = self.odisli.iter().rev().nth(NARAZ - 1).map(|x| x.1 + ZA);
-        let kedy = [ten_isty, naraz, self.najskor].into_iter().flatten().max();
-        kedy.map_or(Duration::ZERO, |k| k.saturating_duration_since(teraz))
+        let zostava = |k: Instant| k.saturating_duration_since(teraz);
+        let ten_isty = self.posledny.as_ref().filter(|x| x.0 == *z).map(|x| zostava(x.1 + ROZOSTUP));
+        let naraz = self.volne_vsetky.map(|k| zostava(k).saturating_sub(ROZOSTUP * (NARAZ - 1)));
+        [ten_isty, naraz, self.najskor.map(zostava)].into_iter().flatten().max().unwrap_or_default()
     }
 
     pub fn odisiel(&mut self, z: PlanZiadost, teraz: Instant) {
-        self.odisli.push_back((z, teraz));
-        if self.odisli.len() > NARAZ {
-            self.odisli.pop_front();
-        }
+        self.volne_vsetky = Some(self.volne_vsetky.map_or(teraz, |k| k.max(teraz)) + ROZOSTUP);
+        self.posledny = Some((z, teraz));
     }
 
     /// Server si vypýtal chvíľu pokoja.
@@ -89,13 +88,26 @@ mod skusky {
         r.odisiel(film.clone(), t);
         assert_eq!((r.za(&film, t + s(0.5)), r.za(&so_zvukom, t)), (s(1.0), Duration::ZERO));
         assert_eq!(r.za(&film, t + s(1.5)), Duration::ZERO);
-        for (i, id) in ["b", "c", "d"].iter().enumerate() {
-            assert_eq!(r.za(&PlanZiadost::pre(id), t + s(i as f64)), Duration::ZERO, "{id}");
-            r.odisiel(PlanZiadost::pre(id), t + s(i as f64));
+        // tri ďalšie hneď, potom jeden za 1,5 sekundy
+        for id in ["b", "c", "d"] {
+            assert_eq!(r.za(&PlanZiadost::pre(id), t), Duration::ZERO, "{id}");
+            r.odisiel(PlanZiadost::pre(id), t);
         }
-        assert_eq!(r.za(&PlanZiadost::pre("e"), t + s(3.0)), s(5.0), "štyri za osem sekúnd stačia");
+        let mut najdlhsie = Duration::ZERO;
+        let mut teraz = t;
+        for i in 0..30 {
+            let z = PlanZiadost::pre(&i.to_string());
+            najdlhsie = najdlhsie.max(r.za(&z, teraz));
+            teraz += r.za(&z, teraz);
+            r.odisiel(z, teraz);
+            teraz += s(0.4);
+        }
+        assert_eq!(najdlhsie, s(1.5), "ani netrpezlivý človek nečaká dlhšie");
+        assert!((s(40.0)..s(50.0)).contains(&(teraz - t)), "{:?}", teraz - t);
+        let t = teraz + s(60.0);
+        assert_eq!(r.za(&film, t), Duration::ZERO);
         r.odloz(t + s(20.0));
-        assert_eq!(r.za(&PlanZiadost::pre("e"), t + s(9.0)), s(11.0));
+        assert_eq!(r.za(&film, t + s(9.0)), s(11.0));
     }
 
     #[test]
