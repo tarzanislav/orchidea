@@ -25,7 +25,7 @@
   async function kopiruj() { try { await navigator.clipboard.writeText(ukaz); oznam('Pozvánka je skopírovaná.') } catch { oznam('Označ text pozvánky a skopíruj ho cez Ctrl+C.') } }
 </script>
 
-<section><h2>Iné počítače</h2>
+<section id="pocitace"><h2>Iné počítače</h2>
   {#if !zapnuta}
     <p class="riadok pozn"><span>Vypnuté. Po zapnutí budú na všetkých tvojich počítačoch rovnaké TV stanice aj to, čo si videl, stiahol alebo chceš vidieť. Údaje sa zašifrujú už tu, server ich prečítať nevie. Vidí iba čas, počet a veľkosť záznamov a adresu tvojho pripojenia.{#if app.stav?.testovaci} <b>V testovacom režime sa posielajú len vymyslené údaje.</b>{/if}</span></p>
     {#if v.ponuka}
@@ -58,11 +58,9 @@
 </section>
 
 <style>
-  section { max-width: 940px; margin-bottom: 26px; } h2 { margin-bottom: 10px; }
-  .riadok { display: flex; align-items: center; gap: 24px; padding: 14px 18px; background: var(--plocha); box-shadow: 0 0 0 1px var(--ciara); min-height: 66px; } h2 + .riadok { border-radius: 14px 14px 0 0; } .riadok:last-child { border-radius: 0 0 14px 14px; } h2 + .riadok:last-child { border-radius: 14px; }
-  .riadok > span { flex: 1; } .riadok b { display: block; font-weight: 680; } small { display: block; font-size: 14px; color: var(--text-2); } .pozn { min-height: 0; font-size: 14px; color: var(--text-2); }
-  .ma { display: flex; align-items: center; gap: 5px; color: var(--dobre); font-weight: 650; }
-  .polia { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; } .polia input { width: 250px; height: 38px; padding: 0 13px; border: 1.5px solid var(--ciara-2); border-radius: 10px; background: var(--pozadie); } #vymena-kod { width: 170px; }
+  .pozn { min-height: 0; font-size: 14px; color: var(--text-2); }
+  small.ma { display: flex; align-items: center; gap: 5px; color: var(--dobre); font-weight: 650; }
+  .polia { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; } .polia input { width: 210px; height: 38px; padding: 0 13px; border: 1.5px solid var(--ciara-2); border-radius: 10px; background: var(--plocha); } #vymena-kod { width: 170px; }
   .text { display: block; margin-top: 8px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; user-select: text; }
-  .zle { color: var(--zle); font-weight: 650; } .polia .nebezpecne { background: var(--zle); color: #fff; } .tl:disabled { opacity: 0.45; }
+  small.zle { color: var(--zle); font-weight: 650; } .polia .nebezpecne { background: var(--zle); color: #fff; } .tl:disabled { opacity: 0.45; }
 </style>
