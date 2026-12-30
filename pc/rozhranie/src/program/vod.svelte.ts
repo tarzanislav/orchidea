@@ -6,7 +6,7 @@ const STRANA = 60
 const PLAGATOV = 600
 /** Obľúbené majú vlastnú stránku (mojeUdaje.svelte.ts). */
 export type Moje = 'chcem' | 'rozpozerane'
-const nova = () => ({ kategorie: null as VodKategorie | null, kategoria: null as string | null, moje: null as Moje | null, text: '', hladat: '', radenie: 'pridane' as string, celkom: null as number | null, nacitava: false, chyba: '', strany: {} as Record<number, VodTitul[]>, pismena: [] as [string, number][], rozpozerane: [] as VodTitul[], posun: 0 })
+const nova = () => ({ kategorie: null as VodKategorie | null, kategoria: null as string | null, moje: null as Moje | null, radenie: 'pridane' as string, celkom: null as number | null, nacitava: false, chyba: '', strany: {} as Record<number, VodTitul[]>, pismena: [] as [string, number][], rozpozerane: [] as VodTitul[], posun: 0 })
 export const vod = $state({ film: nova(), serial: nova(), plagaty: {} as Record<string, string> })
 
 /** Každý nový výber má svoje číslo; odpoveď na starší sa zahodí. */
@@ -18,7 +18,7 @@ async function strana(d: DruhVod, n: number, znova = false) {
   if (bezi.has(id)) return
   bezi.add(id)
   try {
-    const o = await prikaz<VodZoznam>('vod_zoznam', { druh: d, kategoria: k.kategoria, moje: k.moje, hladat: k.hladat.trim(), radenie: k.radenie, od: n * STRANA, pocet: STRANA, znova })
+    const o = await prikaz<VodZoznam>('vod_zoznam', { druh: d, kategoria: k.kategoria, moje: k.moje, hladat: '', radenie: k.radenie, od: n * STRANA, pocet: STRANA, znova })
     if (v !== vyber[d]) return
     Object.assign(k, { celkom: o.celkom, nacitava: o.nacitava, chyba: '' })
     k.strany[n] = o.polozky
@@ -50,8 +50,8 @@ export async function nacitajRozpozerane(d: DruhVod) {
   if (!vod[d].kategorie?.rozpozerane) { vod[d].rozpozerane = []; return }
   try { vod[d].rozpozerane = (await prikaz<VodZoznam>('vod_zoznam', { druh: d, kategoria: null, moje: 'rozpozerane', hladat: '', radenie: 'pridane', od: 0, pocet: V_RADE })).polozky } catch { /* bez radu sa dá zaobísť, chybu ukáže zoznam */ }
 }
-/** Iná kategória, hľadanie alebo radenie: zoznam sa začne odznova. */
-export function vyberZ(d: DruhVod, z: Partial<Pick<ReturnType<typeof nova>, 'kategoria' | 'moje' | 'hladat' | 'radenie'>>, znova = false) {
+/** Iná kategória alebo radenie: zoznam sa začne odznova. */
+export function vyberZ(d: DruhVod, z: Partial<Pick<ReturnType<typeof nova>, 'kategoria' | 'moje' | 'radenie'>>, znova = false) {
   vyber[d]++
   Object.assign(vod[d], z, { strany: {}, pismena: [], celkom: null, chyba: '', posun: 0 })
   void strana(d, 0, znova)
@@ -77,18 +77,9 @@ export async function plagaty(kluce: string[]) {
 }
 export const znovaPlagaty = () => { for (const k of pytane) if (!vod.plagaty[k]) pytane.delete(k) }
 
-/* Ponuka vľavo: hľadanie a kategórie */
+/* Kategórie v ponuke vľavo */
 export const mojeTituly = (d: DruhVod) => ([['chcem', 'Chcem vidieť', vod[d].kategorie?.chcem ?? 0], ['rozpozerane', 'Rozpozerané', vod[d].kategorie?.rozpozerane ?? 0]] as [Moje, string, number][]).filter(([id, , n]) => n || id === vod[d].moje)
-let cakaj: ReturnType<typeof setTimeout>
-/** Hľadá, až keď človek prestane písať; Enter hneď. */
-export function hladajTitul(d: DruhVod, text: string, hned = false) {
-  vod[d].text = text
-  clearTimeout(cakaj)
-  cakaj = setTimeout(() => { if (text.trim() !== vod[d].hladat.trim()) { app.titul = null; vyberZ(d, { hladat: text, kategoria: null, moje: null }) } }, hned ? 0 : 400)
-}
 export function vyberKategoriu(d: DruhVod, z: { kategoria?: string | null; moje?: Moje | null }) {
-  clearTimeout(cakaj)
-  vod[d].text = ''
   app.titul = null
-  vyberZ(d, { kategoria: null, moje: null, hladat: '', ...z })
+  vyberZ(d, { kategoria: null, moje: null, ...z })
 }

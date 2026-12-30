@@ -28,7 +28,7 @@
   const r = $derived(bezi && bezi.s.id === vyb?.id && bezi.do > ziva.teraz ? bezi : null)
   const dni = $derived(Array.from({ length: Math.min(DNI, (vyb?.archiv ?? 0) + 1) }, (_, i) => ({ id: String(-i), text: menoDna(-i) })))
   const text = $derived(hra.s?.stav === 'chyba' ? `${hra.s.chyba?.text ?? 'Nehrá'}` : hra.s?.stav === 'nacitava' ? 'Pripájam sa …' : undefined)
-  const nadpis = $derived(vyber.hladat ? `Nájdené pre „${vyber.hladat}“` : vyber.skupina === VSETKY ? 'Živá TV' : skupinyTv().find((s) => s.id === vyber.skupina)?.text ?? 'Živá TV')
+  const nadpis = $derived(vyber.skupina === VSETKY ? 'Živá TV' : skupinyTv().find((s) => s.id === vyber.skupina)?.text ?? 'Živá TV')
   $effect(() => {
     if (!Number.isFinite(ziva.koniec)) return
     const c = setTimeout(() => void obnov(), Math.min(3600, Math.max(20, ziva.koniec - (app.stav?.teraz ?? 0) + 1)) * 1000)
@@ -45,8 +45,8 @@
 {#snippet akcie(t: RelaciaTv | null)}{#if t}<AkcieRelacie s={t as Skutocna} kratko />{/if}{/snippet}
 {#snippet akcieRiadku(t: RelaciaTv, st: 'bolo' | 'teraz' | 'bude')}{@const s = t as Skutocna}{#if st === 'bolo' && vArchive(s)}<button onclick={() => hrajRelaciu(s.s.id, s.od, s.do)} aria-label={`Prehrať z archívu: ${s.nazov}`} title="Prehrať z archívu"><Ikona meno="hrat" v={17} /></button>{/if}{#each RIADOK as { u, ikona, ano, nie } (u)}{#if !oz.neda(u, s)}<button aria-pressed={je(u, s)} onclick={() => klik(u, s)} aria-label={`${je(u, s) ? nie : ano}: ${s.nazov}`} title={je(u, s) ? nie : ano}><Ikona meno={ikona} v={17} /></button>{/if}{/each}{/snippet}
 
-<ZivaTv kluc={`${vyber.skupina} ${vyber.hladat}`} {nadpis} {stanice} prave={(s) => ziva.prave(s.id)} vidno={ziva.vidno} {vyb} vyber={(s) => ziva.vyber(s.id)}
+<ZivaTv kluc={vyber.skupina} {nadpis} {stanice} prave={(s) => ziva.prave(s.id)} vidno={ziva.vidno} {vyb} vyber={(s) => ziva.vyber(s.id)}
   moj={vyber.bez ? undefined : (s) => moje.has(s.id)} prepniMoj={(s) => zmenMoje(moje.has(s.id) ? [...moje].filter((k) => k !== s.id) : [...moje, s.id])}
-  pohlad={ziva.pohlad} velkost={ziva.velkost} zobraz={ziva.zobraz} skupiny={skupinyTv()} skupina={vyber.skupina} zmenSkupinu={(s) => vyber.vyber(s)} zostavit={!vyber.bez && !vyber.hladat && vyber.skupina === MOJ && stanice.length ? () => chod('mojprogram') : undefined}
+  pohlad={ziva.pohlad} velkost={ziva.velkost} zobraz={ziva.zobraz} skupiny={skupinyTv()} skupina={vyber.skupina} zmenSkupinu={(s) => vyber.vyber(s)} zostavit={!vyber.bez && vyber.skupina === MOJ && stanice.length ? () => chod('mojprogram') : undefined}
   {obraz} spi={app.velky} prehravac={vyber.bez ? undefined : { hra: plocha.vPaneli ? hra.stanica : null, bezi: hra.bezi, hraj: hrajStanicu, prepni: hra.prepni, zvacsi: hra.zvacsi, miesto: plocha.panel, text }}
   {r} {program} {dni} den={String(ziva.den)} zmenDen={(d) => ziva.vyber(vyb!.id, +d)} zostava={(t) => trvanie(Math.max(1, Math.round((t - ziva.teraz) / 60)))} {akcie} {akcieRiadku} {prazdne} />

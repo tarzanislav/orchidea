@@ -14,6 +14,7 @@
   import Prihlasenie from './Prihlasenie.svelte'
   import Program from './Program.svelte'
   import Stahovanie from './Stahovanie.svelte'
+  import Vysledky from './Vysledky.svelte'
   import Ziva from './Ziva.svelte'
   const system = matchMedia('(prefers-color-scheme: light)')
   let svetly = $state(system.matches)
@@ -36,7 +37,7 @@
   vrch={{ karty: app.stav && !prihlasenie ? karty() : [], okno, noc: rezim === 'noc', prepniRezim: () => vzhlad({ rezim: rezim === 'den' ? 'noc' : 'den' }),
     ...(app.stav && !prihlasenie ? { stahovanie: { pocet: vrade(), je: app.stranka === 'stahovanie', otvor: () => chod('stahovanie') }, nastavenia: { je: app.stranka === 'nastavenia', otvor: () => chod('nastavenia') } } : {}) }}>
   {#if prihlasenie}<Prihlasenie />{:else if app.stav}
-    {#if app.stranka === 'ziva'}<Ziva />{:else if app.stranka === 'program'}<Program />{:else if app.stranka === 'mojprogram'}<MojProgram />{:else if app.stranka === 'filmy'}<Kniznica druh="film" />{:else if app.stranka === 'serialy'}<Kniznica druh="serial" />{:else if app.stranka === 'oblubene' || app.stranka === 'historia'}{#key app.stranka}<Moje co={app.stranka} />{/key}{:else if app.stranka === 'pozriet'}<Pozriet />{:else if app.stranka === 'stahovanie'}<Stahovanie />{:else}<Nastavenia />{/if}
+    {#if app.stranka === 'ziva'}<Ziva />{:else if app.stranka === 'program'}<Program />{:else if app.stranka === 'mojprogram'}<MojProgram />{:else if app.stranka === 'filmy'}<Kniznica druh="film" />{:else if app.stranka === 'serialy'}<Kniznica druh="serial" />{:else if app.stranka === 'oblubene' || app.stranka === 'historia'}{#key app.stranka}<Moje co={app.stranka} />{/key}{:else if app.stranka === 'pozriet'}<Pozriet />{:else if app.stranka === 'hladat'}<Vysledky />{:else if app.stranka === 'stahovanie'}<Stahovanie />{:else}<Nastavenia />{/if}
   {/if}
   {#snippet pata()}<Prehravanie lista />{/snippet}
 </Kostra>

@@ -13,8 +13,8 @@ export const CASTI = [
   ] },
 ] as const
 type Cast = (typeof CASTI)[number]
-export type Stranka = Cast['stranky'][number][0] | 'mojprogram' | 'stahovanie' | 'nastavenia'
-export const castStranky = (s: Stranka) => CASTI.find((c) => c.stranky.some(([id]) => id === s || (id === 'program' && s === 'mojprogram')))
+export type Stranka = Cast['stranky'][number][0] | 'mojprogram' | 'hladat' | 'stahovanie' | 'nastavenia'
+export const castStranky = (s: Stranka) => CASTI.find((c) => c.stranky.some(([id]) => id === s) || (c.id === 'tv' && (s === 'mojprogram' || s === 'hladat')))
 export type Rezim = 'auto' | 'den' | 'noc'
 export const pamat = { citaj(k: string) { try { return localStorage.getItem(k) } catch { return null } }, pis(k: string, h: string) { try { localStorage.setItem(k, h) } catch { /* bez pamäte platí do zatvorenia */ } } }
 
@@ -33,6 +33,8 @@ export const app = $state({
   den: 0,
   viditelne: [] as string[],
   skupina: null as string | null,
+  /** text hľadania v ponuke vľavo */
+  hladane: '',
   /** Stĺpce, Témy, Zoznam alebo Tipy */
   zobrazenie: pamat.citaj('zobrazenie') ?? 'stlpce',
   sprava: '',
@@ -164,8 +166,10 @@ export function obnov(): Promise<void> {
 }
 /** Každá časť si pamätá stránku, na ktorej v nej človek skončil. */
 const naposledy: Partial<Record<Cast['id'], Stranka>> = {}
+/** Iná stránka tej istej časti hľadanie zmaže; zo Sťahovania a Nastavení sa dá k výsledkom vrátiť. */
 export function chod(s: Stranka) {
   const c = castStranky(app.stranka)
+  if (s !== 'hladat' && castStranky(s)) app.hladane = ''
   if (c) naposledy[c.id] = app.stranka
   Object.assign(app, { stranka: s, titul: null, velky: false })
   void obnov()
