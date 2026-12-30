@@ -176,9 +176,11 @@ fn strih(p: &Program, ciel: i64, zapis: &mut String) -> Result<(), String> {
         snimka = p.stav().snimka_ns.unwrap_or(ma_byt);
         let _ = writeln!(zapis, "krok {o}: snímka {} ms, trval {} ms", snimka / MS, od.elapsed().as_millis());
     }
-    let po = ciel + 2_000 * MS;
+    // koniec na hranici snímky, ako ho pošle editor
+    let po = snimka + 1_600 * MS;
     p.prikaz(Prikaz::Usek(ciel + 1_000 * MS, po));
-    cakaj(p, 20, |s| s.faza == Faza::Pozastavene && s.poloha_ns >= po)?;
+    cakaj(p, 20, |s| s.faza == Faza::Pozastavene && s.snimka_ns.is_some_and(|n| n > po - 200 * MS))?;
+    sleep(Duration::from_millis(100));
     let posledna = teraz(p).snimka_ns.unwrap_or(0);
     let _ = writeln!(zapis, "úsek skončil na snímke {} ms, koniec {} ms", posledna / MS, po / MS);
     if !(po - 41 * MS..po).contains(&posledna) {

@@ -27,6 +27,16 @@ enum Cesta {
     Spat { pred: i64, presne: bool, o: i64 },
     /// za snímku `od`
     Vpred { od: i64 },
+    /// na konci úseku: ukázať aj snímky do `po`, ku ktorým sa už obrazovka nedostala
+    Dokonci { po: i64 },
+}
+
+/// Koniec prehrávaného úseku, od začiatku diela.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct KoniecUseku {
+    zastav_ns: i64,
+    /// neskoršia snímka už do úseku nepatrí
+    posledna_ns: i64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -69,7 +79,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         self.krok.ziada = self.krok.ziada.saturating_add(o).clamp(-NAJVIAC, NAJVIAC);
     }
 
-    /// Zahrá úsek a na jeho konci pozastaví; posledná vidno snímku pred `po_ns`. Časy sú od začiatku diela.
+    /// Zahrá úsek a na jeho konci pozastaví na poslednej snímke. Časy sú od začiatku diela; keď je hranica uprostred
+    /// snímky, patrí snímka na tú stranu, kde je jej väčšia časť – rovnako ako pri strihu.
     pub fn prehraj_usek(&mut self, od_ns: i64, po_ns: i64, t: i64) {
         if self.povod != Povod::Subor || self.beh.is_none() {
             return;
@@ -78,8 +89,9 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         if self.faza != Faza::Skoncene {
             self.pozastav(false, t);
         }
-        self.posun(od_ns, t);
-        self.zastav_na = Some(po_ns);
+        let pol = self.trvanie_snimky() / 2;
+        self.posun(od_ns - pol + 1, t);
+        self.zastav_na = Some(KoniecUseku { zastav_ns: po_ns, posledna_ns: po_ns - pol });
     }
 
     /// Dielo dohralo, ale nemá sa zavrieť: ostane pozastavené na poslednej snímke.
@@ -94,27 +106,31 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     }
 
     /// Koniec úseku v čase súboru, kým sa hrá.
-    fn koniec_useku(&self) -> Option<i64> {
-        let po = self.zastav_na.filter(|_| !self.pauza)?;
-        Some(self.beh.as_ref()?.p.info().zaciatok_ns.unwrap_or(0).saturating_add(po))
+    fn koniec_useku(&self) -> Option<KoniecUseku> {
+        let k = self.zastav_na.filter(|_| !self.pauza)?;
+        let zaciatok = self.beh.as_ref()?.p.info().zaciatok_ns.unwrap_or(0);
+        let [zastav_ns, posledna_ns] = [k.zastav_ns, k.posledna_ns].map(|c| c.saturating_add(zaciatok));
+        Some(KoniecUseku { zastav_ns, posledna_ns })
     }
 
     /// Patrila by snímka pri obnove `o` už za koniec úseku?
     pub(super) fn za_usekom(&self, o: &Obnova) -> bool {
         let cas = self.beh.as_ref().and_then(|b| b.p.stav(o.monotonny_ns).cas_ns);
         let cas = cas.map(|c| c + self.volby.oneskorenie_obrazu_ns + o.perioda_ns / 2);
-        self.koniec_useku().zip(cas).is_some_and(|(po, c)| c >= po)
+        self.koniec_useku().zip(cas).is_some_and(|(k, c)| c > k.posledna_ns)
     }
 
     /// Koľko ostáva do konca úseku; `None` = žiadny sa nehrá alebo hodiny ešte nebežia.
     pub(super) fn do_konca_useku(&self, t: i64) -> Option<i64> {
-        Some(self.koniec_useku()? - self.beh.as_ref()?.p.stav(t).cas_ns?)
+        Some(self.koniec_useku()?.zastav_ns - self.beh.as_ref()?.p.stav(t).cas_ns?)
     }
 
     pub(super) fn over_usek(&mut self, t: i64) {
-        if self.do_konca_useku(t).is_some_and(|z| z <= 0) {
-            self.zastav_na = None;
+        if self.do_konca_useku(t).is_some_and(|z| z <= 0)
+            && let Some(k) = self.koniec_useku()
+        {
             self.pozastav(true, t);
+            self.krok.cesta = Some(Cesta::Dokonci { po: k.posledna_ns });
         }
     }
 
@@ -172,14 +188,24 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     fn dokonci_cestu(&mut self, t: i64) -> Result<bool, String> {
         let Some((cesta, b)) = self.krok.cesta.zip(self.beh.as_ref()) else { return Ok(true) };
         let (ukazana, zaciatok) = (b.ukazana_ns, b.p.info().zaciatok_ns.unwrap_or(0));
+        let dalsia = b.snimky.keys().filter_map(|id| b.casy.get(id)).min().copied();
         match cesta {
+            Cesta::Dokonci { po } if dalsia.is_some_and(|d| d <= po) => {
+                self.ukaz_dalsiu(t)?;
+                return Ok(false);
+            }
+            Cesta::Dokonci { po } => {
+                let este_pride = dalsia.is_none() && b.casy.values().any(|c| *c <= po);
+                if este_pride && !self.krok.dlho(t) {
+                    return Ok(false);
+                }
+            }
             // pred hľadanou je medzera: skúsiť z väčšej diaľky
             Cesta::Spat { pred, presne, o } if ukazana.is_none_or(|u| u >= pred) && pred - o > zaciatok => {
                 self.spat(pred, presne, o.saturating_mul(2), t);
                 return Ok(false);
             }
             Cesta::Spat { pred, presne: true, .. } if ukazana.is_some_and(|u| u < pred) => {
-                let dalsia = b.snimky.keys().filter_map(|id| b.casy.get(id)).min().copied();
                 let hotovo = b.koniec_videa && b.dekoder.as_ref().is_none_or(Dekoder::dokoncil);
                 if dalsia.is_some_and(|d| d < pred) {
                     // snímky sú tu hustejšie: až po poslednú pred hľadanou

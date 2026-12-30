@@ -25,7 +25,7 @@ Bez poľa `urob` vráti stav (časť 3).
 | `zastavit` | – | koniec, obraz zmizne, miesto sa uloží | 1 |
 | `posun` | `na_ms` alebo `o_ms` | na presné miesto, alebo o toľko dopredu či dozadu; ukáže prvú snímku **od** tohto času | 1 |
 | `krok` | `o` (−250 až 250, okrem 0) | o toľko snímok; najprv pozastaví. Len súbor na disku | hotové |
-| `usek` | `od_ms`, `do_ms` | zahrá úsek a pred `do_ms` pozastaví; zruší ho pauza, posun aj krok. Len súbor na disku | hotové |
+| `usek` | `od_ms`, `do_ms` | zahrá úsek a pozastaví na jeho poslednej snímke; snímka na hranici patrí tam, kde je jej väčšia časť, ako pri strihu; zruší ho pauza, posun aj krok. Len súbor na disku | hotové |
 | `nazivo` | – | späť na živé vysielanie | 1 |
 | `stopa` | `druh` (`zvuk`, `titulky`), `id` alebo `null` | iný zvuk, iné titulky, `null` = bez titulkov | 1 |
 | `hlasitost` | `hodnota` 0–100 | platí hneď aj uložené nabudúce | 1 |
