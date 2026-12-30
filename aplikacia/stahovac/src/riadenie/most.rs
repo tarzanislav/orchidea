@@ -65,6 +65,15 @@ pub(super) fn slovo_kinovny(d: orchidea_tvprogram::DruhTitulu) -> &'static str {
     }
 }
 
+/// Meno pre človeka: relácia bez stanice a času, film bez predpony poskytovateľa a bez roka.
+pub(super) fn nazov_zaznamu(z: &Zdroj, nazov: &str) -> String {
+    match z {
+        Zdroj::Archiv { nazov, .. } => nazov.clone(),
+        Zdroj::Film { meno, rok, .. } => super::filmy::nazov_titulu(meno, *rok).0,
+        Zdroj::Diel { .. } => nazov.into(),
+    }
+}
+
 /// Chyba príkazu – text pre človeka.
 type Vysledok = Result<Json, String>;
 
@@ -632,17 +641,16 @@ impl Riadenie {
 
     /// Čo je na riadku frontu a sťahovania: názov, pri relácii z archívu aj stanica, začiatok a dĺžka.
     fn most_polozka(&self, z: &Zdroj, nazov: &str, dlzka_s: Option<i64>) -> Json {
-        let (nazov, od, dlzka_s, stanica) = match z {
-            Zdroj::Archiv { zaciatok, koniec, stream_id, nazov, .. } => (
-                nazov.as_str(),
+        let (od, dlzka_s, stanica) = match z {
+            Zdroj::Archiv { zaciatok, koniec, stream_id, .. } => (
                 Some(*zaciatok),
                 Some(koniec - zaciatok),
                 self.stanice.iter().find(|s| s.id == *stream_id).map(|s| s.meno.as_str()),
             ),
-            _ => (nazov, None, dlzka_s, None),
+            _ => (None, dlzka_s, None),
         };
         obj(vec![
-            ("nazov", nazov.into()),
+            ("nazov", nazov_zaznamu(z, nazov).into()),
             ("stanica", volitelny(stanica)),
             ("od", od.map_or(Json::Null, Json::from)),
             ("dlzka_s", dlzka_s.map_or(Json::Null, Json::from)),

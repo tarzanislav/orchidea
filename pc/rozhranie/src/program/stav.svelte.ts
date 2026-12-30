@@ -1,5 +1,5 @@
 import { trvanie } from '../lib/slovnik'
-import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Relacia, type Stahovanie, type Stanica, type Stav, type VKinovni, type VodTitul, type Zostava } from './most'
+import { naOznam, pocuvaj, prikaz, type Co, type Kategoria, type Program, type Relacia, type Stahovanie, type Stanica, type Stav, type StiahnutySubor, type VKinovni, type VodTitul, type Zostava } from './most'
 import { spracuj } from './stranky'
 
 /** Časti programu: karta navrchu a jej stránky v ponuke vľavo. IPTV (Televízia) a Kinovna sú oddelené, každá má vlastné
@@ -25,6 +25,9 @@ export const app = $state({
   kategorie: [] as Kategoria[],
   loga: {} as Record<string, string>,
   stahovanie: null as Stahovanie | null,
+  stiahnute: [] as StiahnutySubor[],
+  /** záložka v Sťahovaní */
+  zalozka: 'caka' as 'caka' | 'hotove',
   odporucania: [] as Zostava[],
   /** deň programu voči dnešku a stanice, ktoré sú práve vidieť */
   den: 0,
@@ -113,7 +116,9 @@ export async function nacitajLoga(kluce: string[]) {
   if (chybaju.length) Object.assign(app.loga, await prikaz<Record<string, string>>('loga', { stanice: chybaju }))
 }
 /** Čo má stránka navyše načítať pri každom obnovení, kým je otvorená. */
-export const obnovStranky: Partial<Record<Stranka, () => Promise<void>>> = {}
+export const obnovStranky: Partial<Record<Stranka, () => Promise<void>>> = {
+  stahovanie: async () => { app.stiahnute = await prikaz<StiahnutySubor[]>('stiahnute') },
+}
 let bezi: Promise<void> | null = null, znova = false
 /** Načíta, čo je na obrazovke. Súbežné volania sa zlejú do jedného ďalšieho. */
 export function obnov(): Promise<void> {

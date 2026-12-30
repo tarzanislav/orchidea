@@ -383,6 +383,13 @@ fn stiahnute_a_orezanie() {
         o.zapis()
     );
     assert_eq!(hra(false), novy);
+    // z editora sa miesto nezapamätá, z obyčajného prehrávania áno
+    let miesto = |strih: bool| {
+        let co = format!(r#"{{"druh":"subor","id":{id},"strih":{strih}}}"#);
+        s.otvor(&co).pozeranie.miesto(70_000, Some(120_000), Chvila::Stoji);
+        s.otvor(&co).od_ms
+    };
+    assert_eq!((miesto(true), miesto(false), miesto(true)), (0, 70_000, 0));
     urob("odober");
     assert!(s.ok(ZOZNAM).prvky().is_empty());
     s.uprac();

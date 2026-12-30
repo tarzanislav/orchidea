@@ -1,6 +1,6 @@
 //! Most pre záložku Stiahnuté: zoznam súborov, ich orezanie a prehratie ([`crate::stiahnute`]).
 
-use super::most::{desatinne, obj, volitelny};
+use super::most::{desatinne, nazov_zaznamu, obj, volitelny};
 use super::prehravanie::Popis;
 use super::{Riadenie, ZiadostOkna};
 use crate::prehravanie::{Dielo, Hlas, Zdroj};
@@ -25,12 +25,19 @@ impl Riadenie {
             };
             let stanica = u.zaznam.podklad.stanica.as_deref().filter(|_| od.is_some());
             let ms = h.trvanie_s as i64 * 1000;
-            self.stiahnute.pribudol(h.subor.clone(), &u.nazov, stanica, od, self.teraz(), ms);
+            self.stiahnute.pribudol(
+                h.subor.clone(),
+                &nazov_zaznamu(&u.zaznam.zdroj, &u.nazov),
+                stanica,
+                od,
+                self.teraz(),
+                ms,
+            );
         }
     }
 
     /// `[{"id", "nazov", "stanica", "od", "kedy", "trvanie_ms", "bajtov", "orezany", "strih", "podiel", "chyba",
-    /// "novy_ms"}]`, od najnovšieho. `bajtov` je `null`, keď súbor na mieste nie je. `strih` je `nic`, `reze`,
+    /// "poznamka", "novy_ms"}]`, od najnovšieho. `bajtov` je `null`, keď súbor na mieste nie je. `strih` je `nic`, `reze`,
     /// `hotovo` (čaká na potvrdenie) alebo `chyba`.
     pub(super) fn most_stiahnute(&mut self) -> Json {
         self.dopln_stiahnute();
@@ -38,6 +45,11 @@ impl Riadenie {
         if !self.testovaci && !std::mem::replace(&mut self.stiahnute_prehladane, true) {
             self.stiahnute.prehladaj(&self.nastavenia.priecinok);
         }
+        // čo sa pri sťahovaní nepodarilo (napríklad kratší záznam), povie program, kým beží
+        let poznamky: std::collections::HashMap<_, _> = (self.rad.snimka().iter())
+            .filter(|u| u.stav == StavUlohy::Hotova)
+            .filter_map(|u| Some((u.hotovy.as_ref()?.subor.clone(), u.dovod.clone()?)))
+            .collect();
         let v = self.stiahnute.zoznam().into_iter().map(|(p, stav)| {
             let (strih, podiel, chyba) = match &stav {
                 StavStrihu::Nic => ("nic", None, None),
@@ -57,6 +69,7 @@ impl Riadenie {
                 ("strih", strih.into()),
                 ("podiel", podiel.map_or(Json::Null, desatinne)),
                 ("chyba", volitelny(chyba)),
+                ("poznamka", volitelny(poznamky.get(&p.subor).map(String::as_str))),
                 ("novy_ms", p.novy_ms.map_or(Json::Null, Json::from)),
             ])
         });
@@ -97,12 +110,22 @@ impl Riadenie {
         Ok(Json::Null)
     }
 
-    /// Súbor zo zoznamu Stiahnuté; `novy` = orezaný, ktorý čaká na potvrdenie.
-    pub(super) fn subor_na_prehratie(&mut self, id: u64, novy: bool, hlas: &Hlas) -> Result<Dielo, String> {
+    /// Súbor zo zoznamu Stiahnuté; `novy` = orezaný, ktorý čaká na potvrdenie. `strih` = hrá v editore, miesto ani
+    /// pozreté sa nezapamätá.
+    pub(super) fn subor_na_prehratie(
+        &mut self,
+        id: u64,
+        novy: bool,
+        strih: bool,
+        hlas: &Hlas,
+    ) -> Result<Dielo, String> {
         let (p, subor) = self.stiahnute.subor(id, novy)?;
         // orezaný súbor má iné časy, miesto z pôvodného naň neplatí
         let kluc = format!("subor:{id:x}:{}", if novy || p.orezany { "o" } else { "" });
-        let co = self.polozka(&kluc, None, None);
+        let mut co = self.polozka(&kluc, None, None);
+        if strih {
+            co.kluc.clear();
+        }
         let popis = Popis { nazov: p.nazov, podnazov: p.stanica, co };
         Ok(self.dielo(popis, Zdroj::Subor(subor), Arc::default(), hlas))
     }
