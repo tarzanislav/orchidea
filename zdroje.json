@@ -531,6 +531,22 @@
       "verzia": "V1.2.1 (2003-04) a V1.4.1 (2017-04), prečítané 28. 12. 2026"
     },
     {
+      "meno": "Vorbis I specification (Xiph.Org Foundation) – norma kodeku Vorbis a jeho uloženia v Oggu",
+      "trieda": "B",
+      "licencia": "text normy smie ktokoľvek voľne používať a šíriť; formát je bez patentov a poplatkov (vyjadrenie Xiph.Org)",
+      "kde": "nie je v repozitári ani v programe – vlastný kód v media/src/vorbis a media/src/ogg.rs; cudzí kód (libvorbis, FFmpeg ani iné knižnice) sa pri písaní neotváral",
+      "ucel": "dekodér Vorbis pre súbory OGG, WebM a staršie MKV",
+      "posudenie_charty": "otvorený civilný formát zvuku; z normy sú len postupy a vzorce, žiadny cudzí kód ani tabuľky (stupne podlahy sa počítajú)"
+    },
+    {
+      "meno": "rozhodcovia dekodéra Vorbis v CI: FFmpeg (vlastný dekodér a kodér) a libvorbis",
+      "trieda": "B",
+      "licencia": "FFmpeg LGPL-2.1-or-later / GPL-2.0-or-later, libvorbis BSD-3-Clause",
+      "kde": "len CI – z balíkov Ubuntu pri behu (media/nastroje/over_vorbis.py); nie sú v repozitári ani v programe",
+      "ucel": "skutočné kodéry a náhodné toky podľa normy: náš výstup sa porovná s oboma dekodérmi",
+      "posudenie_charty": "slobodné nástroje len ako rozhodcovia; žiadny ich kód nie je v ORCHIDEI"
+    },
+    {
       "meno": "ITU-T H.262 (02/2000) | ISO/IEC 13818-2 – Generic coding of moving pictures and associated audio information: Video; ISO/IEC 11172-2 (MPEG-1 video)",
       "trieda": "B",
       "licencia": "odporúčanie ITU-T, vydanie 2000 voľne na stiahnutie na itu.int – nič sa neprevzalo (len znalosť syntaxe, kódov a výpočtov)",

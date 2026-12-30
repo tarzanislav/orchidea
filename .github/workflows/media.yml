@@ -93,6 +93,11 @@ jobs:
         run: |
           echo "### Médiá – dekodér Opus proti libopus" >> "$GITHUB_STEP_SUMMARY"
           python3 media/nastroje/over_opus.py target/release/examples/media_opus "$RUNNER_TEMP/opus" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Vorbis – skutočné kodéry a náhodné toky podľa normy proti FFmpeg a libvorbis
+        shell: bash
+        run: |
+          echo "### Médiá – dekodér Vorbis" >> "$GITHUB_STEP_SUMMARY"
+          python3 media/nastroje/over_vorbis.py target/release/examples/media_mpa "$RUNNER_TEMP/vorbis" 300 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Skúšobné toky ISO/IEC 11172-4 pre vrstvu III (sada FATE – len údaje, bez kódu)
         shell: bash
         run: |

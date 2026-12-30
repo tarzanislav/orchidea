@@ -28,6 +28,18 @@ fn zla(s: &str) -> Chyba {
     Chyba::PoskodeneData(format!("OpusHead: {s}"))
 }
 
+/// Poradie kanálov Vorbis (RFC 7845 §5.1.1.2, Vorbis I 4.3.9) → poradie bitov masky (FL FR FC LFE BL BR … BC SL SR).
+pub(crate) fn poradie_vorbis(kanalov: u8) -> Vec<usize> {
+    match kanalov {
+        3 => vec![0, 2, 1],
+        5 => vec![0, 2, 1, 3, 4],
+        6 => vec![0, 2, 1, 4, 5, 3],
+        7 => vec![0, 2, 1, 5, 6, 4, 3],
+        8 => vec![0, 2, 1, 6, 7, 4, 5, 3],
+        _ => (0..kanalov.into()).collect(),
+    }
+}
+
 impl HlavickaOpus {
     /// Z konfigurácie stopy: `OpusHead` (Matroska, Ogg, TS) alebo obsah boxu `dOps` (MP4); bez konfigurácie
     /// rodina 0 s `kanalov` (1 alebo 2).
@@ -105,15 +117,7 @@ impl HlavickaOpus {
     /// Rozloženie a poradie: `poradie[c]` = index spoločného poradia pre výstupný kanál `c` hlavičky.
     pub fn rozlozenie(&self) -> (RozlozenieKanalov, Vec<usize>) {
         let n = self.kanalov;
-        // poradie Vorbis (RFC 7845 §5.1.1.2) → poradie bitov masky (FL FR FC LFE BL BR … BC SL SR)
-        let poradie: Vec<usize> = match (self.rodina, n) {
-            (1, 3) => vec![0, 2, 1],
-            (1, 5) => vec![0, 2, 1, 3, 4],
-            (1, 6) => vec![0, 2, 1, 4, 5, 3],
-            (1, 7) => vec![0, 2, 1, 5, 6, 4, 3],
-            (1, 8) => vec![0, 2, 1, 6, 7, 4, 5, 3],
-            _ => (0..n as usize).collect(),
-        };
+        let poradie = if self.rodina == 1 { poradie_vorbis(n) } else { (0..n as usize).collect() };
         let r = if self.rodina <= 1 {
             RozlozenieKanalov::predvolene(n).unwrap_or(RozlozenieKanalov::STEREO)
         } else {

@@ -209,7 +209,7 @@ impl SpatnaMdct {
     }
 
     /// DCT-IV: `u[m] = Σ_k x[k·krok] · cos(π/n (m + ½)(k + ½))` – vstup s krokom (prekladané krátke bloky).
-    fn dct4(&self, x: &[f32], krok: usize, u: &mut [f32]) {
+    pub(crate) fn dct4(&self, x: &[f32], krok: usize, u: &mut [f32]) {
         let n = self.n;
         let z: Vec<Komplex> = (0..n / 2)
             .map(|j| Komplex { re: x[2 * j * krok], im: x[(n - 1 - 2 * j) * krok] }.nasob(self.pred[j]))

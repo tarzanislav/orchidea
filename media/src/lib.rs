@@ -56,6 +56,7 @@ pub mod sps;
 pub mod stopa;
 pub mod titulky;
 pub mod ts;
+pub mod vorbis;
 pub mod xtream;
 pub mod zdroj;
 pub mod zivy;

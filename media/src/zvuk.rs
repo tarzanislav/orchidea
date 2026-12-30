@@ -271,6 +271,7 @@ pub enum VlastnyDekoder {
     Ac3,
     Aac,
     AacLatm,
+    Vorbis,
 }
 
 #[cfg(test)]
@@ -312,6 +313,7 @@ pub fn vlastny_dekoder(kodek: &crate::stopa::Kodek, eac3: bool) -> Option<Vlastn
         Kodek::Eac3 if eac3 => VlastnyDekoder::Ac3,
         Kodek::Aac => VlastnyDekoder::Aac,
         Kodek::AacLatm => VlastnyDekoder::AacLatm,
+        Kodek::Vorbis => VlastnyDekoder::Vorbis,
         _ => return None,
     })
 }
@@ -321,7 +323,7 @@ pub fn dekoduje_vlastny(kodek: &crate::stopa::Kodek) -> bool {
     vlastny_dekoder(kodek, dekoduje_eac3()).is_some()
 }
 
-/// Dekodér pre zvukovú stopu: PCM a FLAC (L2), Opus (L7), MPEG audio, AC-3 (L9), AAC (D4); **H229:** E-AC-3 tým
+/// Dekodér pre zvukovú stopu: PCM a FLAC (L2), Opus (L7), MPEG audio, AC-3 (L9), AAC (D4), Vorbis; **H229:** E-AC-3 tým
 /// istým dekodérom ako AC-3, keď ho vie ([`vlastny_dekoder`]).
 pub fn dekoder_zvuku(stopa: &crate::stopa::Stopa) -> Vysledok<Box<dyn DekoderZvuku>> {
     let parametre = stopa.zvuk.ok_or_else(|| Chyba::Chybajuce("stopa nemá parametre zvuku".into()))?;
@@ -345,6 +347,9 @@ pub fn dekoder_zvuku(stopa: &crate::stopa::Stopa) -> Vysledok<Box<dyn DekoderZvu
         VlastnyDekoder::Aac => Ok(Box::new(crate::aac::AacDekoder::novy(&stopa.konfiguracia, parametre)?)),
         VlastnyDekoder::AacLatm => {
             Ok(Box::new(crate::aac::AacDekoder::novy_latm(&stopa.konfiguracia, parametre)?))
+        }
+        VlastnyDekoder::Vorbis => {
+            Ok(Box::new(crate::vorbis::dekoder::VorbisDekoder::novy(&stopa.konfiguracia)?))
         }
     }
 }
@@ -387,7 +392,7 @@ mod skusky {
         assert_eq!(vlastny_dekoder(&Kodek::Ac3, false), Some(VlastnyDekoder::Ac3));
         assert_eq!(vlastny_dekoder(&Kodek::Eac3, true), Some(VlastnyDekoder::Ac3));
         assert_eq!(vlastny_dekoder(&Kodek::Eac3, false), None);
-        for k in [Kodek::Dts, Kodek::TrueHd, Kodek::Vorbis] {
+        for k in [Kodek::Dts, Kodek::TrueHd] {
             assert_eq!(vlastny_dekoder(&k, true), None, "{k:?}");
         }
         // dekodér vie E-AC-3 → dekodér AC-3 s parametrami stopy (5.1)
