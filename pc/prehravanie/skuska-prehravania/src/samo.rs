@@ -4,6 +4,7 @@
 use crate::okno::{Program, pusti};
 use orchidea_media::stopa::DruhStopy;
 use orchidea_prehravanie::prehravac::{Faza, Stav};
+use orchidea_prehravanie::vystup::Farby;
 use orchidea_prehravanie::windows::budik::Zvonec;
 use orchidea_prehravanie::windows::grafika::Grafika;
 use orchidea_prehravanie::windows::obrazovka::NaHdr;
@@ -158,8 +159,12 @@ impl Beh {
         let _ = writeln!(zapis, "vynechania: {:?}", s.vynechania);
         let _ = writeln!(zapis, "dekóduje karta: {}, zlyhala: {:?}", s.dekoduje_karta, s.karta_zlyhala);
         let _ = writeln!(zapis, "obraz: {}", s.obraz.map(|o| o.to_string()).unwrap_or_default());
-        if matches!(self.na_hdr, NaHdr::Vzdy(_)) && s.obraz.is_none_or(|o| o.na_hdr.is_none()) {
-            return Err("reťaz snímok HDR neprijala".into());
+        if matches!(self.na_hdr, NaHdr::Vzdy(_)) {
+            match s.obraz {
+                Some(o) if o.farby == Farby::Bezne => return Err("film nebol rozpoznaný ako HDR".into()),
+                Some(o) if o.na_hdr.is_none() => return Err("reťaz snímok HDR neprijala".into()),
+                _ => {}
+            }
         }
         Ok(())
     }

@@ -45,7 +45,7 @@ jobs:
     steps:
       - name: Farebný obrazec s hodinami a tónom (FFmpeg len ako výrobca skúšobných údajov)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg mkvtoolnix >/dev/null
           mkdir film
           ton="-f lavfi -i sine=f=440:r=48000:d=14"
           printf '1\n00:00:01,000 --> 00:00:09,000\n– Prvý titulok\n– v dvoch riadkoch\n' > titulky.srt
@@ -58,10 +58,10 @@ jobs:
           # film označený ako HDR10 (H.264 s 8 bitmi, aby ho dekódoval aj počítač bez grafickej karty). Dekodér HDR
           # v samotnom obraze H.264 zámerne neberie (h264-dekoder/ROZSAH.md), značka preto ostane len v súbore
           ffmpeg -loglevel error -f lavfi -i testsrc2=s=1920x1080:r=25:d=14 $ton -c:v libx264 -preset medium -profile:v high \
-            -g 50 -bf 2 -pix_fmt yuv420p -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc \
+            -g 50 -bf 2 -pix_fmt yuv420p \
             -c:a aac -ac 2 -b:a 128k hdr.mkv
-          ffmpeg -loglevel error -i hdr.mkv -c copy -bsf:v \
-            h264_metadata=colour_primaries=2:transfer_characteristics=2:matrix_coefficients=2 film/hdr.mkv
+          mkvmerge -q -o film/hdr.mkv --color-matrix-coefficients 0:9 --color-primaries 0:9 \
+            --color-transfer-characteristics 0:16 hdr.mkv
           ls -l film
       - uses: actions/upload-artifact@v4
         with:
