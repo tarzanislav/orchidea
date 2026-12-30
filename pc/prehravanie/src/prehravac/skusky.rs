@@ -43,6 +43,8 @@ struct Subor {
     trvanie: i64,
     /// súbor má zoznam miest titulkov
     zoznam: bool,
+    /// výška tónu 1 kHz v oboch kanáloch (0 = ticho)
+    ton: f64,
 }
 
 const KLUC: i64 = 48;
@@ -78,6 +80,7 @@ impl Subor {
             titulok: None,
             trvanie: TRVANIE,
             zoznam: false,
+            ton: 0.0,
         }
     }
 }
@@ -125,8 +128,14 @@ impl Kontajner for Subor {
                 Some(p)
             }
             (_, Some(z)) => {
-                self.zvuk = self.zvuk.map(|n| n + 1);
-                let mut p = paket(usize::from(self.snimka.is_some()), vec![0; RAMCOV as usize * 4], z);
+                let n = self.zvuk.unwrap();
+                self.zvuk = Some(n + 1);
+                let vzorka = |i: i64| {
+                    let f = std::f64::consts::TAU * ((n * RAMCOV + i / 2) % 48) as f64 / 48.0;
+                    (self.ton * f.sin()).round() as i16
+                };
+                let data = (0..RAMCOV * 2).flat_map(|i| vzorka(i).to_le_bytes()).collect();
+                let mut p = paket(usize::from(self.snimka.is_some()), data, z);
                 p.klucovy = true;
                 Some(p)
             }
@@ -154,6 +163,8 @@ struct Karta {
     zahranych: f64,
     naposledy: i64,
     bezi: bool,
+    /// najvyššia vzorka v poslednom zápise
+    spicka: u16,
     podteceni: u32,
     /// kedy sa má výstup odpojiť
     odpoji_sa: Option<i64>,
@@ -190,6 +201,8 @@ impl Prud for Zariadenie {
         let n = ((z.ramcov - od) as i64).min(volne).max(0);
         k.podteceni += u32::from(k.bezi && k.zapisanych == k.zahranych as i64);
         k.zapisanych += n;
+        let vzorky = z.data.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b).unsigned_abs());
+        k.spicka = vzorky.max().unwrap_or(0);
         Ok(n as usize)
     }
     fn rozbehni(&mut self) -> Result<(), ChybaZvuku> {
@@ -239,11 +252,14 @@ impl Prud for Zariadenie {
 struct Vystupy {
     karty: VecDeque<Option<Rc<RefCell<Karta>>>>,
     teraz: Option<Rc<RefCell<Karta>>>,
+    /// človek vybral iný výstup
+    vybrany: bool,
 }
 
 impl Zvukovka for Vystupy {
     fn najdi(&mut self) -> Result<SchopnostiHdmi, ChybaZvuku> {
         self.teraz = self.karty.pop_front().flatten();
+        self.vybrany = false;
         self.teraz.as_ref().ok_or(ChybaZvuku::ZiadnyVystup)?;
         Ok(SchopnostiHdmi {
             formaty: vec![FormatVzoriekHdmi::S16Le],
@@ -258,7 +274,10 @@ impl Zvukovka for Vystupy {
     }
     fn zmenila_sa(&self) -> bool {
         // počítač bez výstupu, ku ktorému sa medzitým nejaký pripojil
-        self.teraz.is_none() && self.karty.front().is_some_and(Option::is_some)
+        self.vybrany || self.teraz.is_none() && self.karty.front().is_some_and(Option::is_some)
+    }
+    fn vyber(&mut self, _: Option<String>) {
+        self.vybrany = true;
     }
 }
 
@@ -419,7 +438,7 @@ impl<D: Dekoder<Snimka = (i64, Rc<()>)> + 'static> Pokus<D> {
         let (pd, td) = (ponahla.clone(), teraz.clone());
         let mut s = Slucka::nova(
             Box::new(move |_| Ok(subor())),
-            Box::new(Vystupy { karty: zoznam, teraz: None }),
+            Box::new(Vystupy { karty: zoznam, teraz: None, vybrany: false }),
             Box::new(move |_, zlyhalo| {
                 pd.set(true);
                 Ok(vyrob(pd.clone(), td.clone(), zlyhalo))
@@ -606,6 +625,46 @@ fn sluchadla_pripojene_az_pocas_filmu() {
     assert_eq!((stav.faza, stav.upozornenie), (Faza::Hra, None));
     assert!((x.poloha_ms() - 5_950).abs() < 150, "{}", x.poloha_ms());
     assert!(x.karta.borrow().zapisanych > 3 * HZ);
+}
+
+#[test]
+fn iny_vystup_z_rovnakeho_miesta() {
+    let mut x = Pokus::novy(film, vec![true, true], None);
+    x.bez(3 * S);
+    assert_eq!(x.karta.borrow().zapisanych, 0);
+    x.s.vyber_vystup(Some("{slúchadlá}".into()));
+    x.bez(S / 2);
+    assert!(x.karta.borrow().zapisanych > 0, "prejde sa hneď, nie až pri ďalšej kontrole");
+    x.bez(2 * S);
+    assert!((x.poloha_ms() - 5_450).abs() < 150, "{}", x.poloha_ms());
+}
+
+#[test]
+fn vyrovnanie_a_zosilnenie() {
+    fn tichy(video: bool) -> Subor {
+        Subor { ton: 1_000.0, trvanie: 60 * S, ..Subor::novy(video, true, false) }
+    }
+    let hlas = |zosilnit_db, vyrovnat| Hlasitost { zisk: 1.0, zosilnit_db, vyrovnat };
+    let po = |x: &mut Pokus<Hned>, h| {
+        x.s.nastav_hlasitost(h);
+        x.bez(9 * S);
+        let k = x.karta.borrow();
+        assert_eq!(k.podteceni, 0);
+        20.0 * (f64::from(k.spicka) / 1_000.0).log10()
+    };
+    let mut x = Pokus::novy(|| tichy(true), vec![true], None);
+    x.bez(2 * S);
+    assert!(!x.s.beh.as_ref().unwrap().p.ma_upravu_zvuku(), "kým netreba, zvuk nejde cez úpravu");
+    let f = po(&mut x, hlas(0.0, true));
+    assert!((f - 12.0).abs() < 0.3, "tichý film je hlasnejší: {f}");
+    let f = po(&mut x, hlas(6.0, true));
+    assert!((f - 18.0).abs() < 0.3, "{f}");
+    assert!(po(&mut x, hlas(0.0, false)).abs() < 0.01, "vypnuté = pôvodný zvuk");
+    // hudba si dynamiku nechá, zosilniť sa dá aj ona
+    let mut x = Pokus::novy(|| tichy(false), vec![true], None);
+    assert_eq!(po(&mut x, hlas(0.0, true)), 0.0);
+    let f = po(&mut x, hlas(12.0, true));
+    assert!((f - 12.0).abs() < 0.3, "{f}");
 }
 
 #[test]
@@ -877,7 +936,7 @@ fn obraz_ktory_nevieme_necha_hrat_zvuk() {
     let vystup = Some(karta.clone());
     let mut s: Slucka<Hned, Zapis> = Slucka::nova(
         Box::new(|_| Ok(Box::new(film()) as Box<dyn Kontajner>)),
-        Box::new(Vystupy { karty: VecDeque::from([vystup.clone(), vystup]), teraz: None }),
+        Box::new(Vystupy { karty: VecDeque::from([vystup.clone(), vystup]), teraz: None, vybrany: false }),
         Box::new(|_, _| Err("tento obraz nevieme".into())),
         Zapis::default(),
         VolbyPrehravania::default(),

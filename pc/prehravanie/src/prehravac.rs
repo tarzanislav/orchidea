@@ -8,8 +8,10 @@
 //! Časy `t` sú nanosekundy tých istých hodín, akými zvuková karta označuje svoje meranie.
 
 use crate::vystup::{ChybaZvuku, Dekoder, ObrazoveTitulky, Platno, Prud, Ukazovany, Zvukovka};
+pub use hlasitost::Hlasitost;
 use kapitoly::Kapitoly;
 use krok::{KoniecUseku, Krok};
+use lyra_ladenie::film::Ovladanie;
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania};
 use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea, ZvukHdmi};
@@ -25,6 +27,7 @@ use vopred::Vopred;
 use zdrzania::{Dovod, Praca, Usek, Vynechanie, Zdrzania};
 use zive::Zive;
 
+mod hlasitost;
 pub mod kapitoly;
 mod krok;
 mod snimky;
@@ -102,7 +105,7 @@ pub enum Faza {
 }
 
 /// Čo môže program od bežiaceho prehrávača chcieť.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Prikaz {
     Pozastav(bool),
     /// od začiatku diela
@@ -115,8 +118,9 @@ pub enum Prikaz {
     Usek(i64, i64),
     /// po pozastavení späť na živé vysielanie
     Nazivo,
-    /// zosilnenie 0,0 – 1,0
-    Hlasitost(f32),
+    Hlasitost(Hlasitost),
+    /// označenie výstupu zvuku, `None` = predvolený
+    Vystup(Option<String>),
     /// index stopy zvuku
     Zvuk(usize),
     /// index stopy titulkov alebo žiadne
@@ -124,6 +128,8 @@ pub enum Prikaz {
     /// zvuk o toľko neskôr (kladné) alebo skôr
     PosunZvuku(i64),
     PosunTitulkov(i64),
+    /// orezávať čierne pruhy, ktoré sú súčasťou obrazu
+    Orezat(bool),
     /// ohlásiť stav aj bez zmeny
     Stav,
     /// vytvoriť obraz znova, akoby zmizla grafická karta (skúška)
@@ -261,7 +267,9 @@ pub struct Slucka<D: Dekoder, P> {
     volby: VolbyPrehravania,
     beh: Option<Beh<D>>,
     pauza: bool,
-    hlasitost: f32,
+    hlasitost: Hlasitost,
+    /// vyrovnanie a zosilnenie nad 100 %; kým netreba, zvuk sa nemení a nič nepočíta
+    uprava: Arc<Ovladanie>,
     /// zvolená stopa titulkov; platí aj po novom otvorení zdroja
     titulky: Option<usize>,
     titulky_same: Option<TitulkyKZvuku>,
@@ -302,13 +310,6 @@ fn bez_zvuku() -> SchopnostiHdmi {
     }
 }
 
-/// Zosilnenie pre posuvník hlasitosti 0–100: tretia mocnina, aby bola zmena po celej dĺžke posuvníka počuteľná
-/// podobne (rovnako ako v LÝRE).
-pub fn zisk(hlasitost: f64) -> f32 {
-    let h = (hlasitost / 100.0).clamp(0.0, 1.0);
-    (h * h * h) as f32
-}
-
 fn za(ns: i64) -> Duration {
     Duration::from_nanos(ns.max(0).unsigned_abs())
 }
@@ -329,7 +330,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             volby,
             beh: None,
             pauza: false,
-            hlasitost: 1.0,
+            hlasitost: Hlasitost::default(),
+            uprava: Arc::default(),
             titulky: None,
             titulky_same: None,
             vybrat_titulky: true,
@@ -408,6 +410,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         }
         let zo_suboru = k.kapitoly().to_vec();
         let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| Porucha::Zdroj(e.to_string()))?;
+        self.hlasitost.uprav(&mut p, &self.uprava);
         let mut dekoder = None;
         if let Some(v) = &p.info().video {
             match (self.vyroba)(v.tok, self.zlyhalo) {
@@ -495,7 +498,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         self.vybrat_titulky = false;
         b.vyber_titulky(self.titulky);
         if let Some(s) = &mut b.prud {
-            let nastav = s.hlasitost(self.hlasitost).and_then(|()| s.pauza(self.pauza));
+            let nastav = s.hlasitost(self.hlasitost.zisk).and_then(|()| s.pauza(self.pauza));
             nastav.map_err(|e| Porucha::Trvala(e.to_string()))?;
         }
         // v živom vysielaní sa posunúť nedá, nové spojenie začne tým, čo ide teraz
@@ -800,12 +803,21 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         }
     }
 
-    /// 0,0 – 1,0
-    pub fn nastav_hlasitost(&mut self, h: f32) {
+    /// Zisk platí hneď, vyrovnanie a zosilnenie pre zvuk, ktorý sa ešte len dekóduje.
+    pub fn nastav_hlasitost(&mut self, h: Hlasitost) {
         self.hlasitost = h;
-        if let Some(p) = self.beh.as_mut().and_then(|b| b.prud.as_mut()) {
-            let _ = p.hlasitost(h);
+        if let Some(b) = &mut self.beh {
+            h.uprav(&mut b.p, &self.uprava);
+            if let Some(p) = &mut b.prud {
+                let _ = p.hlasitost(h.zisk);
+            }
         }
+    }
+
+    /// Kam ide zvuk; `None` = predvolený výstup. Prejde naň z rovnakého miesta.
+    pub fn vyber_vystup(&mut self, id: Option<String>) {
+        self.zvukovka.vyber(id);
+        self.kontrola_vystupu_o = i64::MIN;
     }
 
     /// Iná stopa zvuku z rovnakého miesta.

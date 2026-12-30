@@ -23,6 +23,7 @@ pub mod meranie;
 pub mod miesta;
 pub mod obnova;
 pub mod prehravac;
+pub mod pruhy;
 pub mod rozlozenie;
 pub mod softver;
 #[cfg(any(test, feature = "ukazky"))]

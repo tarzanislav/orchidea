@@ -41,4 +41,7 @@ impl System for Obraz {
     fn cela_obrazovka(&self, _: bool) -> bool {
         false
     }
+    fn vystupy_zvuku(&self) -> Result<Vec<riadic::Vystup>, String> {
+        Ok(Vec::new())
+    }
 }

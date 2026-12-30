@@ -32,6 +32,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::core::{Error, Result};
 
 pub(super) mod programy;
+pub(super) mod sonda;
 pub mod spat;
 
 /// Pole prekladaného obrazu: párne riadky (0, 2 …) alebo nepárne.

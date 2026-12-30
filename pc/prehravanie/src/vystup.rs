@@ -53,12 +53,14 @@ pub trait Prud {
 
 /// Zvukový výstup systému.
 pub trait Zvukovka {
-    /// Nájde predvolený výstup; vráti, čo prijme.
+    /// Nájde vybraný alebo predvolený výstup; vráti, čo prijme.
     fn najdi(&mut self) -> Result<SchopnostiHdmi, ChybaZvuku>;
     /// Otvorí naposledy nájdený výstup.
     fn otvor(&mut self, n: &NastavenieHdmi) -> Result<Box<dyn Prud>, ChybaZvuku>;
     /// Používateľ medzitým zvolil iný výstup alebo prvý pripojil.
     fn zmenila_sa(&self) -> bool;
+    /// Vybraný výstup (`None` = predvolený). Keď treba prejsť na iný, povie to [`Zvukovka::zmenila_sa`].
+    fn vyber(&mut self, _id: Option<String>) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,8 @@ pub struct Ukazovany {
     pub farby: Farby,
     /// ide na obrazovku so zapnutým HDR s týmto najväčším jasom (cd/m²); inak sa HDR prevádza na bežný obraz
     pub na_hdr: Option<u32>,
+    /// rozmer bez čiernych pruhov, keď sa orezávajú
+    pub orezany: Option<(u32, u32)>,
 }
 
 impl fmt::Display for Ukazovany {
@@ -120,7 +124,10 @@ impl fmt::Display for Ukazovany {
             Farby::Hdr10 { jas } => write!(f, ", HDR10 ({jas} cd/m²)")?,
             Farby::Hlg => f.write_str(", HLG")?,
         }
-        self.na_hdr.map_or(Ok(()), |jas| write!(f, " na HDR obrazovku ({jas} cd/m²)"))
+        if let Some(jas) = self.na_hdr {
+            write!(f, " na HDR obrazovku ({jas} cd/m²)")?;
+        }
+        self.orezany.map_or(Ok(()), |(s, v)| write!(f, ", bez pruhov {s} × {v}"))
     }
 }
 

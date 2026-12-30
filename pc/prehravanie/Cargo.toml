@@ -25,6 +25,8 @@ orchidea-formaty = { path = "../../formaty" }
 orchidea-h264 = { path = "../../h264" }
 orchidea-h264-dekoder = { path = "../../h264-dekoder" }
 orchidea-hevc = { path = "../../hevc" }
+# vyrovnanie hlasitosti a obmedzovač, spoločné s LÝROU
+lyra-ladenie = { path = "../../lyra/ladenie" }
 
 # Rozhrania systému Windows od Microsoftu (MIT alebo Apache-2.0). Rovnakú verziu už do programu prináša Tauri, takže
 # nepribúda nový cudzí kód; vlastný prepis tisícok volaní Direct3D a WASAPI by bol len zdroj chýb.
@@ -56,6 +58,7 @@ features = [
     "Win32_System_Variant",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ]
 

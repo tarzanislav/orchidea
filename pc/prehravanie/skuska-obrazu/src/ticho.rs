@@ -35,7 +35,7 @@ impl Ticho {
 
 fn hraj(stoj: &AtomicBool) -> Result<String, ChybaZvuku> {
     let _com = Com::zapni()?;
-    let vystup = najdi_vystup(Rezim::Zdielany)?;
+    let vystup = najdi_vystup(Rezim::Zdielany, None)?;
     let mut p = PrudZvuku::otvor(
         &vystup,
         &NastavenieHdmi {

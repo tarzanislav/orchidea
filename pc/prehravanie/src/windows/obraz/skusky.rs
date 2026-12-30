@@ -33,6 +33,49 @@ fn titulky_v_snimke() {
     }
 }
 
+/// Najjasnejšie body stĺpcov a riadkov zo skutočnej karty vedú k orezaniu pruhov, aj keď má obraz dekodéra okraj.
+#[test]
+fn pruhy_v_snimke() {
+    let g = Grafika::nova().unwrap();
+    let k = Kreslenie::nove(&g).unwrap();
+    let (s, v) = (336usize, 192usize);
+    for hlbka in [Hlbka::Osem, Hlbka::Desat] {
+        let mut video = KresleneVideo::z_pamate(&k, (s as u32, v as u32), hlbka).unwrap();
+        // viditeľné je 320 × 180 od (8, 4), film v ňom má hore a dole pruh 24 bodov; okraj dekodéra svieti
+        let bod = |x: usize, y: usize| match (x.wrapping_sub(8), y.wrapping_sub(4)) {
+            (x, y) if x >= 320 || y >= 180 => 235,
+            (_, y) if !(24..156).contains(&y) => 16 + (y % 3) as u8,
+            (x, y) => 60 + ((x * 7 + y * 3) % 150) as u8,
+        };
+        let jas = (0..s * v).map(|i| bod(i % s, i / s));
+        let (jas, bajtov): (Vec<u8>, _) = match hlbka {
+            Hlbka::Osem => (jas.collect(), 1),
+            Hlbka::Desat => (jas.flat_map(|b| (u16::from(b) << 8).to_le_bytes()).collect(), 2),
+        };
+        let krok = s * bajtov;
+        let r = Roviny { jas: &jas, krok_jasu: krok, farba: &vec![128; krok * v / 2], krok_farby: krok };
+        video.nahraj_z_pamate(r, false).unwrap();
+        let mut sonda = sonda::Sonda::nova(&k, (320, 180)).unwrap();
+        assert_eq!(sonda.vezmi(), None);
+        let mut p = crate::pruhy::Pruhy::default();
+        for _ in 0..12 {
+            sonda.zadaj(&video, [8, 4, 320, 180]);
+            assert!(sonda.caka());
+            let [stlpce, riadky] = loop {
+                match sonda.vezmi() {
+                    Some(v) => break v,
+                    None => std::thread::sleep(std::time::Duration::from_millis(1)),
+                }
+            };
+            assert_eq!((stlpce.len(), riadky.len()), (320, 180));
+            assert!(riadky[..24].iter().chain(&riadky[156..]).all(|x| (16..=18).contains(x)), "{riadky:?}");
+            assert!(riadky[24..156].iter().chain(&stlpce).all(|x| (190..=210).contains(x)), "{riadky:?}");
+            p.meraj(&stlpce, &riadky, 16);
+        }
+        assert_eq!(p.orez().pouzi([8, 4, 320, 180]), [8, 28, 320, 132]);
+    }
+}
+
 /// Vykreslí snímku mimo obrazovky a vráti body RGB.
 fn vykresli(jas: &[u8], farba: &[u8], (s, v): (u32, u32), okno: [u32; 4], p: &PopisObrazu) -> Vec<[u8; 3]> {
     vykresli_pole(&[(jas, farba)], (s, v), okno, p, None)

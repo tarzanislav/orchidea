@@ -24,6 +24,27 @@ pub enum Tvar {
     Pomer(u32, u32),
 }
 
+impl Tvar {
+    /// Vynútený pomer strán platí pre celý obraz; keď sa z neho odrezali pruhy (`cast` z `cely`), zvyšok má iný.
+    pub fn orezany(self, cast: (u32, u32), cely: (u32, u32)) -> Self {
+        let Self::Pomer(a, b) = self else { return self };
+        let zlomok = |x: u32, c: u32, z: u32| {
+            let v = f64::from(x) * 4096.0 * f64::from(c) / f64::from(z.max(1));
+            (v.round() as u32).max(1)
+        };
+        if cast == cely { self } else { Self::Pomer(zlomok(a, cast.0, cely.0), zlomok(b, cast.1, cely.1)) }
+    }
+}
+
+/// Rozmer `cely`, z ktorého sa ukazuje len časť `video` z `povodne` bodov.
+pub fn zmenseny(cely: (u32, u32), video: (u32, u32), povodne: (u32, u32)) -> (u32, u32) {
+    let z = |c: u32, v: u32, p: u32| {
+        let p = u64::from(p.max(1));
+        u32::try_from((u64::from(c) * u64::from(v) + p / 2) / p).unwrap_or(c).max(1)
+    };
+    (z(cely.0, video.0, povodne.0), z(cely.1, video.1, povodne.1))
+}
+
 /// Obdĺžnik v obrazových bodoch okna.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Obdlznik {
@@ -196,6 +217,22 @@ mod skusky {
         let roh = Obdlznik { x: 100, y: 50, sirka: 320, vyska: 180 };
         assert_eq!(roh.uloz(stary, Tvar::Vyplnit), o(100, 20, 320, 240));
         assert_eq!(okno.uloz((0, 0), Tvar::Vyplnit), None);
+    }
+
+    #[test]
+    fn tvar_bez_pruhov() {
+        // film 2,40 : 1 v obraze 16 : 9
+        let (cely, cast) = ((1920, 1080), (1920, 800));
+        assert_eq!(zmenseny(cely, cast, cely), cast);
+        // DVD: body nie sú štvorcové
+        assert_eq!(zmenseny((1024, 576), (720, 432), (720, 576)), (1024, 432));
+        assert_eq!(zmenseny((0, 0), (1, 1), (0, 0)), (1, 1));
+        let okno = Obdlznik { x: 0, y: 0, sirka: 1920, vyska: 1080 };
+        assert_eq!(Tvar::Vyplnit.orezany(cast, cely), Tvar::Vyplnit);
+        assert_eq!(Tvar::Pomer(4, 3).orezany(cely, cely), Tvar::Pomer(4, 3));
+        // starý film 4 : 3 s pruhmi po stranách, vysielaný ako široký: vynútený tvar 16 : 9 platí pre celý obraz
+        let t = Tvar::Pomer(16, 9).orezany((1440, 1080), cely);
+        assert_eq!(okno.uloz((1440, 1080), t), o(240, 0, 1440, 1080));
     }
 
     #[test]

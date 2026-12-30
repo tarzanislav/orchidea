@@ -5,14 +5,16 @@ use super::budik::{HlasenieStraty, Zvonec};
 use super::cas;
 use super::grafika::Grafika;
 use super::karta::{SnimkaKarty, Vlastnosti};
+use super::obraz::sonda::Sonda;
 use super::obraz::{KresleneVideo, Kreslenie, Pole, Roviny};
 use super::obrazovka::{NaHdr, Obrazovka};
 use super::plocha::Plocha;
 use super::titulky::KresleneTitulky;
 use crate::dekodovanie::Pozicana;
 use crate::farby::{DruhHdr, Hlbka, hdr, s_udajmi_suboru};
+use crate::pruhy::Pruhy;
 use crate::softver::SnimkaPamate;
-use crate::umiestnenie::zobrazeny_rozmer;
+use crate::umiestnenie::{zmenseny, zobrazeny_rozmer};
 use crate::vystup::{Farby, ObrazoveTitulky, Platno, Ukazane, Ukazovany};
 use orchidea_farba::prekladanie::{self, Rovina};
 use orchidea_hevc::PopisObrazu;
@@ -29,6 +31,9 @@ const CAKANIE_MS: u32 = 4;
 
 /// Ako často sa pri kreslení procesorom pozrieť, či nepribudla grafická karta.
 const OVERIT_KARTY_NS: i64 = 2_000_000_000;
+
+/// Ako často sa hľadajú čierne pruhy, keď si to človek zapol.
+const PRUHY_NS: i64 = 500_000_000;
 
 /// Snímka z jedného z dekodérov.
 pub enum Snimka {
@@ -94,6 +99,10 @@ pub struct PlatnoPlochy {
     farba: FarbaVidea,
     ukazany: Option<Ukazovany>,
     obrazovka: Obrazovka,
+    /// hľadač čiernych pruhov; `None` = neorezáva sa a nič sa nemeria
+    pruhy: Option<Pruhy>,
+    /// kedy sa majú merať znova
+    pruhy_o: i64,
 }
 
 /// Všetko, čo žije na jednej karte.
@@ -110,16 +119,26 @@ struct Kresliar {
     zabrate: bool,
     kreslenie: Kreslenie,
     titulky: KresleneTitulky,
+    sonda: Option<Sonda>,
     video: Option<KresleneVideo>,
     ciel: Option<(ID3D11RenderTargetView, (u32, u32))>,
     /// rozmer a tvar, ktoré plocha už pozná; pýtať sa jej pri každej snímke by znamenalo čakať na vlákno okna
-    miesto: Option<[(u32, u32); 2]>,
+    miesto: Option<[(u32, u32); 3]>,
     /// najväčší jas obrazovky, keď sú snímky reťaze v HDR
     na_hdr: Option<u32>,
     /// reťaz HDR odmietla, viac sa to neskúša
     hdr_nejde: bool,
     /// čo sa má nakresliť ako druhé pole poslednej snímky
-    druhe: Option<(Pole, [u32; 4], PopisObrazu)>,
+    druhe: Option<(Pole, Vyrez, PopisObrazu)>,
+}
+
+/// Ktorá časť dekódovaného obrazu sa ukáže.
+#[derive(Clone, Copy)]
+struct Vyrez {
+    /// vľavo, hore, šírka, výška
+    okno: [u32; 4],
+    /// rozmer aj s odrezanými pruhmi
+    cely: (u32, u32),
 }
 
 impl PlatnoPlochy {
@@ -141,6 +160,8 @@ impl PlatnoPlochy {
             farba: FarbaVidea::default(),
             ukazany: None,
             obrazovka: Obrazovka::nova(na_hdr),
+            pruhy: None,
+            pruhy_o: 0,
         })
     }
 
@@ -149,6 +170,16 @@ impl PlatnoPlochy {
         let v = v.unwrap_or_default();
         self.tvar = v.zobrazena_sirka.zip(v.zobrazena_vyska).filter(|t| t.0 > 0 && t.1 > 0);
         self.farba = v.farba;
+    }
+
+    /// Orezávať čierne pruhy, ktoré sú súčasťou obrazu. Platí od ďalšej snímky.
+    pub fn nastav_orezanie(&mut self, ano: bool) {
+        if ano != self.pruhy.is_some() {
+            self.pruhy = ano.then(Pruhy::default);
+        }
+        if let Some(k) = self.kresli.as_mut().filter(|_| !ano) {
+            k.sonda = None;
+        }
     }
 
     /// Pri najbližšom kroku vytvorí obraz znova, akoby karta zmizla.
@@ -191,6 +222,7 @@ impl Kresliar {
             zabrate: false,
             kreslenie,
             titulky,
+            sonda: None,
             video: None,
             ciel: None,
             miesto: None,
@@ -242,17 +274,19 @@ impl Kresliar {
 
     fn priprav_ciel(
         &mut self,
-        rozmer: (u32, u32),
+        Vyrez { okno, cely }: Vyrez,
         popis: &PopisObrazu,
         tvar: Option<(u32, u32)>,
     ) -> Result<()> {
+        let rozmer = (okno[2], okno[3]);
         if self.ciel.as_ref().is_none_or(|c| c.1 != rozmer) {
             self.pust_ciel();
         }
-        let zobrazene = tvar.unwrap_or_else(|| zobrazeny_rozmer(rozmer, popis.pomer_stran));
-        if self.miesto != Some([rozmer, zobrazene]) {
-            self.plocha.zmen_video(rozmer, zobrazene)?;
-            self.miesto = Some([rozmer, zobrazene]);
+        let cele = tvar.unwrap_or_else(|| zobrazeny_rozmer(cely, popis.pomer_stran));
+        let zobrazene = zmenseny(cele, rozmer, cely);
+        if self.miesto != Some([rozmer, zobrazene, cele]) {
+            self.plocha.zmen_video(rozmer, zobrazene, cele)?;
+            self.miesto = Some([rozmer, zobrazene, cele]);
         }
         if self.ciel.is_none() {
             let mut c = None;
@@ -292,12 +326,13 @@ impl Kresliar {
     /// Nakreslí poslednú prevzatú snímku a odovzdá ju obrazovke.
     fn odovzdaj(
         &mut self,
-        okno: [u32; 4],
+        vyrez: Vyrez,
         popis: &PopisObrazu,
         pole: Option<Pole>,
         tvar: Option<(u32, u32)>,
     ) -> Result<()> {
-        self.priprav_ciel((okno[2], okno[3]), popis, tvar)?;
+        self.priprav_ciel(vyrez, popis, tvar)?;
+        let okno = vyrez.okno;
         if let (Some(v), Some((c, _))) = (&self.video, &self.ciel) {
             v.kresli(c, okno, popis, pole);
             self.titulky.kresli(c, (okno[2], okno[3]), self.na_hdr.is_some());
@@ -306,6 +341,24 @@ impl Kresliar {
         unsafe { self.retaz.Present(1, DXGI_PRESENT(0)).ok()? };
         self.zabrate = false;
         Ok(())
+    }
+
+    /// Zoberie hotové meranie jasu, a keď je čas, zadá ďalšie z poslednej prevzatej snímky. Vráti, či ho zadalo.
+    fn zmeraj_pruhy(&mut self, p: &mut Pruhy, okno: [u32; 4], cierna: u8, je_cas: bool) -> Result<bool> {
+        let rozmer = (okno[2], okno[3]);
+        let mut sonda = match self.sonda.take().filter(|s| s.rozmer() == rozmer) {
+            Some(s) => s,
+            None => Sonda::nova(&self.kreslenie, rozmer)?,
+        };
+        if let Some([stlpce, riadky]) = sonda.vezmi() {
+            p.meraj(&stlpce, &riadky, cierna);
+        }
+        let zadat = je_cas && !sonda.caka();
+        if let Some(v) = self.video.as_ref().filter(|_| zadat) {
+            sonda.zadaj(v, okno);
+        }
+        self.sonda = Some(sonda);
+        Ok(zadat)
     }
 
     /// Môže obrazovka prevziať ďalšiu snímku?
@@ -324,7 +377,7 @@ pub(super) fn ukazovany(v: &Vlastnosti) -> Ukazovany {
         None => Farby::Bezne,
     };
     let bitov = if v.hlbka == Hlbka::Desat { 10 } else { 8 };
-    Ukazovany { rozmer: (v.okno[2], v.okno[3]), bitov, farby, na_hdr: None }
+    Ukazovany { rozmer: (v.okno[2], v.okno[3]), bitov, farby, na_hdr: None, orezany: None }
 }
 
 fn chyba(e: Error) -> String {
@@ -349,14 +402,30 @@ impl Platno<Pozicana<Snimka>> for PlatnoPlochy {
         let jas = if film_hdr { self.obrazovka.hdr(self.plocha.okno(), cas::teraz_ns()) } else { None };
         k.prepni_hdr(jas);
         k.nahraj(s, &vlastnosti, pole.is_some()).map_err(chyba)?;
-        k.odovzdaj(okno, &popis, pole, self.tvar).map_err(chyba)?;
-        k.druhe = pole.map(|p| (p.druhe(), okno, popis));
-        self.ukazany = Some(Ukazovany { na_hdr: k.na_hdr, ..ukazovany(&vlastnosti) });
+        let mut vyrez = Vyrez { okno, cely: (okno[2], okno[3]) };
+        if let Some(p) = &mut self.pruhy {
+            let t = cas::teraz_ns();
+            let cierna = if popis.plny_rozsah { 0 } else { 16 };
+            match k.zmeraj_pruhy(p, okno, cierna, t >= self.pruhy_o) {
+                Ok(zadane) => {
+                    if zadane {
+                        self.pruhy_o = t + PRUHY_NS;
+                    }
+                    vyrez.okno = p.orez().pouzi(okno);
+                }
+                // karta to nevie: film sa pozerá ďalej s pruhmi
+                Err(_) => self.pruhy = None,
+            }
+        }
+        k.odovzdaj(vyrez, &popis, pole, self.tvar).map_err(chyba)?;
+        k.druhe = pole.map(|p| (p.druhe(), vyrez, popis));
+        let orezany = Some((vyrez.okno[2], vyrez.okno[3])).filter(|r| *r != vyrez.cely);
+        self.ukazany = Some(Ukazovany { na_hdr: k.na_hdr, orezany, ..ukazovany(&vlastnosti) });
         Ok(if pole.is_some() { Ukazane::PrvePole } else { Ukazane::Cela })
     }
 
     fn ukaz_druhe_pole(&mut self) -> std::result::Result<bool, String> {
-        let Some((k, (pole, okno, popis))) = self.kresli.as_mut().and_then(|k| k.druhe.map(|d| (k, d)))
+        let Some((k, (pole, vyrez, popis))) = self.kresli.as_mut().and_then(|k| k.druhe.map(|d| (k, d)))
         else {
             return Ok(true);
         };
@@ -364,7 +433,7 @@ impl Platno<Pozicana<Snimka>> for PlatnoPlochy {
             return Ok(false);
         }
         k.druhe = None;
-        k.odovzdaj(okno, &popis, Some(pole), self.tvar).map_err(chyba)?;
+        k.odovzdaj(vyrez, &popis, Some(pole), self.tvar).map_err(chyba)?;
         Ok(true)
     }
 

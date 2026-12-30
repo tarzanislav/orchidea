@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Systém sám ohlási, že sa zmenil predvolený zvukový výstup (pripojené slúchadlá). Pýtať sa ho dookola by na chvíľu
+//! Systém sám ohlási, že sa zmenil predvolený zvukový výstup alebo pribudol či zmizol iný (pripojené slúchadlá). Pýtať sa ho dookola by na chvíľu
 //! zdržalo vlákno, ktoré ukazuje obraz.
 
 use std::sync::Arc;
@@ -24,6 +24,7 @@ impl IMMNotificationClient_Impl for Prijemca_Impl {
         Ok(())
     }
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        self.0.store(true, Ordering::Relaxed);
         Ok(())
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
@@ -57,7 +58,7 @@ impl Strazca {
         }
     }
 
-    /// Zmenil sa predvolený výstup od predošlého pýtania?
+    /// Zmenilo sa niečo na výstupoch od predošlého pýtania?
     pub fn zmena(&self) -> bool {
         self.zmena.swap(false, Ordering::Relaxed)
     }
@@ -74,6 +75,7 @@ impl Drop for Strazca {
 #[allow(clippy::unwrap_used)]
 mod skusky {
     use super::*;
+    use windows::Win32::Media::Audio::DEVICE_STATE_ACTIVE;
     use windows::core::w;
 
     #[test]
@@ -87,5 +89,8 @@ mod skusky {
             unsafe { s.prijemca.OnDefaultDeviceChanged(smer, eConsole, w!("x")).unwrap() };
             assert_eq!((s.zmena(), s.zmena()), (ma, false));
         }
+        // SAFETY: ako vyššie
+        unsafe { s.prijemca.OnDeviceStateChanged(w!("x"), DEVICE_STATE_ACTIVE).unwrap() };
+        assert!(s.zmena(), "vybraný výstup sa mohol vrátiť");
     }
 }

@@ -20,17 +20,22 @@ use orchidea_media::r5::{
 };
 use std::marker::PhantomData;
 use std::time::Duration;
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
     AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_DEVICE_INVALIDATED,
     AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED, AUDCLNT_E_UNSUPPORTED_FORMAT, AUDCLNT_SHAREMODE_EXCLUSIVE,
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-    IAudioClient, IAudioClock, IAudioRenderClient, IAudioStreamVolume, IMMDevice, IMMDeviceEnumerator,
-    MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0, eConsole, eRender,
+    DEVICE_STATE_ACTIVE, IAudioClient, IAudioClock, IAudioRenderClient, IAudioStreamVolume, IMMDevice,
+    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
+    eConsole, eRender,
 };
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    STGM_READ,
 };
-use windows::core::{Error, GUID, HRESULT, Result as VysledokWin};
+use windows::Win32::System::Variant::VT_LPWSTR;
+use windows::core::{Error, GUID, HRESULT, HSTRING, Result as VysledokWin};
 
 const PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
 /// Dolby Digital a Dolby Digital Plus v balení IEC 61937.
@@ -86,22 +91,73 @@ impl Drop for Com {
     }
 }
 
-/// Predvolený výstup systému a čo prijme.
+/// Nájdený výstup a čo prijme.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VystupZvuku {
     pub schopnosti: SchopnostiHdmi,
     pub rezim: Rezim,
-    /// označenie zariadenia v systéme – len na zistenie, či sa výstup zmenil
+    /// označenie zariadenia v systéme
     id: String,
     /// obvodové reproduktory sú po bokoch (maska 5.1 zariadenia)
     bocne: bool,
 }
 
-fn predvolene() -> VysledokWin<IMMDevice> {
-    // SAFETY: COM je zapnutý (vyžaduje opis modulu)
+/// Zvukový výstup počítača na výber.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Zariadenie {
+    pub id: String,
+    /// ako sa volá vo Windows
+    pub meno: String,
+    pub predvolene: bool,
+}
+
+/// Všetky zapnuté výstupy v poradí systému.
+pub fn zariadenia() -> Vysledok<Vec<Zariadenie>> {
+    let _com = Com::zapni()?;
+    let hlavne = predvolene().and_then(|z| oznacenie(&z)).ok();
+    // SAFETY: COM je zapnutý, poradové čísla sú v rozsahu zoznamu
     unsafe {
         let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        e.GetDefaultAudioEndpoint(eRender, eConsole)
+        let zoznam = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let mut v = Vec::new();
+        for i in 0..zoznam.GetCount()? {
+            // výstup, ktorý medzitým zmizol, sa vynechá
+            let Ok(z) = zoznam.Item(i) else { continue };
+            let Ok(id) = oznacenie(&z) else { continue };
+            let meno = z.OpenPropertyStore(STGM_READ).and_then(|u| u.GetValue(&MENO_ZARIADENIA));
+            let meno = meno.ok().and_then(|m| text(&m)).unwrap_or_default();
+            v.push(Zariadenie { predvolene: hlavne.as_ref() == Some(&id), id, meno });
+        }
+        Ok(v)
+    }
+}
+
+fn text(m: &PROPVARIANT) -> Option<String> {
+    // SAFETY: druh hodnoty sa overí skôr, než sa číta; text patrí hodnote a skopíruje sa
+    unsafe {
+        let m = &m.Anonymous.Anonymous;
+        if m.vt == VT_LPWSTR { m.Anonymous.pwszVal.to_string().ok() } else { None }
+    }
+}
+
+/// `PKEY_Device_FriendlyName`
+const MENO_ZARIADENIA: PROPERTYKEY =
+    PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
+
+fn predvolene() -> VysledokWin<IMMDevice> {
+    zvolene(None)
+}
+
+/// Výstup, ktorý si človek vybral; keď nie je pripojený alebo si nevybral, predvolený výstup systému.
+fn zvolene(id: Option<&str>) -> VysledokWin<IMMDevice> {
+    // SAFETY: COM je zapnutý (vyžaduje opis modulu), text žije počas volania
+    unsafe {
+        let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let vybrane = id.and_then(|id| e.GetDevice(&HSTRING::from(id)).ok());
+        match vybrane.filter(|z| z.GetState().is_ok_and(|s| s == DEVICE_STATE_ACTIVE)) {
+            Some(z) => Ok(z),
+            None => e.GetDefaultAudioEndpoint(eRender, eConsole),
+        }
     }
 }
 
@@ -165,9 +221,9 @@ fn prijme(k: &IAudioClient, f: &WAVEFORMATEXTENSIBLE) -> bool {
     unsafe { k.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, (&raw const *f).cast(), None).0 == 0 }
 }
 
-/// Zistí predvolený výstup a čo v danom režime prijme.
-pub fn najdi_vystup(rezim: Rezim) -> Vysledok<VystupZvuku> {
-    let z = predvolene()?;
+/// Zistí výstup (`id` = vybraný, inak predvolený) a čo v danom režime prijme.
+pub fn najdi_vystup(rezim: Rezim, id: Option<&str>) -> Vysledok<VystupZvuku> {
+    let z = zvolene(id)?;
     // SAFETY: platné zariadenie
     let k: IAudioClient = unsafe { z.Activate(CLSCTX_ALL, None)? };
     let (kanalov, maska) = miesanie(&k)?;
@@ -206,9 +262,9 @@ pub fn najdi_vystup(rezim: Rezim) -> Vysledok<VystupZvuku> {
 }
 
 impl VystupZvuku {
-    /// Používateľ medzitým zvolil iný predvolený výstup. Trvá aj niekoľko milisekúnd.
-    pub fn zmenil_sa(&self) -> bool {
-        predvolene().and_then(|z| oznacenie(&z)).map_or(true, |id| id != self.id)
+    /// Má teraz hrať iný výstup? `id` = vybraný, inak predvolený. Trvá aj niekoľko milisekúnd.
+    pub fn zmenil_sa(&self, id: Option<&str>) -> bool {
+        zvolene(id).and_then(|z| oznacenie(&z)).map_or(true, |id| id != self.id)
     }
 }
 
@@ -257,7 +313,7 @@ impl PrudZvuku {
             return Err(ChybaZvuku::Format);
         }
         let f = format(druh, n.frekvencia, rozlozenie.maska, rozlozenie.kanalov() as u16, nadoba, platnych);
-        let klient = zacni(&predvolene()?, v.rezim, &f)?;
+        let klient = zacni(&zvolene(Some(&v.id))?, v.rezim, &f)?;
         // SAFETY: klient je pripravený; služby patria jemu
         unsafe {
             let hodiny: IAudioClock = klient.GetService()?;
@@ -444,9 +500,13 @@ impl Prud for PrudZvuku {
     }
 }
 
-/// Predvolený zvukový výstup systému v zvolenom režime.
+/// Zvukový výstup systému v zvolenom režime.
 pub struct ZvukovkaWindows {
     rezim: Rezim,
+    /// výstup, ktorý si človek vybral; `None` = predvolený
+    vybrany: Option<String>,
+    /// výber sa zmenil a ešte sa podľa neho nehľadalo
+    novy_vyber: bool,
     vystup: Option<VystupZvuku>,
     /// naposledy počítač nemal žiadny výstup
     ziadny: bool,
@@ -456,19 +516,19 @@ pub struct ZvukovkaWindows {
 
 impl ZvukovkaWindows {
     pub fn nova(rezim: Rezim) -> Self {
-        Self { rezim, vystup: None, ziadny: false, strazca: None }
+        Self { rezim, vybrany: None, novy_vyber: false, vystup: None, ziadny: false, strazca: None }
     }
 }
 
 impl Zvukovka for ZvukovkaWindows {
     fn najdi(&mut self) -> Vysledok<SchopnostiHdmi> {
-        self.vystup = None;
+        (self.vystup, self.novy_vyber) = (None, false);
         if self.strazca.is_none() {
             self.strazca = Strazca::novy().ok();
         }
         // čo sa zmenilo doteraz, zohľadní už toto hľadanie
         let _ = self.strazca.as_ref().map(Strazca::zmena);
-        let v = najdi_vystup(self.rezim);
+        let v = najdi_vystup(self.rezim, self.vybrany.as_deref());
         self.ziadny = matches!(v, Err(ChybaZvuku::ZiadnyVystup));
         let v = v?;
         let s = v.schopnosti.clone();
@@ -482,14 +542,19 @@ impl Zvukovka for ZvukovkaWindows {
     }
 
     fn zmenila_sa(&self) -> bool {
-        if self.strazca.as_ref().is_some_and(|s| !s.zmena()) {
+        if self.strazca.as_ref().is_some_and(|s| !s.zmena()) && !self.novy_vyber {
             return false;
         }
         match &self.vystup {
-            Some(v) => v.zmenil_sa(),
+            Some(v) => v.zmenil_sa(self.vybrany.as_deref()),
             // slúchadlá pripojené až počas filmu
             None => self.ziadny && predvolene().is_ok(),
         }
+    }
+
+    fn vyber(&mut self, id: Option<String>) {
+        self.novy_vyber |= id != self.vybrany;
+        self.vybrany = id;
     }
 }
 
@@ -547,6 +612,25 @@ fn stis(data: &mut [u8], vzorka: usize, h: f32) {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// Na počítači bez zvuku (stroj so skúškami) je zoznam prázdny alebo služba nebeží.
+    #[test]
+    fn zoznam_vystupov() {
+        let Ok(v) = zariadenia() else { return };
+        assert_eq!(v.iter().filter(|z| z.predvolene).count(), usize::from(!v.is_empty()));
+        let _com = Com::zapni();
+        for z in &v {
+            assert!(!z.id.is_empty() && !z.meno.is_empty());
+            assert!(
+                najdi_vystup(Rezim::Zdielany, Some(&z.id))
+                    .is_ok_and(|n| n.id == z.id && !n.zmenil_sa(Some(&z.id)))
+            );
+        }
+        // výstup, ktorý už nie je pripojený, nahradí predvolený
+        let hlavne = v.iter().find(|z| z.predvolene).map(|z| z.id.clone());
+        assert_eq!(najdi_vystup(Rezim::Zdielany, Some("{odpojený}")).ok().map(|n| n.id), hlavne);
+        println!("výstupov: {}", v.len());
+    }
 
     #[test]
     fn stisenie_vzoriek() {

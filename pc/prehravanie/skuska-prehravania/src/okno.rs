@@ -12,7 +12,7 @@ use orchidea_prehravanie::karta_vie::KartaVie;
 use orchidea_prehravanie::meranie::zatazenie;
 use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou, popis};
 use orchidea_prehravanie::prehravac::zdrzania::Vynechanie;
-use orchidea_prehravanie::prehravac::{Faza, Povod, Stav, zisk};
+use orchidea_prehravanie::prehravac::{Faza, Hlasitost, Povod, Stav};
 use orchidea_prehravanie::umiestnenie::{Obdlznik, Tvar};
 use orchidea_prehravanie::windows::HWND;
 use orchidea_prehravanie::windows::grafika::Grafika;
@@ -44,7 +44,7 @@ struct Film {
 
 pub struct Program {
     film: Mutex<Option<Film>>,
-    hlasitost: Mutex<f32>,
+    hlasitost: Mutex<Hlasitost>,
     /// posledný ohlásený stav
     stav: Arc<Mutex<Stav>>,
     skupina: Option<Skupina>,
@@ -125,6 +125,8 @@ impl Program {
             plocha: plocha.clone(),
             karta: *zamok(&self.karta),
             na_hdr: self.na_hdr,
+            vystup: None,
+            orezat: false,
         };
         let (o, stav) = (okno.clone(), self.stav.clone());
         let prehravac = Prehravac::spusti(n, move |s| {
@@ -252,7 +254,7 @@ fn prehravac(urob: &str, hodnota: Option<f64>, program: State<'_, Program>, okno
         "posun_na" => program.prikaz(Prikaz::Posun(ns)),
         "posun_o" => program.prikaz(Prikaz::PosunO(ns)),
         "hlasitost" => {
-            let z = zisk(h);
+            let z = Hlasitost::z_posuvnika(h, false);
             *zamok(&program.hlasitost) = z;
             program.prikaz(Prikaz::Hlasitost(z));
         }
@@ -356,7 +358,7 @@ pub fn spusti() {
     let v = tauri::Builder::default()
         .manage(Program {
             film: Mutex::new(None),
-            hlasitost: Mutex::new(1.0),
+            hlasitost: Mutex::default(),
             stav: Arc::default(),
             skupina,
             zataz: Mutex::new(None),

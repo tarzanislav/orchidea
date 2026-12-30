@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::core::{Error, Result};
 
-const HODNOTY: &str = r"
+pub(super) const HODNOTY: &str = r"
 cbuffer Hodnoty : register(b0) {
     float4 cervena, zelena, modra;
     float2 zaciatok, mierka;   // vyrez v textúre (0-1) a prevod bodov ciela na neho
@@ -145,7 +145,7 @@ float3 svetlo_bodu(float3 e) {
 ";
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Hodnoty {
     pub farby: [[f32; 4]; 3],
     pub zaciatok: [f32; 2],

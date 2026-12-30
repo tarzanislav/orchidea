@@ -42,8 +42,18 @@ impl Drop for Slucka {
 
 impl System for Umely {
     fn pusti(&self, z: Zadanie, hlas: Hlas) -> Result<Box<dyn Hra>, String> {
-        let zvuk = (z.zisk * 100.0).round();
-        zamok(&self.zapis).push(format!("pusti {:?} od {} zvuk {zvuk}", z.povod, z.od_ns / 1_000_000));
+        let zvuk = (z.hlasitost.zisk * 100.0).round();
+        let mut t = format!("pusti {:?} od {} zvuk {zvuk}", z.povod, z.od_ns / 1_000_000);
+        if z.hlasitost.vyrovnat {
+            t += " vyrovnaný";
+        }
+        if z.orezat {
+            t += " bez pruhov";
+        }
+        if let Some(v) = z.vystup {
+            t += &format!(" do {v}");
+        }
+        zamok(&self.zapis).push(t);
         self.hlasy.send(hlas).unwrap();
         Ok(Box::new(Slucka(self.zapis.clone())))
     }
@@ -60,6 +70,9 @@ impl System for Umely {
     }
     fn cela_obrazovka(&self, ano: bool) -> bool {
         ano
+    }
+    fn vystupy_zvuku(&self) -> Result<Vec<Vystup>, String> {
+        Ok(vec![Vystup { id: "{a}".into(), meno: "Slúchadlá".into(), predvoleny: true }])
     }
 }
 
@@ -205,7 +218,7 @@ fn film_od_kliku_po_koniec() {
     let cakane = [
         "PosunO(-10000000000)".to_string(),
         "Zvuk(2)".into(),
-        "Hlasitost(0.0)".into(),
+        "Hlasitost(Hlasitost { zisk: 0.0, zosilnit_db: 0.0, vyrovnat: false })".into(),
         format!("Miesto({o:?}) 220"),
         "Pomer(4, 3)".into(),
     ];
@@ -318,8 +331,36 @@ fn hlasitost_prezije_zatvorenie_programu() {
     dalsi.povedz(r#""urob":"hlasitost","hodnota":36"#);
     dalsi.stalo_sa();
     assert_eq!(dalsi.stav("stlmene"), "false");
-    assert_eq!([nacitaj(""), nacitaj("140 0"), nacitaj("x")], [(100.0, false); 3]);
+    assert_eq!(["", "240 0", "x"].map(Zvyky::nacitaj), [(); 3].map(|()| Zvyky::default()));
     assert_eq!(Pomer::default().slovo(), "povodny");
+}
+
+#[test]
+fn zvyky_platia_hned_aj_nabuduce() {
+    let s = Skuska::nova("zvyky");
+    let predvolene = ["vyrovnanie", "orezanie", "vystup"].map(|k| s.stav(k));
+    assert_eq!(predvolene, ["false", "false", "null"], "kým si to človek nezapne, nič nepribudne");
+    drop(s.pusti(r#"{"druh":"subor"}"#));
+    s.povedz(r#""urob":"vyrovnanie""#);
+    s.povedz(r#""urob":"orezanie""#);
+    s.povedz(r#""urob":"vystup","id":"{b}""#);
+    s.povedz(r#""urob":"hlasitost","hodnota":150"#);
+    s.r.ukonci();
+    let povely = s.stalo_sa().join("\n");
+    for ma in [
+        "zosilnit_db: 0.0, vyrovnat: true",
+        "Orezat(true)",
+        "Vystup(Some(\"{b}\"))",
+        "zisk: 1.0, zosilnit_db: 6.0",
+    ] {
+        assert!(povely.contains(ma), "{ma}: {povely}");
+    }
+    let dalsi = Skuska::s_pamatou(&s.pamat);
+    drop(dalsi.pusti(r#"{"druh":"subor"}"#));
+    assert_eq!(dalsi.stalo_sa(), ["pusti Subor od 5000 zvuk 100 vyrovnaný bez pruhov do {b}"]);
+    assert_eq!((dalsi.stav("hlasitost"), dalsi.stav("vystup")), ("150".into(), r#""{b}""#.into()));
+    let v = dalsi.povedz(r#""urob":"vystupy""#).zapis();
+    assert_eq!(v, r#"{"vystupy":[{"id":"{a}","meno":"Slúchadlá","predvoleny":true}]}"#);
 }
 
 const DIEL: &str = r#"{"druh":"diel","kluc":"d7.1"}"#;

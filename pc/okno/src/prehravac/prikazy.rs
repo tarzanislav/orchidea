@@ -62,6 +62,14 @@ pub enum Prikaz {
     },
     CelaObrazovka(bool),
     Pomer(Pomer),
+    /// tiché dialógy hlasnejšie, výbuchy tichšie
+    Vyrovnanie(bool),
+    /// orezať čierne pruhy, ktoré sú súčasťou obrazu
+    Orezanie(bool),
+    /// kam ide zvuk; `None` = predvolený výstup systému
+    Vystup(Option<String>),
+    /// ktoré výstupy zvuku počítač má
+    Vystupy,
 }
 
 /// Tvar obrazu so slovom, ktorým ho volá stránka.
@@ -99,6 +107,8 @@ impl Pomer {
 /// Jeden deň.
 const NAJDLHSI_CASOVAC_MIN: f64 = 1_440.0;
 const NAJVIAC_SNIMOK: f64 = 250.0;
+/// Nad 100 sa zvuk zosilňuje.
+pub const NAJVIAC_HLASITOST: f64 = 200.0;
 
 fn kde(j: &Json) -> Option<Kde> {
     match j {
@@ -178,7 +188,9 @@ impl Prikaz {
                 }
             }
             "posun_stopy" => Self::PosunStopy(druh()?, ms("o_ms").ok_or("chýba o_ms")?),
-            "hlasitost" => Self::Hlasitost(cislo("hodnota").ok_or("chýba hodnota")?.clamp(0.0, 100.0)),
+            "hlasitost" => {
+                Self::Hlasitost(cislo("hodnota").ok_or("chýba hodnota")?.clamp(0.0, NAJVIAC_HLASITOST))
+            }
             "stlmit" => Self::Stlmit(ano()),
             "plocha" => Self::Plocha {
                 kde: j.kluc("kde").and_then(kde).ok_or("neznáme miesto obrazu")?,
@@ -190,6 +202,16 @@ impl Prikaz {
                 let p = Pomer::VSETKY.into_iter().find(|p| p.slovo() == h);
                 Self::Pomer(p.ok_or("neznámy pomer strán")?)
             }
+            "vyrovnanie" => Self::Vyrovnanie(ano()),
+            "orezanie" => Self::Orezanie(ano()),
+            "vystup" => match j.kluc("id") {
+                None | Some(Json::Null) => Self::Vystup(None),
+                Some(Json::Text(id)) if !id.is_empty() && !id.contains(char::is_control) => {
+                    Self::Vystup(Some(id.clone()))
+                }
+                _ => return Err("neznámy výstup zvuku".into()),
+            },
+            "vystupy" => Self::Vystupy,
             u => return Err(format!("prehrávač nevie: {u}")),
         })
     }
@@ -221,7 +243,19 @@ mod skusky {
         ma(r#""urob":"usek","od_ms":1200,"do_ms":3400.4"#, Prikaz::Usek(1_200, 3_400));
         ma(r#""urob":"stopa","druh":"titulky","id":null"#, Prikaz::Stopa(Druh::Titulky, None));
         ma(r#""urob":"stopa","druh":"zvuk","id":2"#, Prikaz::Stopa(Druh::Zvuk, Some(2)));
-        ma(r#""urob":"hlasitost","hodnota":140"#, Prikaz::Hlasitost(100.0));
+        ma(r#""urob":"hlasitost","hodnota":140"#, Prikaz::Hlasitost(140.0));
+        ma(r#""urob":"hlasitost","hodnota":900"#, Prikaz::Hlasitost(200.0));
+        ma(r#""urob":"vyrovnanie""#, Prikaz::Vyrovnanie(true));
+        ma(r#""urob":"orezanie","ano":false"#, Prikaz::Orezanie(false));
+        ma(r#""urob":"vystup","id":"{0.0}.{a}""#, Prikaz::Vystup(Some("{0.0}.{a}".into())));
+        ma(r#""urob":"vystup","id":null"#, Prikaz::Vystup(None));
+        assert!(
+            p(r#""urob":"vystup","id":"a
+b""#)
+            .is_err(),
+            "nesmie pridať riadok do súboru s nastavením"
+        );
+        assert!(p(r#""urob":"vystup","id":5"#).is_err());
         ma(r#""urob":"pomer","hodnota":"16:9""#, Prikaz::Pomer(Pomer::Siroky));
         ma(r#""urob":"cela_obrazovka","ano":false"#, Prikaz::CelaObrazovka(false));
         ma(r#""urob":"plocha","kde":"okno","za_ms":220"#, Prikaz::Plocha { kde: Kde::Okno, za_ms: 220 });

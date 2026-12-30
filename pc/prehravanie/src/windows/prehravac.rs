@@ -17,7 +17,7 @@ use crate::dekodovanie::{Dekodovac, Dvojica, Ktorykolvek, Snimky, VlaknoDekodera
 use crate::karta_vie::KartaVie;
 use crate::obnova::Obnovy;
 pub use crate::prehravac::Prikaz;
-use crate::prehravac::{Faza, Povod, Slucka, Stav, TitulkyKZvuku, Zdroj};
+use crate::prehravac::{Faza, Hlasitost, Povod, Slucka, Stav, TitulkyKZvuku, Zdroj};
 use crate::softver::SoftverH264;
 use orchidea_media::prehravanie::VolbyPrehravania;
 use orchidea_media::r5::{Obnova, TokVidea};
@@ -44,7 +44,9 @@ pub struct Nastavenie {
     pub od_ns: i64,
     /// súbor na disku, film zo siete alebo živá stanica
     pub povod: Povod,
-    pub hlasitost: f32,
+    pub hlasitost: Hlasitost,
+    /// označenie výstupu zvuku; `None` = predvolený
+    pub vystup: Option<String>,
     pub rezim: Rezim,
     pub volby: VolbyPrehravania,
     /// ako sa titulky vyberú samy; `None` = začne sa bez nich
@@ -54,6 +56,8 @@ pub struct Nastavenie {
     /// čo má dekódovať grafická karta (výsledok jej skúšky), ostatné procesor
     pub karta: KartaVie,
     pub na_hdr: NaHdr,
+    /// orezávať čierne pruhy, ktoré sú súčasťou obrazu
+    pub orezat: bool,
 }
 
 /// Bežiaci prehrávač. Keď zanikne, prehrávanie skončí.
@@ -162,10 +166,12 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
         };
         Ok(VlaknoDekodera::kartou(Dvojica { karta, procesor }, zobud))
     };
-    let platno = PlatnoPlochy::nove(grafika, n.plocha, zvonec.clone(), n.na_hdr)?;
+    let mut platno = PlatnoPlochy::nove(grafika, n.plocha, zvonec.clone(), n.na_hdr)?;
+    platno.nastav_orezanie(n.orezat);
     let mut s =
         Slucka::nova(n.zdroj, Box::new(ZvukovkaWindows::nova(n.rezim)), Box::new(vyroba), platno, n.volby);
     s.nastav_hlasitost(n.hlasitost);
+    s.vyber_vystup(n.vystup);
     s.nastav_povod(n.povod);
     if let Some(vyber) = n.titulky {
         s.nastav_titulky_same(vyber);
@@ -254,11 +260,13 @@ fn hraj(
                 Prikaz::Usek(od, po) => s.prehraj_usek(od, po, t),
                 Prikaz::Nazivo => s.nazivo(t),
                 Prikaz::Hlasitost(h) => s.nastav_hlasitost(h),
+                Prikaz::Vystup(id) => s.vyber_vystup(id),
                 Prikaz::Zvuk(i) => s.vyber_zvuk(i, t),
                 Prikaz::Titulky(i) => s.vyber_titulky(i, t),
                 Prikaz::PosunZvuku(o) => s.posun_zvuku(o, t),
                 Prikaz::PosunTitulkov(o) => s.posun_titulkov(o, t),
                 Prikaz::Stav => {}
+                Prikaz::Orezat(ano) => s.platno().nastav_orezanie(ano),
                 Prikaz::ObnovObraz => s.platno().vynut_obnovu(),
             }
         }

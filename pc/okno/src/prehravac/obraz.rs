@@ -2,7 +2,7 @@
 //! Obraz a zvuk vo Windows: plocha pod stránkou, grafická karta a skutočný prehrávač.
 
 use super::prikazy::Kde;
-use super::riadic::{Hlas, Hra, System, Zadanie};
+use super::riadic::{Hlas, Hra, System, Vystup, Zadanie};
 use orchidea_media::prehravanie::VolbyPrehravania;
 use orchidea_prehravanie::karta_vie::{KartaVie, Skuska};
 use orchidea_prehravanie::prehravac::Prikaz;
@@ -11,7 +11,7 @@ use orchidea_prehravanie::windows::grafika::Grafika;
 use orchidea_prehravanie::windows::obrazovka::NaHdr;
 use orchidea_prehravanie::windows::plocha::{Plocha, Sposob};
 use orchidea_prehravanie::windows::prehravac::{Nastavenie, Prehravac};
-use orchidea_prehravanie::windows::zvuk::Rezim;
+use orchidea_prehravanie::windows::zvuk::{Rezim, zariadenia};
 use orchidea_prehravanie::windows::{HWND, kontrola, skuska_karty};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -173,7 +173,9 @@ impl System for Obraz {
                 zdroj: z.zdroj,
                 od_ns: z.od_ns,
                 povod: z.povod,
-                hlasitost: z.zisk,
+                hlasitost: z.hlasitost,
+                vystup: z.vystup,
+                orezat: z.orezat,
                 rezim: Rezim::Zdielany,
                 volby: VolbyPrehravania::default(),
                 titulky: Some(z.titulky),
@@ -229,5 +231,10 @@ impl System for Obraz {
             Ok(()) => ano,
             Err(_) => self.okno.is_fullscreen().unwrap_or(false),
         }
+    }
+
+    fn vystupy_zvuku(&self) -> Result<Vec<Vystup>, String> {
+        let v = zariadenia().map_err(|e| format!("Zoznam výstupov zvuku sa nedá zistiť ({e})."))?;
+        Ok(v.into_iter().map(|z| Vystup { id: z.id, meno: z.meno, predvoleny: z.predvolene }).collect())
     }
 }

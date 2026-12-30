@@ -3,14 +3,14 @@
 //! nikdy nečakajú. V pokoji spí.
 
 use super::prikazy::{Casovac, Druh, Kde, Pomer, Prikaz};
-use super::stav::{Ohlasene, Vypnut, obj};
+use super::stav::{Ohlasene, Vypnut, Zvyky, obj};
 use orchidea_media::json::{self, Json};
 use orchidea_media::limity::Limity;
 use orchidea_media::{kontajner, zdroj::SuborovyZdroj};
 use orchidea_prehravanie::citanie::Dopredu;
 use orchidea_prehravanie::prehravac::titulky::popis;
 use orchidea_prehravanie::prehravac::{
-    Faza, NejdeOtvorit, Povod, Prikaz as Povel, Stav, TitulkyKZvuku, zisk,
+    Faza, Hlasitost, NejdeOtvorit, Povod, Prikaz as Povel, Stav, TitulkyKZvuku,
 };
 use orchidea_prehravanie::umiestnenie::Tvar;
 use orchidea_stahovac::prehravanie::{
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 const PREPINANIE: Duration = Duration::from_millis(200);
 /// Dve stanice do takejto chvíle po sebe = človek prepína.
 const PREPINA: Duration = Duration::from_millis(900);
-/// Hlasitosť sa uloží, až keď sa posuvník ustáli.
+/// Hlasitosť a ostatné zvyky sa uložia, až keď sa posuvník ustáli.
 const USTALENIE: Duration = Duration::from_secs(1);
 /// Miesto sa počas hrania ohlási raz za minútu; slučka sa sama ozve o čosi skôr alebo neskôr.
 const MIESTO: Duration = Duration::from_secs(50);
@@ -43,7 +43,10 @@ pub struct Zadanie {
     pub zdroj: orchidea_prehravanie::prehravac::Zdroj,
     pub povod: Povod,
     pub od_ns: i64,
-    pub zisk: f32,
+    pub hlasitost: Hlasitost,
+    /// označenie výstupu zvuku; `None` = predvolený
+    pub vystup: Option<String>,
+    pub orezat: bool,
     pub titulky: TitulkyKZvuku,
     pub na_hdr: bool,
 }
@@ -63,6 +66,15 @@ pub trait System: Send + Sync + 'static {
     fn tvar(&self, t: Tvar);
     /// Vráti, či okno po zmene naozaj je na celej obrazovke.
     fn cela_obrazovka(&self, ano: bool) -> bool;
+    fn vystupy_zvuku(&self) -> Result<Vec<Vystup>, String>;
+}
+
+/// Zvukový výstup počítača.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vystup {
+    pub id: String,
+    pub meno: String,
+    pub predvoleny: bool,
 }
 
 type Otvor = Box<dyn Fn(String) -> Result<Dielo, ChybaZdroja> + Send>;
@@ -122,12 +134,14 @@ impl Spolocne {
 
 /// Prehrávač programu.
 pub struct Riadic {
+    system: Arc<dyn System>,
     posli: Sender<Uloha>,
     spolocne: Arc<Spolocne>,
 }
 
 impl Riadic {
-    /// `otvor` urobí z odkazu stránky dielo, `udalost` dostane text JSON po každej zmene, `pamat` je súbor s hlasitosťou.
+    /// `otvor` urobí z odkazu stránky dielo, `udalost` dostane text JSON po každej zmene, `pamat` je súbor so
+    /// zvykmi ([`Zvyky`]).
     pub fn spusti(
         system: Arc<dyn System>,
         otvor: Otvor,
@@ -135,15 +149,15 @@ impl Riadic {
         pamat: PathBuf,
     ) -> Self {
         let (posli, prijmi) = channel();
-        let (hlasitost, stlmene) = nacitaj(&std::fs::read_to_string(&pamat).unwrap_or_default());
+        let zvyky = Zvyky::nacitaj(&std::fs::read_to_string(&pamat).unwrap_or_default());
         let spolocne = Arc::new(Spolocne {
-            ohlasene: Mutex::new(Ohlasene { hlasitost, stlmene, ..Ohlasene::default() }),
+            ohlasene: Mutex::new(Ohlasene { zvyky, ..Ohlasene::default() }),
             poradie: AtomicU64::new(0),
             pozeranie: Mutex::default(),
             udalost: Box::new(udalost),
         });
         let v = Vlakno {
-            system,
+            system: system.clone(),
             otvor,
             spolocne: spolocne.clone(),
             posli: posli.clone(),
@@ -153,7 +167,7 @@ impl Riadic {
             pustene: None,
         };
         thread::spawn(move || v.bez(&prijmi));
-        Self { posli, spolocne }
+        Self { system, posli, spolocne }
     }
 
     /// Príkaz stránky; odpoveď je stav alebo `null`, výsledok príde ako udalosť.
@@ -162,6 +176,7 @@ impl Riadic {
         let u = match p {
             Prikaz::Stav => return Ok(zamok(&self.spolocne.ohlasene).json()),
             Prikaz::Udaje => return Ok(self.udaje()),
+            Prikaz::Vystupy => return self.vystupy(),
             Prikaz::Prehrat { co, od_ms, v_relacii } => self.prehrat(co, od_ms, v_relacii),
             Prikaz::Dalsi | Prikaz::Predosly => {
                 let o = zamok(&self.spolocne.ohlasene);
@@ -185,6 +200,17 @@ impl Riadic {
         // odpoveď na klik je vidieť hneď, aj keď sa predošlé dielo ešte zatvára
         self.spolocne.zmen(|o| o.nove(co.clone()));
         Uloha::Prehrat { poradie, co, od_ms, v_relacii }
+    }
+
+    fn vystupy(&self) -> Result<Json, String> {
+        let v = self.system.vystupy_zvuku()?.into_iter().map(|v| {
+            obj(vec![
+                ("id", v.id.as_str().into()),
+                ("meno", v.meno.as_str().into()),
+                ("predvoleny", v.predvoleny.into()),
+            ])
+        });
+        Ok(obj(vec![("vystupy", Json::Pole(v.collect()))]))
     }
 
     /// Čerstvé počty: slučka sa ozýva len pri zmene, preto sa jej treba spýtať a chvíľu počkať.
@@ -211,13 +237,6 @@ impl Riadic {
             let _ = rx.recv_timeout(UKONCENIE);
         }
     }
-}
-
-/// Riadok `hlasitosť stlmené`.
-fn nacitaj(t: &str) -> (f64, bool) {
-    let mut c = t.split_whitespace();
-    let h = c.next().and_then(|h| h.parse().ok()).filter(|h| (0.0..=100.0).contains(h));
-    (h.unwrap_or(100.0), c.next() == Some("1"))
 }
 
 /// Hrajúce dielo. Poradie je dôležité: prehrávač musí skončiť skôr, ako zanikne pozeranie.
@@ -331,8 +350,8 @@ impl Vlakno {
 
     fn uloz(&mut self) {
         if std::mem::take(&mut self.neulozene) {
-            let o = zamok(&self.spolocne.ohlasene);
-            let _ = std::fs::write(&self.pamat, format!("{} {}\n", o.hlasitost, u8::from(o.stlmene)));
+            let zapis = zamok(&self.spolocne.ohlasene).zvyky.zapis();
+            let _ = std::fs::write(&self.pamat, zapis);
         }
     }
 
@@ -370,7 +389,9 @@ impl Vlakno {
         let od_ms = od_ms.map_or(d.od_ms, |m| m.saturating_add(pred)).min(i64::MAX as u64 / 1_000_000) as i64;
         let od_ns = if povod == Povod::Zive { 0 } else { od_ms * 1_000_000 };
         self.system.tvar(Tvar::Povodny);
-        let z = Zadanie { zdroj, povod, od_ns, zisk: self.zisk(), titulky, na_hdr: d.na_hdr };
+        let Zvyky { vystup, orezat, .. } = zamok(&self.spolocne.ohlasene).zvyky.clone();
+        let hlasitost = self.hlasitost();
+        let z = Zadanie { zdroj, povod, od_ns, hlasitost, vystup, orezat, titulky, na_hdr: d.na_hdr };
         match self.system.pusti(z, Box::new(hlas)) {
             Ok(hra) => {
                 self.film = Some(Film {
@@ -427,9 +448,10 @@ impl Vlakno {
         }
     }
 
-    fn zisk(&self) -> f32 {
-        let o = zamok(&self.spolocne.ohlasene);
-        if o.stlmene { 0.0 } else { zisk(o.hlasitost) }
+    fn hlasitost(&self) -> Hlasitost {
+        let z = &zamok(&self.spolocne.ohlasene).zvyky;
+        let h = Hlasitost::z_posuvnika(z.hlasitost, z.vyrovnat);
+        if z.stlmene { Hlasitost { zisk: 0.0, ..h } } else { h }
     }
 
     fn povel(&self, p: Povel) {
@@ -442,7 +464,12 @@ impl Vlakno {
         match p {
             Prikaz::Udaje => self.povel(Povel::Stav),
             // vybavené už pri príchode
-            Prikaz::Stav | Prikaz::Prehrat { .. } | Prikaz::Zastavit | Prikaz::Dalsi | Prikaz::Predosly => {}
+            Prikaz::Stav
+            | Prikaz::Vystupy
+            | Prikaz::Prehrat { .. }
+            | Prikaz::Zastavit
+            | Prikaz::Dalsi
+            | Prikaz::Predosly => {}
             Prikaz::VypnutO(kedy) => {
                 let v = kedy.map(|k| match k {
                     Casovac::Za(o) => Vypnut::O(Instant::now() + o),
@@ -478,8 +505,17 @@ impl Vlakno {
             Prikaz::Stopa(Druh::Titulky, i) => self.povel(Povel::Titulky(i)),
             Prikaz::PosunStopy(Druh::Zvuk, o) => self.povel(Povel::PosunZvuku(o * 1_000_000)),
             Prikaz::PosunStopy(Druh::Titulky, o) => self.povel(Povel::PosunTitulkov(o * 1_000_000)),
-            Prikaz::Hlasitost(h) => self.hlasitost(|o| (o.hlasitost, o.stlmene) = (h, false)),
-            Prikaz::Stlmit(ano) => self.hlasitost(|o| o.stlmene = ano),
+            Prikaz::Hlasitost(h) => self.zvuk(|z| (z.hlasitost, z.stlmene) = (h, false)),
+            Prikaz::Stlmit(ano) => self.zvuk(|z| z.stlmene = ano),
+            Prikaz::Vyrovnanie(ano) => self.zvuk(|z| z.vyrovnat = ano),
+            Prikaz::Orezanie(ano) => {
+                self.zvyk(|z| z.orezat = ano);
+                self.povel(Povel::Orezat(ano));
+            }
+            Prikaz::Vystup(id) => {
+                self.zvyk(|z| z.vystup.clone_from(&id));
+                self.povel(Povel::Vystup(id));
+            }
             Prikaz::Plocha { kde, za_ms } => self.system.umiestni(kde, za_ms),
             Prikaz::CelaObrazovka(ano) => {
                 let ano = self.system.cela_obrazovka(ano);
@@ -494,10 +530,14 @@ impl Vlakno {
         self.spolocne.zmen(|o| o.pomer = p);
     }
 
-    fn hlasitost(&mut self, f: impl FnOnce(&mut Ohlasene)) {
-        self.spolocne.zmen(f);
-        self.povel(Povel::Hlasitost(self.zisk()));
+    fn zvyk(&mut self, f: impl FnOnce(&mut Zvyky)) {
+        self.spolocne.zmen(|o| f(&mut o.zvyky));
         self.neulozene = true;
+    }
+
+    fn zvuk(&mut self, f: impl FnOnce(&mut Zvyky)) {
+        self.zvyk(f);
+        self.povel(Povel::Hlasitost(self.hlasitost()));
     }
 
     fn posun(&mut self, na_ms: i64, p: Povel) {

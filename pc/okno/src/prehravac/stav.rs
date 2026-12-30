@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Stav prehrávača pre stránku; opis je v `pc/prehravanie/ROZHRANIE.md`, časť 3.
 
-use super::prikazy::Pomer;
+use super::prikazy::{NAJVIAC_HLASITOST, Pomer};
 use orchidea_media::json::Json;
 use orchidea_media::stopa::DruhStopy;
 use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou, popis};
@@ -52,6 +52,58 @@ fn sused(s: Option<&Sused>) -> Json {
     s.map_or(Json::Null, |s| obj(vec![("nazov", s.nazov.as_str().into())]))
 }
 
+/// Nastavenie, ktoré platí pre každé dielo a prežije zatvorenie programu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Zvyky {
+    pub hlasitost: f64,
+    pub stlmene: bool,
+    pub vyrovnat: bool,
+    pub orezat: bool,
+    /// označenie výstupu zvuku; `None` = predvolený
+    pub vystup: Option<String>,
+}
+
+impl Default for Zvyky {
+    fn default() -> Self {
+        Self { hlasitost: 100.0, stlmene: false, vyrovnat: false, orezat: false, vystup: None }
+    }
+}
+
+impl Zvyky {
+    /// Prvý riadok je `hlasitosť stlmené`, ďalšie `názov=hodnota`; čo je poškodené, ostane predvolené.
+    pub fn nacitaj(t: &str) -> Self {
+        let mut z = Self::default();
+        let mut prvy = t.lines().next().unwrap_or_default().split_whitespace();
+        if let Some(h) = prvy.next().and_then(|h| h.parse().ok())
+            && (0.0..=NAJVIAC_HLASITOST).contains(&h)
+        {
+            z.hlasitost = h;
+        }
+        z.stlmene = prvy.next() == Some("1");
+        for (nazov, hodnota) in t.lines().filter_map(|r| r.split_once('=')) {
+            match nazov {
+                "vyrovnat" => z.vyrovnat = hodnota == "1",
+                "orezat" => z.orezat = hodnota == "1",
+                "vystup" => z.vystup = Some(hodnota.to_string()).filter(|h| !h.is_empty()),
+                _ => {}
+            }
+        }
+        z
+    }
+
+    pub fn zapis(&self) -> String {
+        let c = u8::from;
+        format!(
+            "{} {}\nvyrovnat={}\norezat={}\nvystup={}\n",
+            self.hlasitost,
+            c(self.stlmene),
+            c(self.vyrovnat),
+            c(self.orezat),
+            self.vystup.as_deref().unwrap_or_default()
+        )
+    }
+}
+
 /// Čo človek vidí: hrajúce dielo, nastavenie a posledný stav slučky.
 #[derive(Debug, Clone)]
 pub struct Ohlasene {
@@ -62,8 +114,7 @@ pub struct Ohlasene {
     pub stav: Stav,
     /// kedy stav prišiel; poloha sa od neho dopočíta
     pub kedy: Instant,
-    pub hlasitost: f64,
-    pub stlmene: bool,
+    pub zvyky: Zvyky,
     pub pomer: Pomer,
     pub cela_obrazovka: bool,
     pub predosly: Option<Sused>,
@@ -82,8 +133,7 @@ impl Default for Ohlasene {
             povod: Povod::Subor,
             stav: Stav::default(),
             kedy: Instant::now(),
-            hlasitost: 100.0,
-            stlmene: false,
+            zvyky: Zvyky::default(),
             pomer: Pomer::Povodny,
             cela_obrazovka: false,
             predosly: None,
@@ -95,7 +145,7 @@ impl Default for Ohlasene {
 }
 
 impl Ohlasene {
-    /// Začína sa nové dielo. Hlasitosť ostáva, tvar obrazu patril predošlému.
+    /// Začína sa nové dielo. Hlasitosť a ostatné zvyky ostávajú, tvar obrazu patril predošlému.
     pub fn nove(&mut self, co: Json) {
         // časovač „po tomto diele“ skončeným dielom splnil, čo mal; kým dielo hrá, platí pre to, na ktoré človek prešiel
         if self.stav.faza == Faza::Skoncene {
@@ -107,8 +157,9 @@ impl Ohlasene {
     }
 
     pub fn nic(&mut self) {
-        let Self { hlasitost, stlmene, cela_obrazovka, vypnut, .. } = *self;
-        *self = Self { hlasitost, stlmene, cela_obrazovka, vypnut, ..Self::default() };
+        let Self { cela_obrazovka, vypnut, .. } = *self;
+        let zvyky = std::mem::take(&mut self.zvyky);
+        *self = Self { zvyky, cela_obrazovka, vypnut, ..Self::default() };
     }
 
     /// Človek prehrávanie zastavil. Časovač na minúty ide ďalej, môže si pustiť niečo iné.
@@ -170,8 +221,11 @@ impl Ohlasene {
             ("posun_do_ms", posun_do.map_or(Json::Null, ms)),
             ("relacia", usek(self.cast_ms.map(|(od, po)| (v_ns(od), v_ns(po))))),
             ("stopy", self.stopy()),
-            ("hlasitost", (self.hlasitost.round() as i64).into()),
-            ("stlmene", self.stlmene.into()),
+            ("hlasitost", (self.zvyky.hlasitost.round() as i64).into()),
+            ("stlmene", self.zvyky.stlmene.into()),
+            ("vyrovnanie", self.zvyky.vyrovnat.into()),
+            ("orezanie", self.zvyky.orezat.into()),
+            ("vystup", text(self.zvyky.vystup.as_deref())),
             ("pomer", self.pomer.slovo().into()),
             ("cela_obrazovka", self.cela_obrazovka.into()),
             ("titulky", self.titulky()),

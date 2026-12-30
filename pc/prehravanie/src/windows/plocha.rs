@@ -79,12 +79,20 @@ struct Miesto {
     video: (u32, u32),
     /// v akom tvare sa majú ukázať
     zobrazene: (u32, u32),
+    /// tvar celého obrazu aj s odrezanými pruhmi
+    cele: (u32, u32),
     /// kde v okne smie obraz byť a ako sa doň uloží
     oblast: Option<Obdlznik>,
     tvar: Tvar,
     /// kde obraz je alebo kam sa práve presúva
     presun: Option<Presun>,
     vidno: bool,
+}
+
+impl Miesto {
+    fn uloz(&self, oblast: Obdlznik) -> Option<Obdlznik> {
+        oblast.uloz(self.zobrazene, self.tvar.orezany(self.zobrazene, self.cele))
+    }
 }
 
 // SAFETY: DirectComposition aj DXGI sú voľne použiteľné z viacerých vlákien, okno sa z cudzieho vlákna mení len
@@ -107,6 +115,7 @@ impl Plocha {
             miesto: Mutex::new(Miesto {
                 video,
                 zobrazene: video,
+                cele: video,
                 oblast: None,
                 tvar: Tvar::Povodny,
                 presun: None,
@@ -167,21 +176,20 @@ impl Plocha {
         let kam = {
             let mut m = self.miesto();
             m.oblast = Some(oblast);
-            oblast.uloz(m.zobrazene, m.tvar)
+            m.uloz(oblast)
         };
         kam.map_or(Ok(()), |kam| self.umiestni_za(kam, i64::from(za_ms.min(2_000)) * 1_000_000))
     }
 
-    /// Snímky budú mať iný rozmer. Volať z vlákna, ktoré do plochy kreslí, keď už nedrží žiadnu jej snímku.
-    pub fn zmen_video(&self, video: (u32, u32), zobrazene: (u32, u32)) -> Result<()> {
+    /// Snímky budú mať iný rozmer; `cele` je tvar obrazu aj s odrezanými pruhmi. Volať z vlákna, ktoré do plochy kreslí, keď už nedrží žiadnu jej snímku.
+    pub fn zmen_video(&self, video: (u32, u32), zobrazene: (u32, u32), cele: (u32, u32)) -> Result<()> {
         let zmena = {
             let mut m = self.miesto();
             let zmena = m.video != video;
-            if !zmena && m.zobrazene == zobrazene {
+            if !zmena && (m.zobrazene, m.cele) == (zobrazene, cele) {
                 return Ok(());
             }
-            m.video = video;
-            m.zobrazene = zobrazene;
+            (m.video, m.zobrazene, m.cele) = (video, zobrazene, cele);
             zmena
         };
         if zmena && let Some(v) = &*self.vnutro() {
@@ -213,7 +221,7 @@ impl Plocha {
 
     fn prepocitaj(&self) -> Result<()> {
         let m = *self.miesto();
-        let Some(kam) = m.oblast.and_then(|o| o.uloz(m.zobrazene, m.tvar)) else { return Ok(()) };
+        let Some(kam) = m.oblast.and_then(|o| m.uloz(o)) else { return Ok(()) };
         let zostava = m.presun.map_or(0, |p| p.zaciatok_ns.saturating_add(p.trvanie_ns) - cas::teraz_ns());
         self.umiestni_za(kam, zostava.max(0))
     }
