@@ -2,6 +2,7 @@ import { dniArchivu, trvanie } from '../lib/slovnik'
 import { bezOpakovania, jeDrobna } from '../komponenty/program/drobne'
 import { pasHodiny, type DruhTv, type ModelTv, type StanicaTv, type ZnakTv, type ZostavaTv } from '../komponenty/program/tv'
 import type { Odporucana, Relacia, Stanica, Zostava } from './most'
+import { hrajStanicu } from './hra.svelte'
 import { oz, vofronte, type Skutocna } from './oznacenie.svelte'
 import { MOJ, S_ARCHIVOM, VSETKY, vyber } from './stanice.svelte'
 import { app, menoDna, obnov, odtien, plan } from './stav.svelte'
@@ -78,6 +79,7 @@ export function modelTv() {
   const m: ModelTv = {
     get kluc() { return `${vyber.skupina} ${vyber.hladat}` }, get den() { return String(app.den) },
     get stanice() { return stanice }, relacie: (s) => relacie.get(s.id) ?? null, strop: STROP,
+    hrajStanicu: vyber.bez ? undefined : (s) => hrajStanicu(s),
     vidno(id) { if (id.join() !== app.viditelne.join()) { app.viditelne = id; void obnov() } },
     temy: TEMY, get krajiny() { return krajiny }, get zostavy() { return zostavy },
     get rezim() { return !!oz.rezim }, ozn: (r) => !!oz.rezim && oz.je(oz.rezim, r as Skutocna), neda: (r) => (oz.rezim ? oz.neda(oz.rezim, r as Skutocna) : ''), oznac: (r) => oz.oznac(r as Skutocna),

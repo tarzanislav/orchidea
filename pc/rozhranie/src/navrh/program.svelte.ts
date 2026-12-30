@@ -1,9 +1,9 @@
 import { app, hrajStanicu, staniceSkupiny } from '../lib/stav.svelte'
 import { jeOznacena, neda, oz, oznac, videna, vPozriet, kluc } from '../lib/oznacovanie.svelte'
 import { dniArchivu, trvanie } from '../lib/slovnik'
-import { TEMY, TERAZ, cas, cast, hodnotenieRelacie, krajinaRelacie, stanice, temyRelacie, titulRelacie, tituly, vZdroji, type Relacia, type Stanica } from '../lib/udaje'
+import { TEMY, TERAZ, cas, cast, dalej, hodnotenieRelacie, krajinaRelacie, stanice, temyRelacie, teraz as terazNa, titulRelacie, tituly, vZdroji, type Relacia, type Stanica } from '../lib/udaje'
 import { jeDrobna } from '../komponenty/program/drobne'
-import { pasHodiny, type ModelTv, type RelaciaTv, type StanicaTv, type ZnakTv } from '../komponenty/program/tv'
+import { pasHodiny, type ModelTv, type PraveTv, type RelaciaTv, type StanicaTv, type UsekTv, type ZnakTv } from '../komponenty/program/tv'
 /* Vymyslené stanice a relácie v tvare spoločnej stránky TV program (src/komponenty/program). */
 export const DNI = ['Včera', 'Dnes', 'Utorok', 'Streda', 'Štvrtok', 'Piatok', 'Sobota']
 export const INE_DNI = ['po 21. 12.', 'ut 22. 12.', 'st 23. 12.', 'št 24. 12.', 'pi 25. 12.', 'so 26. 12.', ...DNI]
@@ -19,6 +19,8 @@ export function relaciaTv(s: Stanica, r: Relacia, pred = 0): RelaciaTv {
 }
 const RELACIE = new Map(stanice.map((s) => [s.id, s.program.map((r) => relaciaTv(s, r))]))
 export const stanicaNavrhu = (id: string) => STANICE.get(id)!
+const usek = (x?: Relacia): UsekTv | null => (x ? { od: x.od, do: x.do, cas: cas(x.od), casDo: cas(x.do), nazov: x.nazov, cast: cast(x) } : null)
+export const praveNavrhu = (s: StanicaTv): PraveTv => { const x = zdrojS.get(s.id)!; return { teraz: usek(terazNa(x)), dalej: usek(dalej(x)) } }
 export const zdroj = (r: RelaciaTv) => [zdrojS.get(r.s.id)!, zdrojR.get(r.id)!] as const
 const vKinovni = (r: RelaciaTv) => app.ano.kinovna && tituly.some((t) => t.nazov === r.nazov && vZdroji(t, 'Kinovna'))
 const odporuc = (id: string[], preco: string[]) => id.flatMap((s, i) => { const r = RELACIE.get(s)?.filter((x) => !x.bolo && ['film', 'serial', 'dokument'].includes(x.druh!))[i % 2]; return r ? [{ r, preco: preco[i % preco.length]! }] : [] })

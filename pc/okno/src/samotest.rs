@@ -97,11 +97,6 @@ impl Samotest {
     }
 
     fn prehravac(&self, app: &AppHandle, okno: &WebviewWindow, t: &mut String) -> Result<(), String> {
-        // ovládanie nad obrazom kreslí stránka až neskôr; tu ju stačí spriehľadniť
-        let js =
-            "for (const x of [document.documentElement, document.body]) x.style.background = 'transparent';
-            document.getElementById('app').style.opacity = 0.35";
-        okno.eval(js).map_err(|e| e.to_string())?;
         let c = Clovek { app, okno };
         kontrola(&c, t)?;
         self.subor(&c, t)?;
@@ -112,6 +107,8 @@ impl Samotest {
         let pusti = format!("urob: 'prehrat', co: {{ {DIELO} }}");
         c.povedz(&pusti)?;
         let _ = writeln!(t, "hrá po {} ms", c.cakaj("hra")?);
+        // stránka obraz ukáže v rohu; klik na lištu dole ho dá cez celé okno, na snímke je aj ovládanie
+        c.cele_okno()?;
         self.znamenie("hra");
         let (k, u) = (c.text_json("kapitoly")?, c.text_json("uvod")?);
         let _ = writeln!(t, "kapitoly {k}, úvod {u}");
@@ -123,13 +120,15 @@ impl Samotest {
         let (v, m) = (c.okno.inner_size(), c.okno.current_monitor());
         let cela = v.ok().zip(m.ok().flatten()).is_some_and(|(v, m)| v == *m.size());
         let _ = writeln!(t, "celá obrazovka: {cela}, stav {}", c.text("cela_obrazovka")?);
-        c.js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")?;
+        let klaves_esc = "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))";
+        c.js(klaves_esc)?;
         spi(1_000);
         let esc = c.text("cela_obrazovka")? == "false" && !c.okno.is_fullscreen().unwrap_or(true);
         let _ = writeln!(t, "Esc zrušil celú obrazovku: {esc}");
-        c.povedz("urob: 'plocha', kde: { x: 60, y: 200, sirka: 640, vyska: 360 }, za_ms: 220")?;
+        // druhé Esc zmenší obraz do rohu
+        c.js(klaves_esc)?;
         self.znamenie("miesto");
-        c.povedz("urob: 'plocha', kde: 'okno'")?;
+        c.cele_okno()?;
         c.povedz("urob: 'posun', na_ms: 3000")?;
         spi(700);
         c.povedz("urob: 'pozastavit'")?;
@@ -170,6 +169,7 @@ impl Samotest {
 
         pusti("stanica", &s[0])?;
         let _ = writeln!(t, "stanica: hrá po {} ms", c.cakaj("hra")?);
+        c.cele_okno()?;
         self.znamenie("stanica");
         c.povedz("urob: 'pozastavit'")?;
         c.cakaj("pozastavene")?;
@@ -232,12 +232,11 @@ fn serial(c: &Clovek, t: &mut String) -> Result<(), String> {
     c.povedz("urob: 'dalsi'")?;
     c.cakaj("nacitava")?;
     let _ = writeln!(t, "ďalší diel: hrá po {} ms, {}", c.cakaj("hra")?, c.text("podnazov")?);
-    c.povedz("urob: 'posun', na_ms: 97000")?;
-    c.cakaj("skoncene")?;
     let (dalsi, vypnut) = (c.text_json("dalsi")?, c.text_json("vypnut_o")?);
-    let _ = writeln!(t, "po poslednom dieli: ďalší {dalsi}, vypnúť {vypnut}");
-    c.povedz("urob: 'zastavit'")?;
-    c.cakaj("nic")?;
+    let _ = writeln!(t, "posledný diel: ďalší {dalsi}, vypnúť {vypnut}");
+    c.povedz("urob: 'posun', na_ms: 97000")?;
+    // keď dohrá, stránka prehrávač zavrie sama
+    let _ = writeln!(t, "po poslednom dieli zavreté po {} ms", c.cakaj("nic")?);
     if dalsi == "null" && vypnut.contains(r#""po_dieli":true"#) {
         Ok(())
     } else {
@@ -273,6 +272,12 @@ impl Clovek<'_> {
         self.js(&format!(
             "window.__TAURI__.core.invoke('prehravac', {{ prikaz: JSON.stringify({{ prikaz: 'prehravac', {urob} }}) }})"
         ))
+    }
+
+    /// Klik na lištu dole: obraz cez celé okno aj s ovládaním.
+    fn cele_okno(&self) -> Result<(), String> {
+        spi(500);
+        self.js("document.querySelector('footer .co')?.click()")
     }
 
     fn js(&self, js: &str) -> Result<(), String> {

@@ -6,6 +6,7 @@
   import { tok, trvanie, velkost } from '../lib/slovnik'
   import BezIptv from './BezIptv.svelte'
   import Front from './Front.svelte'
+  import { hra } from './hra.svelte'
   import type { StiahnutySubor, Uloha } from './most'
   import Orezat from './Orezat.svelte'
   import { orezanie } from './orezanie.svelte'
@@ -45,7 +46,7 @@
     <button class="tl" onclick={() => urob('otvor_priecinok')}><Ikona meno="priecinok" v={18} />Otvoriť priečinok</button>
     {#if idu.length}<button class="tl" onclick={() => vsetky(idu, 'pozastavit')}><Ikona meno="pauza" v={18} />Pozastaviť všetko</button>{:else if stoja.length}<button class="tl" onclick={() => vsetky(stoja, 'pokracovat')}><Ikona meno="hrat" v={18} />Pokračovať</button>{/if}</div>
   {#if app.zalozka === 'hotove'}
-    <Stiahnute polozky={subory} vybrana={vybrana?.id ?? null} orez={(h) => void orezanie.otvor(podla(h))} ukaz={(h) => strih(h, 'ukaz')} odober={(h) => { if (h.id === vybrana?.id) orezanie.zavri(); void strih(h, 'odober') }} {editor} />
+    <Stiahnute polozky={subory} vybrana={vybrana?.id ?? null} orez={(h) => void orezanie.otvor(podla(h))} hraj={(h) => hra.pust({ druh: 'subor', id: podla(h).id }, { nazov: h.nazov })} ukaz={(h) => strih(h, 'ukaz')} odober={(h) => { if (h.id === vybrana?.id) orezanie.zavri(); void strih(h, 'odober') }} {editor} />
   {:else}
     {#if bezia.length}<ul class="ulohy">
       {#each bezia as u (u.id)}

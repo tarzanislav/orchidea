@@ -72,6 +72,7 @@ enum Uloha {
         poradie: u64,
         co: Json,
         od_ms: Option<u64>,
+        v_relacii: bool,
     },
     Zastav(u64),
     Prikaz(Prikaz),
@@ -161,7 +162,7 @@ impl Riadic {
         let u = match p {
             Prikaz::Stav => return Ok(zamok(&self.spolocne.ohlasene).json()),
             Prikaz::Udaje => return Ok(self.udaje()),
-            Prikaz::Prehrat { co, od_ms } => self.prehrat(co, od_ms),
+            Prikaz::Prehrat { co, od_ms, v_relacii } => self.prehrat(co, od_ms, v_relacii),
             Prikaz::Dalsi | Prikaz::Predosly => {
                 let o = zamok(&self.spolocne.ohlasene);
                 let (sused, chyba) = match p {
@@ -170,7 +171,7 @@ impl Riadic {
                 };
                 let co = sused.as_ref().and_then(|s| json::rozober(s.co.as_bytes()).ok()).ok_or(chyba)?;
                 drop(o);
-                self.prehrat(co, None)
+                self.prehrat(co, None, false)
             }
             Prikaz::Zastavit => Uloha::Zastav(self.spolocne.dalsie()),
             p => Uloha::Prikaz(p),
@@ -179,11 +180,11 @@ impl Riadic {
         Ok(Json::Null)
     }
 
-    fn prehrat(&self, co: Json, od_ms: Option<u64>) -> Uloha {
+    fn prehrat(&self, co: Json, od_ms: Option<u64>, v_relacii: bool) -> Uloha {
         let poradie = self.spolocne.dalsie();
         // odpoveď na klik je vidieť hneď, aj keď sa predošlé dielo ešte zatvára
         self.spolocne.zmen(|o| o.nove(co.clone()));
-        Uloha::Prehrat { poradie, co, od_ms }
+        Uloha::Prehrat { poradie, co, od_ms, v_relacii }
     }
 
     /// Čerstvé počty: slučka sa ozýva len pri zmene, preto sa jej treba spýtať a chvíľu počkať.
@@ -256,7 +257,7 @@ impl Vlakno {
                 },
             };
             match u {
-                Ok(Uloha::Prehrat { poradie, co, od_ms }) => {
+                Ok(Uloha::Prehrat { poradie, co, od_ms, v_relacii }) => {
                     if !self.spolocne.plati(poradie) {
                         continue;
                     }
@@ -273,7 +274,7 @@ impl Vlakno {
                             continue;
                         }
                     }
-                    self.pusti(poradie, &co, od_ms);
+                    self.pusti(poradie, &co, od_ms, v_relacii);
                 }
                 Ok(Uloha::Zastav(poradie)) => {
                     self.skonci();
@@ -335,7 +336,7 @@ impl Vlakno {
         }
     }
 
-    fn pusti(&mut self, poradie: u64, co: &Json, od_ms: Option<u64>) {
+    fn pusti(&mut self, poradie: u64, co: &Json, od_ms: Option<u64>, v_relacii: bool) {
         let zlyhalo = |s: &Spolocne, e: ChybaZdroja| {
             if s.plati(poradie) {
                 let stav = Stav { faza: Faza::Chyba(e.text), da_sa_znova: e.znova, ..Stav::default() };
@@ -346,6 +347,8 @@ impl Vlakno {
             Ok(d) => d,
             Err(e) => return zlyhalo(&self.spolocne, e),
         };
+        let cast = d.pozeranie.co.cast_ms;
+        let pred = cast.filter(|_| v_relacii).map_or(0, |c| c.0);
         let pozeranie = Arc::new(d.pozeranie);
         *zamok(&self.spolocne.pozeranie) = Some(pozeranie.clone());
         let titulky = titulky_same(d.jazyky.clone(), d.titulky);
@@ -353,6 +356,7 @@ impl Vlakno {
         self.spolocne.zmen(|o| {
             (o.nazov, o.podnazov, o.povod) = (d.nazov, d.podnazov, povod);
             (o.predosly, o.dalsi) = (d.predosly, d.dalsi);
+            o.cast_ms = cast;
         });
         let (s, posli) = (self.spolocne.clone(), self.posli.clone());
         let hlas = move |stav: Stav| {
@@ -363,7 +367,7 @@ impl Vlakno {
             s.zmen(|o| o.prijmi(stav));
             let _ = posli.send(Uloha::Faza(poradie, faza));
         };
-        let od_ms = od_ms.unwrap_or(d.od_ms).min(i64::MAX as u64 / 1_000_000) as i64;
+        let od_ms = od_ms.map_or(d.od_ms, |m| m.saturating_add(pred)).min(i64::MAX as u64 / 1_000_000) as i64;
         let od_ns = if povod == Povod::Zive { 0 } else { od_ms * 1_000_000 };
         self.system.tvar(Tvar::Povodny);
         let z = Zadanie { zdroj, povod, od_ns, zisk: self.zisk(), titulky, na_hdr: d.na_hdr };
@@ -523,7 +527,7 @@ impl Vlakno {
         let Some(co) = co else { return };
         let poradie = self.spolocne.dalsie();
         self.spolocne.zmen(|o| o.nove(co.clone()));
-        self.pusti(poradie, &co, od_ms);
+        self.pusti(poradie, &co, od_ms, false);
     }
 }
 

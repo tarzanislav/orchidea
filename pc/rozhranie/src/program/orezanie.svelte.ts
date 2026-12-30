@@ -1,6 +1,7 @@
 import type { PrehravacStrihu, PriebehStrihu } from '../komponenty/stiahnute/stiahnute'
 import { prikaz, type StiahnutySubor, type UdajeStrihu } from './most'
-import { hrac } from './prehravac.svelte'
+import { hra } from './hra.svelte'
+import { hrac } from './hrac.svelte'
 import { app, obnov, oznam } from './stav.svelte'
 /* Orezanie stiahnutého súboru: ktorý súbor je otvorený, kde sa začína a končí a čo z neho vidno. Strihá motor. */
 class Orezanie {
@@ -86,7 +87,8 @@ class Orezanie {
       await this.#pusti(this.od)
     } catch (e) { povedz(e) }
   }
-  zavri = () => { if (this.id === null) return; this.id = null; this.#ciel = null; void hrac.urob('zastavit').catch(povedz) }
+  /** Keď medzitým hrá niečo iné, zavrie sa len editor. */
+  zavri = () => { if (this.id === null) return; this.id = null; this.#ciel = null; if (!hra.je) void hrac.urob('zastavit').catch(povedz) }
 }
 const povedz = (e: unknown) => oznam((e as Error).message)
 export const orezanie = new Orezanie()

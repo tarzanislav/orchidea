@@ -2,21 +2,17 @@
   import Ikona from './Ikona.svelte'
   import Karty from './Karty.svelte'
   import Okna from './Okna.svelte'
-  import type { Karta, Okno } from './kostra'
+  import { chytOkno, type Karta, type Okno } from './kostra'
   /** Horný okraj okna: v programe sa zaň okno chytí a presúva, dvojklik ho zväčší. */
   let { karty, uzke = false, hladaj, stahovanie, nastavenia, noc, prepniRezim, okno }: {
     karty: Karta[]; uzke?: boolean; hladaj?: () => void
     stahovanie?: { pocet: number; je: boolean; otvor: () => void }; nastavenia?: { je: boolean; otvor: () => void }
     noc: boolean; prepniRezim: () => void; okno?: Okno;
   } = $props()
-  function chyt(e: MouseEvent) {
-    if (!okno || e.button || (e.target as HTMLElement).closest('button, input, a')) return
-    if (e.detail === 2) okno.cele(); else okno.tahaj()
-  }
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions – presúvanie okna; to isté robia klávesy Windows a šípky -->
-<header class:karty={!uzke} onmousedown={chyt}>
+<header class:karty={!uzke} onmousedown={(e) => chytOkno(okno, e)}>
   <div class="znacka"><img src="./orchidea.png" alt="" width="28" height="28" draggable="false" /><b>ORCHIDEA</b></div>
   {#if !uzke}<Karty druh="navrchu" {karty} />{/if}
   {#if hladaj}<button class="hladat" onclick={hladaj} title="Hľadať vo všetkom (Ctrl K)">

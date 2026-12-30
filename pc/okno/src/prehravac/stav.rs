@@ -40,6 +40,10 @@ impl Vypnut {
     }
 }
 
+fn v_ns(ms: u64) -> i64 {
+    i64::try_from(ms).unwrap_or(0).saturating_mul(1_000_000)
+}
+
 fn usek(u: Option<(i64, i64)>) -> Json {
     u.map_or(Json::Null, |(od, po)| obj(vec![("od_ms", ms(od)), ("do_ms", ms(po))]))
 }
@@ -64,6 +68,8 @@ pub struct Ohlasene {
     pub cela_obrazovka: bool,
     pub predosly: Option<Sused>,
     pub dalsi: Option<Sused>,
+    /// kde v zázname je relácia; okolo nej je kúsok vysielania navyše
+    pub cast_ms: Option<(u64, u64)>,
     pub vypnut: Option<Vypnut>,
 }
 
@@ -82,6 +88,7 @@ impl Default for Ohlasene {
             cela_obrazovka: false,
             predosly: None,
             dalsi: None,
+            cast_ms: None,
             vypnut: None,
         }
     }
@@ -161,6 +168,7 @@ impl Ohlasene {
             ("trvanie_ms", s.trvanie_ns.map_or(Json::Null, ms)),
             ("posun_od_ms", posun_do.map_or(Json::Null, |_| 0i64.into())),
             ("posun_do_ms", posun_do.map_or(Json::Null, ms)),
+            ("relacia", usek(self.cast_ms.map(|(od, po)| (v_ns(od), v_ns(po))))),
             ("stopy", self.stopy()),
             ("hlasitost", (self.hlasitost.round() as i64).into()),
             ("stlmene", self.stlmene.into()),

@@ -100,6 +100,10 @@ impl Skuska {
                 (d.nazov, d.podnazov) = ("Linka".into(), Some(sused(n).nazov));
                 (d.predosly, d.dalsi) = ((n > 1).then(|| sused(n - 1)), (n < 3).then(|| sused(n + 1)));
             }
+            if co.contains("relacia") {
+                (d.od_ms, d.pozeranie.co.cast_ms) = (300_000, Some((300_000, 2_100_000)));
+                return Ok(d);
+            }
             if co.contains("stanica") {
                 d.zdroj =
                     Zdroj::Zive(Box::new(|_| Err(ChybaZdroja { text: "skúška".into(), znova: true })));
@@ -160,6 +164,22 @@ fn hlasenie(faza: Faza) -> Stav {
 }
 
 const FILM: &str = r#"{"druh":"film","kluc":"f1"}"#;
+
+/// Záznam z archívu má pred reláciou kúsok vysielania navyše; stránka počíta od začiatku relácie.
+#[test]
+fn relacia_od_zvoleneho_miesta() {
+    let s = Skuska::nova("relacia");
+    let _ = s.pusti(r#"{"druh":"relacia","stanica":"x1","od":1000,"do":2800}"#);
+    assert_eq!(s.stav("relacia"), r#"{"od_ms":300000,"do_ms":2100000}"#);
+    assert!(
+        zamok(&s.zapis).iter().any(|z| z.contains("od 300000 ")),
+        "bez miesta sa hrá od začiatku relácie"
+    );
+    let _ = s.pusti(r#"{"druh":"relacia","stanica":"x1","od":1000,"do":2800},"od_relacie_ms":60000"#);
+    assert!(zamok(&s.zapis).iter().any(|z| z.contains("od 360000 ")));
+    let _ = s.pusti(r#"{"druh":"film","kluc":"f1"}"#);
+    assert_eq!(s.stav("relacia"), "null");
+}
 
 #[test]
 fn film_od_kliku_po_koniec() {

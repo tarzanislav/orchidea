@@ -141,7 +141,7 @@ pub(crate) type Hlas = Arc<dyn Fn(KdeSom) + Send + Sync>;
 
 /// Drží ho ten, kto dielo prehráva. Keď zanikne, sťahovanie z toho istého účtu môže pokračovať.
 pub struct Pozeranie {
-    pub(crate) co: Polozka,
+    pub co: Polozka,
     pub(crate) hlas: Hlas,
     pub(crate) zrus: Arc<AtomicBool>,
 }

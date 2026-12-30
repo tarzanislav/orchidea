@@ -62,7 +62,7 @@ export const app = $state({
   /** Stav prehrávača v ukážke: obraz hrá, načítava sa, alebo zdroj neodpovedá. */
   video: 'hra' as 'hra' | 'nacitava' | 'chyba',
   /** Čo je v prehrávači otvorené vpravo. */
-  bocne: '' as '' | 'stopy' | 'zoznam' | 'nastavenia' | 'klavesy',
+  bocne: '' as '' | 'stopy' | 'zoznam' | 'nastavenia' | 'klavesy' | 'udaje',
   rychlost: 1,
   /** Zvolené titulky; null = podľa pravidla (len k cudziemu zvuku). */
   titulky: null as number | null,

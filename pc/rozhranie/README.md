@@ -21,6 +21,15 @@ alebo `src/program/tv.svelte.ts`. Na porovnanie vedľa seba spusti skúšobný m
 **Skutočný program bez motora:** `npm run program && node nastroje/skusobny-most.mjs` ukáže `src/program/` na
 `http://127.0.0.1:8099/` s vymyslenými stanicami, filmami a seriálmi. Tvar príkazov `vod_*` je v `src/program/most.ts`.
 
+Prehrávač je v `src/komponenty/prehravac/`: ovládanie cez celé okno, lišta dole, obraz v rohu a bočné panely kreslia
+model `ModelPrehravaca`. Čo v modeli chýba, to sa neukáže; mŕtve tlačidlo tak nevznikne. Návrh ho skladá
+v `src/navrh/prehravac.svelte.ts`, program v `src/program/prehravac.svelte.ts` zo stavu motora (`hra.svelte.ts`).
+Prehrať čokoľvek: `hra.pust(co, { nazov })`.
+
+Obraz kreslí motor **pod** stránkou. Kde má byť, hlási jediné miesto, `src/program/obraz.svelte.ts` (celé okno, panel
+Živej TV, roh, editor orezania), a na tom mieste sa stránka vyreže (`src/komponenty/vyrez.ts`, `Kostra`). Nová stránka
+s obrazom si pridá miesto tam, sama príkaz `plocha` neposiela.
+
 ## Pravidlá
 
 - Mená súborov sa nesmú líšiť len veľkosťou písmen (`Ziva.svelte` a `ziva.svelte.ts`): Windows ich nerozlíši. Stráži to

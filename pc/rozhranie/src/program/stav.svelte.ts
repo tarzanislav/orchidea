@@ -36,6 +36,9 @@ export const app = $state({
   /** Stĺpce, Témy, Zoznam alebo Tipy */
   zobrazenie: pamat.citaj('zobrazenie') ?? 'stlpce',
   sprava: '',
+  /** prehrávač je cez celé okno; inak je obraz v rohu, v Živej TV vpravo, alebo len v lište dole */
+  velky: false,
+  okienko: true,
   /** otvorený film alebo seriál */
   titul: null as VodTitul | null,
   /** divák bez IPTV si otvoril prihlásenie */
@@ -115,10 +118,14 @@ export async function nacitajLoga(kluce: string[]) {
   const chybaju = app.stanice.filter((s) => s.logo && !app.loga[s.kluc] && kluce.includes(s.kluc)).map((s) => s.kluc)
   if (chybaju.length) Object.assign(app.loga, await prikaz<Record<string, string>>('loga', { stanice: chybaju }))
 }
+/** Čo načítať pri každom obnovení, nech je otvorená ktorákoľvek stránka (prehrávač). */
+export const obnovVzdy: (() => Promise<void>)[] = []
 /** Čo má stránka navyše načítať pri každom obnovení, kým je otvorená. */
 export const obnovStranky: Partial<Record<Stranka, () => Promise<void>>> = {
   stahovanie: async () => { app.stiahnute = await prikaz<StiahnutySubor[]>('stiahnute') },
 }
+/** Kedy prišiel posledný `stav`; hodiny sa odvtedy dopočítajú. */
+export const stavPrisiel = { kedy: 0 }
 let bezi: Promise<void> | null = null, znova = false
 /** Načíta, čo je na obrazovke. Súbežné volania sa zlejú do jedného ďalšieho. */
 export function obnov(): Promise<void> {
@@ -131,6 +138,7 @@ export function obnov(): Promise<void> {
       znova = false
       try {
         app.stav = await prikaz<Stav>('stav')
+        stavPrisiel.kedy = performance.now()
         const zdroj = `${app.stav.server} ${app.stav.moje_stanice}`
         if (app.stav.stanice && (!app.stanice.length || nacitane !== zdroj)) {
           if (nacitane.split(' ')[0] !== app.stav.server) plan.zabudni()
@@ -145,6 +153,7 @@ export function obnov(): Promise<void> {
           await obnovProgram()
         }
         await obnovStranky[app.stranka]?.()
+        for (const f of obnovVzdy) await f()
       } catch (e) {
         oznam((e as Error).message)
       }
@@ -158,14 +167,14 @@ const naposledy: Partial<Record<Cast['id'], Stranka>> = {}
 export function chod(s: Stranka) {
   const c = castStranky(app.stranka)
   if (c) naposledy[c.id] = app.stranka
-  Object.assign(app, { stranka: s, titul: null })
+  Object.assign(app, { stranka: s, titul: null, velky: false })
   void obnov()
 }
 /** Karta navrchu; druhý klik na otvorenú kartu ide na jej začiatok. */
 export function otvorCast(c: Cast) {
   const zaciatok = c.stranky[0][0]
-  if (castStranky(app.stranka) === c) chod(zaciatok)
-  else { app.stranka = naposledy[c.id] ?? zaciatok; void obnov() }
+  if (castStranky(app.stranka) === c) { if (app.velky) app.velky = false; else chod(zaciatok) }
+  else { Object.assign(app, { stranka: naposledy[c.id] ?? zaciatok, velky: false }); void obnov() }
 }
 /** účet a moje stanice, pre ktoré je načítaný zoznam staníc */
 let nacitane = ''

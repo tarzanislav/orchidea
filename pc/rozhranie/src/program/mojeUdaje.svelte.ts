@@ -1,5 +1,6 @@
 import { prikaz, type DruhVod, type PozrietRelacia, type VodTitul, type VodZoznam } from './most'
 import { app, nacitajLoga, obnov, obnovStranky } from './stav.svelte'
+import { hra } from './hra.svelte'
 import { znovaPlagaty } from './vod.svelte'
 import { ziva } from './zivaUdaje.svelte'
 /* Moje v Televízii: Obľúbené, História a Na zhliadnutie. */
@@ -51,7 +52,7 @@ class Moje {
     if (!app.stav?.ucet || app.titul) return
     if (this.co === 'historia') this.historia = await prikaz<string[]>('historia')
     if (app.stav.vod) {
-      const o = JSON.stringify([app.stahovanie?.navrh.map((p) => p.kluc), app.stahovanie?.ulohy.map((u) => [u.id, u.stav])])
+      const o = JSON.stringify([app.stahovanie?.navrh.map((p) => p.kluc), app.stahovanie?.ulohy.map((u) => [u.id, u.stav]), hra.zmena])
       const z = Object.values(this.tituly).filter((t) => this.#stare || t.nacitava || o !== this.#odtlacok)
       this.#stare = false
       this.#odtlacok = o

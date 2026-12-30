@@ -25,6 +25,7 @@
   } = $props()
   /* Logo rastie naplno, písmo z polovice, aby pri malých okienkach ostalo čitateľné. */
   const z = $derived(velkost / 100)
+  const miesto = (n: HTMLElement) => prehravac?.miesto?.(n)
   /** Stanica, ktorá práve hrá v paneli vpravo. */
   const hra = $derived(prehravac?.hra ? stanice.find((s) => s.id === prehravac.hra) ?? (vyb?.id === prehravac.hra ? vyb : null) : null)
   const n = $derived(vyb && prave(vyb))
@@ -147,11 +148,11 @@
     </div>
     {#if vyb}
     <aside>
-      <div class="nahlad" class:zive={!!hra} style:view-transition-name={hra ? 'obraz' : null}>
+      <div class="nahlad" class:zive={!!hra} style:view-transition-name={hra && !prehravac?.miesto ? 'obraz' : null} use:miesto>
         {@render obraz(hra ?? vyb)}
         {#if prehravac && hra}
           <button class="cele" onclick={() => prehravac.zvacsi()} aria-label={`Zväčšiť ${hra.nazov}`} title="Zväčšiť na celé okno (F)"></button>
-          <span class="stitok">Prehráva sa: {hra.nazov}</span>
+          <span class="stitok jeden">{prehravac.text ?? `Prehráva sa: ${hra.nazov}`}</span>
           <span class="ovl"><button onclick={() => prehravac.prepni()} aria-label={prehravac.bezi ? 'Pozastaviť' : 'Prehrať'}><Ikona meno={prehravac.bezi ? 'pauza' : 'hrat'} v={18} /></button><button onclick={() => prehravac.zvacsi()} aria-label="Zväčšiť" title="Zväčšiť na celé okno"><Ikona meno="cela" v={18} /></button></span>
         {:else if prehravac}<button class="cele" onclick={() => prehravac.hraj(vyb, false)} aria-label={`${S.prehrat} ${vyb.nazov}`}><span class="hr"><Ikona meno="hrat" v={28} /></span></button>{/if}
       </div>
@@ -201,11 +202,11 @@
   .nahlad { position: relative; flex: none; aspect-ratio: 16 / 9; border-radius: var(--r-velky); overflow: hidden; margin-bottom: 14px; }
   .cele { position: absolute; inset: 0; width: 100%; }
   .hr { position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 62px; height: 62px; border-radius: 50%; background: #fff; color: #11162a; box-shadow: 0 8px 30px rgb(0 0 0 / 0.35); transition: transform 0.15s; } .cele:hover .hr { transform: scale(1.08); }
-  .stitok { position: absolute; left: 10px; top: 10px; padding: 3px 10px; border-radius: 9px; background: rgb(8 12 26 / 0.78); color: #fff; font-size: 13px; font-weight: 650; pointer-events: none; }
+  .stitok { position: absolute; left: 10px; top: 10px; max-width: calc(100% - 20px); padding: 3px 10px; border-radius: 9px; background: rgb(8 12 26 / 0.78); color: #fff; font-size: 13px; font-weight: 650; pointer-events: none; }
   .ovl { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 6px; } .ovl button { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: rgb(8 12 26 / 0.78); color: #fff; } .ovl button:hover { background: rgb(8 12 26 / 0.95); }
   .kde { display: flex; align-items: center; gap: 10px; font-weight: 650; margin-bottom: 8px; } .kde .tlmene { margin-left: auto; font-size: 13.5px; font-weight: 500; }
   aside h2 { font-size: 24px; font-weight: 820; margin-bottom: 3px; } .opis { margin: 10px 0 0; color: var(--text-2); }
-  .tl-rad { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; } aside h3 { margin: 20px 0 6px; }
+  .tl-rad { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 16px; } aside h3 { margin: 20px 0 6px; }
   .dni { display: flex; gap: 5px; margin: 20px 0 8px; overflow-x: auto; scrollbar-width: none; } .dni .pilulka { flex: none; height: 32px; padding: 0 12px; }
   ol { margin: 0 0 14px; padding: 0; list-style: none; } ol li { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 40px; padding: 4px 6px 4px 10px; border-radius: 10px; }
   ol li:hover { background: var(--plocha-2); } ol .cisla { font-weight: 600; font-size: 14px; color: var(--text-2); } .bolo .nazov { color: var(--text-2); } .teraz { background: var(--akcent-jemny); font-weight: 680; }
