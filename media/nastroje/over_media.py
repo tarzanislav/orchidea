@@ -97,6 +97,14 @@ VARIANTY = [
                              "-af", "pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0", "-c:a", "libopus"]),
     ("ogg_flac", "oga", ZVUK44 + ["-c:a", "flac"]),
     ("ogg_vorbis", "ogg", ZVUK + ["-c:a", "libvorbis"]),
+    # FLV: pôvodné kodeky aj Enhanced RTMP (HEVC, AV1, VP9)
+    ("flv_h264_aac", "flv", OBRAZ + ZVUK44 + ["-c:v", "libx264", "-bf", "2", "-g", "12", "-c:a", "aac"]),
+    ("flv_h264_mp3", "flv", OBRAZ + ZVUK44 + ["-c:v", "libx264", "-c:a", "libmp3lame"]),
+    ("flv_hevc_aac", "flv", OBRAZ + ZVUK + ["-c:v", "libx265", "-x265-params", "log-level=none:keyint=10", "-c:a", "aac"]),
+    ("flv_av1_aac", "flv", OBRAZ + ZVUK + ["-c:v", "libaom-av1", "-cpu-used", "8", "-g", "10", "-c:a", "aac"]),
+    ("flv_vp9_mp3", "flv", OBRAZ + ZVUK44 + ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a", "libmp3lame"]),
+    ("flv_sorenson_pcm", "flv", OBRAZ + ZVUK44 + ["-c:v", "flv", "-c:a", "pcm_s16le"]),
+    ("flv_alaw", "flv", ZVUK + ["-ar", "8000", "-ac", "1", "-c:a", "pcm_alaw"]),
     # surové toky AC-3 a E-AC-3 (`media::ac3_subor`): FFmpeg počíta čas v 1/90 000 s – pri 48 a 32 kHz presne
     ("surovy_ac3_51", "ac3", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3", "-ac", "6",
                                "-c:a", "ac3", "-b:a", "448k"]),
@@ -132,6 +140,14 @@ def rozhodca(cesta):
     r = subprocess.run(["ffprobe", "-v", "error", "-show_packets", "-show_streams", "-show_data_hash", "MD5",
                         "-of", "json", cesta], capture_output=True, text=True, check=True)
     j = json.loads(r.stdout)
+    if cesta.endswith(".flv"):
+        # FLV zoznam stôp nemá; my dávame obraz ako prvý, FFmpeg podľa prvej značky v súbore
+        poradie = sorted(j["streams"], key=lambda s: s["codec_type"] != "video")
+        nove = {s["index"]: i for i, s in enumerate(poradie)}
+        for s in j["streams"]:
+            s["index"] = nove[s["index"]]
+        for p in j["packets"]:
+            p["stream_index"] = nove[p["stream_index"]]
     # PCM: rozdelenie na pakety norma neurčuje (každé je správne) – porovná sa celý tok stopy
     pcm = {s["index"] for s in j.get("streams", []) if s.get("codec_name", "").startswith("pcm_")}
     pakety = []

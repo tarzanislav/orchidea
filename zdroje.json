@@ -563,6 +563,14 @@
       "posudenie_charty": "verejná telekomunikačná norma bez vojenského účelu; patenty MPEG-2 v EÚ aj v USA vypršali (rešerš H313)"
     },
     {
+      "meno": "Adobe Flash Video File Format Specification 10.1 (príloha E, FLV) a Enhanced RTMP (Veovera)",
+      "trieda": "B",
+      "licencia": "opis Adobe voľne prístupný na nahliadnutie, Enhanced RTMP Apache-2.0 – nič sa neprevzalo (len význam polí)",
+      "kde": "nie sú v repozitári ani v programe – vlastný kód v media/src/flv.rs",
+      "ucel": "čítanie súborov FLV; pakety a časy overuje FFmpeg (media/nastroje/over_media.py)",
+      "posudenie_charty": "bežný formát videa z webu bez vojenského účelu"
+    },
+    {
       "meno": "ITU-T H.262 (02/2000) | ISO/IEC 13818-2 – Generic coding of moving pictures and associated audio information: Video; ISO/IEC 11172-2 (MPEG-1 video)",
       "trieda": "B",
       "licencia": "odporúčanie ITU-T, vydanie 2000 voľne na stiahnutie na itu.int – nič sa neprevzalo (len znalosť syntaxe, kódov a výpočtov)",

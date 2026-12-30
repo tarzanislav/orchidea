@@ -9,6 +9,7 @@
 //!   nahrávky) nie je presný.
 
 use crate::cas::{Rozbalenie33, na_ns, z_ns, zakladna_90k};
+use crate::delenie::{Hladatelne, kluc_pred};
 use crate::jednotky::{Casovac, Delic};
 use crate::kontajner::{FormatKontajnera, Kontajner, Posun};
 use crate::limity::Limity;
@@ -25,8 +26,6 @@ use std::collections::VecDeque;
 
 /// Koľko bajtov od začiatku sa hľadajú stopy a koľko od konca trvanie.
 const SKUSKA: u64 = 4 << 20;
-/// Kratší interval sa pri posune už nedelí.
-const KROK: u64 = 512 << 10;
 /// Ako ďaleko sa hľadá začiatok zväzku.
 const HLADANIE: u64 = 16 << 20;
 const ZVAZOK: [u8; 4] = [0, 0, 1, 0xBA];
@@ -509,26 +508,20 @@ impl<Z: ZdrojBajtov> Ps<Z> {
         self.skoncene = true;
         Ok(())
     }
+}
 
-    /// Kľúčové obrazy (alebo pakety) stopy v [od, po): (poloha, čas).
-    fn kluce(&mut self, od: u64, po: u64, stopa: usize) -> Vysledok<Vec<(u64, i64)>> {
-        self.vrat_na(od, None);
-        let mut von = Vec::new();
-        while self.p < po && !self.skoncene {
-            self.krok()?;
-            let kluce = self.fronta.drain(..).filter(|p| p.stopa == stopa && p.klucovy);
-            von.extend(kluce.filter_map(|p| Some((p.pozicia, p.pts?))));
-        }
-        Ok(von)
+/// Stopy sú zoradené, hlavná (obraz, ak je) je prvá.
+impl<Z: ZdrojBajtov> Hladatelne for Ps<Z> {
+    fn dlzka_suboru(&self) -> u64 {
+        self.c.dlzka()
     }
 
-    /// Prvý čas stopy od polohy `od`; hľadá sa len po hranicu `po`.
-    fn cas_od(&mut self, od: u64, po: u64, stopa: usize) -> Vysledok<Option<i64>> {
+    fn cas_od(&mut self, od: u64, po: u64) -> Vysledok<Option<i64>> {
         let Some(od) = self.zvazok_od(od)? else { return Ok(None) };
         self.vrat_na(od, None);
         while self.p < po && !self.skoncene {
             self.krok()?;
-            let cas = self.fronta.drain(..).filter(|p| p.stopa == stopa).find_map(|p| p.pts);
+            let cas = self.fronta.drain(..).filter(|p| p.stopa == 0).find_map(|p| p.pts);
             if cas.is_some() {
                 return Ok(cas);
             }
@@ -536,31 +529,16 @@ impl<Z: ZdrojBajtov> Ps<Z> {
         Ok(None)
     }
 
-    fn posun_na(&mut self, ciel: i64) -> Vysledok<i64> {
-        // stopy sú zoradené, obraz je prvý
-        let stopa = 0;
-        let (mut lo, mut hi) = (0, self.c.dlzka());
-        while hi - lo > KROK {
-            let stred = lo + (hi - lo) / 2;
-            match self.cas_od(stred, hi, stopa)? {
-                Some(t) if t <= ciel => lo = stred,
-                _ => hi = stred,
-            }
+    fn kluce(&mut self, od: u64, po: u64) -> Vysledok<Vec<(u64, i64)>> {
+        let od = if od > 0 { self.zvazok_od(od)?.unwrap_or(0) } else { 0 };
+        self.vrat_na(od, None);
+        let mut von = Vec::new();
+        while self.p < po && !self.skoncene {
+            self.krok()?;
+            let kluce = self.fronta.drain(..).filter(|p| p.stopa == 0 && p.klucovy);
+            von.extend(kluce.filter_map(|p| Some((p.pozicia, p.pts?))));
         }
-        let po = lo + 2 * KROK;
-        let mut okno = 2 * KROK;
-        let (poloha, cas) = loop {
-            let od = po.saturating_sub(okno);
-            let od = if od > 0 { self.zvazok_od(od)?.unwrap_or(0) } else { 0 };
-            let kluce = self.kluce(od, po, stopa)?;
-            match kluce.iter().rfind(|k| k.1 <= ciel).or(kluce.first().filter(|_| od == 0)) {
-                Some(k) => break *k,
-                None if od == 0 => break (0, self.prvy_pts),
-                None => okno *= 2,
-            }
-        };
-        self.vrat_na(poloha, Some(cas));
-        Ok(cas)
+        Ok(von)
     }
 }
 
@@ -591,9 +569,11 @@ impl<Z: ZdrojBajtov> Kontajner for Ps<Z> {
     fn posun(&mut self, ciel_ns: i64, _sposob: Posun) -> Vysledok<i64> {
         let davka = self.c.davka();
         self.c.nastav_davku(256 << 10);
-        let r = self.posun_na(z_ns(ciel_ns, zakladna_90k()).unwrap_or(0));
+        let najdeny = kluc_pred(self, z_ns(ciel_ns, zakladna_90k()).unwrap_or(0));
         self.c.nastav_davku(davka);
-        r.map(|t| na_ns(t, zakladna_90k()).unwrap_or(0))
+        let (poloha, cas) = najdeny?.unwrap_or((0, self.prvy_pts));
+        self.vrat_na(poloha, Some(cas));
+        Ok(na_ns(cas, zakladna_90k()).unwrap_or(0))
     }
 }
 
