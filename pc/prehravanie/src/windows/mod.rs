@@ -12,6 +12,7 @@ pub mod karta;
 pub mod kontrola;
 pub mod moznosti;
 pub mod obraz;
+pub mod obrazovka;
 pub mod platno;
 pub mod plocha;
 pub mod prehravac;

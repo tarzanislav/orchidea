@@ -166,6 +166,37 @@ pub fn hlg_na_svetlo(rgb: V3) -> V3 {
     scena.map(|x| x * k)
 }
 
+/// Na obrazovku so zapnutým HDR: R′G′B′ PQ (BT.2020) → PQ, v ktorom krivka `e` stíšila, čo je nad jas obrazovky
+/// (`Parametre::biela_sdr`).
+pub fn bod_na_hdr(rgb_pq: V3, e: &Eetf) -> V3 {
+    svetlo_na_hdr(rgb_pq.map(z_pq), e)
+}
+
+/// To isté pre HLG.
+pub fn bod_hlg_na_hdr(rgb_hlg: V3, e: &Eetf) -> V3 {
+    svetlo_na_hdr(hlg_na_svetlo(rgb_hlg), e)
+}
+
+fn svetlo_na_hdr(lin: V3, e: &Eetf) -> V3 {
+    let najv = lin[0].max(lin[1]).max(lin[2]);
+    if najv <= 0.0 {
+        return [0.0; 3];
+    }
+    let k = z_pq(e.aplikuj(pq(najv))) / najv;
+    lin.map(|c| pq(c.max(0.0) * k))
+}
+
+/// Bežná farba (titulky; R′G′B′ BT.1886, BT.709) → PQ v BT.2020; biela má [`BIELA_SDR_CD_M2`].
+pub fn sdr_na_hdr(rgb: V3) -> V3 {
+    let lin = rgb.map(|c| mocnina(c.clamp(0.0, 1.0), 2.4) * BIELA_SDR_CD_M2);
+    matica::aplikuj(&matica_709_2020(), lin).map(|c| pq(c.max(0.0)))
+}
+
+/// BT.709 → BT.2020 v lineárnom svetle.
+pub fn matica_709_2020() -> M3 {
+    primarne::rgb_na_rgb(&SRGB, &BT2020, Adaptacia::Bradford)
+}
+
 /// Svetlo v cd/m² (BT.2020) → R′G′B′ BT.1886 (BT.709, 0–1).
 fn svetlo_na_sdr(lin: V3, e: &Eetf, p: &Parametre, m: &M3) -> V3 {
     let najv = lin[0].max(lin[1]).max(lin[2]);
@@ -394,6 +425,37 @@ mod skusky {
         // sýta modrá je tmavšia než biela s rovnakým signálom
         let modra = hlg_na_svetlo([0.0, 0.0, 1.0]);
         assert!(modra[0] == 0.0 && (500.0..700.0).contains(&modra[2]), "{modra:?}");
+    }
+
+    /// Obrazovka so zapnutým HDR: čo zvládne, dostane bez zmeny, zvyšok sa zmestí do jej jasu. Biele titulky majú
+    /// jas bielej z bežného obrazu.
+    #[test]
+    fn na_hdr_obrazovku() {
+        let e =
+            |max_zdroja, jas| Eetf::nova(&Parametre { max_zdroja, biela_sdr: jas, ..Parametre::default() });
+        let (staci, malo) = (e(1000.0, 1000.0), e(4000.0, 600.0));
+        for rgb in [[0.0; 3], [0.3, 0.5, 0.2], [0.7, 0.1, 0.6]] {
+            let v = bod_na_hdr(rgb, &staci);
+            assert!((0..3).all(|i| (v[i] - rgb[i]).abs() < 1e-6), "{rgb:?}: {v:?}");
+        }
+        let tmave = bod_na_hdr([0.3; 3], &malo);
+        assert!((tmave[0] - 0.3).abs() < 1e-6, "pod kolenom bez zmeny");
+        let svetle = bod_na_hdr([pq(4000.0), pq(500.0), 0.0], &malo);
+        assert!(
+            (z_pq(svetle[0]) - 600.0).abs() < 1.0 && svetle[1] < pq(500.0) && svetle[2] < 1e-6,
+            "{svetle:?}"
+        );
+        let hlg = bod_hlg_na_hdr([0.75; 3], &staci);
+        assert!((z_pq(hlg[0]) - 203.0).abs() < 3.0, "{}", z_pq(hlg[0]));
+        let biela = sdr_na_hdr([1.0; 3]);
+        assert!(biela.iter().all(|c| (z_pq(*c) - 203.0).abs() < 0.5), "{biela:?}");
+        // čistá červená BT.709 má v BT.2020 aj zelenú a modrú (ITU-R BT.2087)
+        let m = matica_709_2020();
+        for (r, treba) in
+            m.iter().zip([[0.6274, 0.3293, 0.0433], [0.0691, 0.9195, 0.0114], [0.0164, 0.088, 0.8956]])
+        {
+            assert!(r.iter().zip(treba).all(|(a, b)| (a - b).abs() < 1e-3), "{m:?}");
+        }
     }
 
     /// Ten istý obraz v HLG a v PQ (cez obrazovku s 1000 cd/m²) dá rovnaký výsledok.

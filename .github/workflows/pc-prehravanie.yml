@@ -55,6 +55,10 @@ jobs:
           ffmpeg -loglevel error -f lavfi -i testsrc2=s=1920x1080:r=50:d=14 $ton -vf tinterlace=mode=interleave_top,setfield=tff \
             -c:v libx264 -preset medium -profile:v high -flags +ilme+ildct -x264opts tff=1 -g 50 -bf 2 -pix_fmt yuv420p \
             -c:a ac3 -ac 2 -b:a 192k film/prekladany.ts
+          # film označený ako HDR10 (H.264 s 8 bitmi, aby ho dekódoval aj počítač bez grafickej karty)
+          ffmpeg -loglevel error -f lavfi -i testsrc2=s=1920x1080:r=25:d=14 $ton -c:v libx264 -preset medium -profile:v high \
+            -g 50 -bf 2 -pix_fmt yuv420p -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc \
+            -c:a aac -ac 2 -b:a 128k film/hdr.mkv
           ls -l film
       - uses: actions/upload-artifact@v4
         with:
@@ -116,6 +120,11 @@ jobs:
           foreach ($f in 'film.mkv', 'prekladany.ts') {
             Write-Output "== $f"
             ./skuska-prehravania/ci.ps1 "$env:RUNNER_TEMP/hotove/ORCHIDEA-skuska-prehravania.exe" "$env:RUNNER_TEMP/film/$f" "$env:RUNNER_TEMP/vysledok-$f"
+          }
+          # bežná obrazovka, potom reťaz snímok pre obrazovku so zapnutým HDR (počítač v CI takú nemá, ukáže ju systém)
+          foreach ($hdr in $false, $true) {
+            Write-Output "== hdr.mkv, na obrazovku s HDR: $hdr"
+            ./skuska-prehravania/ci.ps1 "$env:RUNNER_TEMP/hotove/ORCHIDEA-skuska-prehravania.exe" "$env:RUNNER_TEMP/film/hdr.mkv" "$env:RUNNER_TEMP/vysledok-hdr-$hdr" -Hdr:$hdr
           }
       - uses: actions/upload-artifact@v4
         with:

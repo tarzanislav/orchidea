@@ -21,9 +21,9 @@ fn titulky_v_snimke() {
     let obrazky = vec![ObrazokPgs { x: 16, y: 32, sirka: 32, vyska: 16, argb }];
     t.nastav(&ObrazoveTitulky { obrazky, platno: (128, 96), ulozenie: Default::default() }).unwrap();
     let b = body(&g, (64, 48), |c| {
-        t.kresli(c, (64, 48));
+        t.kresli(c, (64, 48), false);
         k.kresli(c, [0, 0, 64, 48], &p, None);
-        t.kresli(c, (64, 48));
+        t.kresli(c, (64, 48), false);
     });
     let bod = |x: usize, y: usize| b[y * 64 + x];
     assert_eq!(bod(10, 20), [255, 0, 0]);
@@ -181,50 +181,119 @@ fn nehybny_obraz_ostane_ostry() {
     }
 }
 
+/// Plocha 8 × 8 bodov obrazca HDR: jas po celom rozsahu, farba okolo stredu aj sýta (10 bitov).
+fn plocha_hdr(x: usize, y: usize) -> [u16; 3] {
+    let i = (y / 8 * 16 + x / 8) as u32;
+    [64 + i * 876 / 255, 512 + (i * 37 % 401) - 200, 512 + (i * 71 % 401) - 200].map(|k| k as u16)
+}
+
+/// Obrazec 128 × 128 z plôch [`plocha_hdr`]; stred plochy nemá susedov inej farby.
+fn obrazec_hdr(g: &Grafika) -> KresleneVideo {
+    let bajty = |v: Vec<u16>| v.into_iter().flat_map(|k| (k << 6).to_le_bytes()).collect::<Vec<u8>>();
+    let jas = bajty((0..128 * 128).map(|i| plocha_hdr(i % 128, i / 128)[0]).collect());
+    let farby = (0..64 * 64).flat_map(|i| {
+        let f = plocha_hdr(i % 64 * 2, i / 64 * 2);
+        [f[1], f[2]]
+    });
+    let farba = bajty(farby.collect());
+    let mut k = KresleneVideo::z_pamate(&Kreslenie::nove(g).unwrap(), (128, 128), Hlbka::Desat).unwrap();
+    k.nahraj_z_pamate(Roviny { jas: &jas, krok_jasu: 256, farba: &farba, krok_farby: 256 }, false).unwrap();
+    k
+}
+
+/// Signál R′G′B′ v strede každej plochy obrazca, presne.
+fn signal_hdr(x: usize, y: usize) -> [f64; 3] {
+    let v = plocha_hdr(x, y).map(|v| f64::from(v << 6) / 65_535.0);
+    let m = Matica::Bt2020.cisla(false, Hlbka::Desat).map(|r| r.map(f64::from));
+    m.map(|r| (r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3]).clamp(0.0, 1.0))
+}
+
+fn stredy() -> impl Iterator<Item = (usize, usize)> {
+    (4..128).step_by(8).flat_map(|y| (4..128).step_by(8).map(move |x| (x, y)))
+}
+
 /// HDR10 aj HLG: karta dá to isté ako presný výpočet na procesore (`farba::hdr`).
 #[test]
 fn hdr_na_beznej_obrazovke() {
     use orchidea_farba::hdr::{Eetf, bod, bod_hlg};
-    // plochy 8 × 8 bodov; stred plochy nemá susedov inej farby
-    let (s, v) = (128usize, 128usize);
-    let plocha = |x: usize, y: usize| {
-        let i = (y / 8 * 16 + x / 8) as u32;
-        // jas po celom rozsahu, farba okolo stredu aj sýta
-        [64 + i * 876 / 255, 512 + (i * 37 % 401) - 200, 512 + (i * 71 % 401) - 200].map(|k| k as u16)
-    };
-    let bajty = |v: Vec<u16>| v.into_iter().flat_map(|k| (k << 6).to_le_bytes()).collect::<Vec<u8>>();
-    let jas = bajty((0..s * v).map(|i| plocha(i % s, i / s)[0]).collect());
-    let farba = bajty(
-        (0..s / 2 * (v / 2))
-            .flat_map(|i| {
-                let f = plocha(i % (s / 2) * 2, i / (s / 2) * 2);
-                [f[1], f[2]]
-            })
-            .collect(),
-    );
     let g = Grafika::nova().unwrap();
-    let mut k = KresleneVideo::z_pamate(&Kreslenie::nove(&g).unwrap(), (128, 128), Hlbka::Desat).unwrap();
-    k.nahraj_z_pamate(Roviny { jas: &jas, krok_jasu: 256, farba: &farba, krok_farby: 256 }, false).unwrap();
-    let presne = Matica::Bt2020.cisla(false, Hlbka::Desat).map(|r| r.map(f64::from));
+    let mut k = obrazec_hdr(&g);
     for (prenos, max_zdroja) in [(16, 1000.0), (16, 4000.0), (18, 1000.0)] {
         let popis = PopisObrazu::nove(Some((9, prenos, 9)), false, None);
         let pre = Parametre { max_zdroja, ..Parametre::default() };
-        k.priprav_hdr(&popis, Some(pre)).unwrap();
+        k.priprav_hdr(&popis, Some(pre), None).unwrap();
         let b = body(&g, (128, 128), |c| k.kresli(c, [0, 0, 128, 128], &popis, None));
         let (e, m) = (Eetf::nova(&pre), PrevodHdr::novy(&pre).matica().map(|r| r.map(f64::from)));
-        for y in (4..128).step_by(8) {
-            for x in (4..128).step_by(8) {
-                let kod = plocha(x, y);
-                let v = kod.map(|v| f64::from(v << 6) / 65_535.0);
-                let rgb = presne.map(|r| (r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3]).clamp(0.0, 1.0));
-                let prevod = if prenos == 16 { bod } else { bod_hlg };
-                let treba = prevod(rgb, &e, &pre, &m).map(|v| v * 255.0);
-                let ma = b[y * s + x];
-                let sedi = ma.iter().zip(&treba).all(|(a, b)| (f64::from(*a) - b).abs() < 1.6);
-                assert!(sedi, "{prenos} {max_zdroja} {kod:?}: {ma:?} namiesto {treba:?}");
-            }
+        for (x, y) in stredy() {
+            let prevod = if prenos == 16 { bod } else { bod_hlg };
+            let treba = prevod(signal_hdr(x, y), &e, &pre, &m).map(|v| v * 255.0);
+            let ma = b[y * 128 + x];
+            let sedi = ma.iter().zip(&treba).all(|(a, b)| (f64::from(*a) - b).abs() < 1.6);
+            assert!(sedi, "{prenos} {max_zdroja} {x},{y}: {ma:?} namiesto {treba:?}");
         }
     }
+}
+
+/// Obrazovka so zapnutým HDR: signál PQ s 10 bitmi. Film, ktorý zvládne, dostane bez zmeny, jasnejší sa jej prispôsobí.
+#[test]
+fn hdr_na_hdr_obrazovke() {
+    use orchidea_farba::hdr::{Eetf, bod_hlg_na_hdr, bod_na_hdr};
+    let g = Grafika::nova().unwrap();
+    let mut k = obrazec_hdr(&g);
+    for (prenos, max_zdroja, jas) in
+        [(16, 1000.0, 1000), (16, 4000.0, 600), (18, 1000.0, 1000), (18, 1000.0, 450)]
+    {
+        let popis = PopisObrazu::nove(Some((9, prenos, 9)), false, None);
+        let pre = Parametre { max_zdroja, ..Parametre::default() };
+        k.priprav_hdr(&popis, Some(pre), Some(jas)).unwrap();
+        let b = spat::body_hdr(&g, (128, 128), |c| k.kresli(c, [0, 0, 128, 128], &popis, None)).unwrap();
+        let e = Eetf::nova(&Parametre { biela_sdr: f64::from(jas), ..pre });
+        let mut najviac = 0.0f64;
+        for (x, y) in stredy() {
+            let s = signal_hdr(x, y);
+            let treba = if prenos == 16 { bod_na_hdr(s, &e) } else { bod_hlg_na_hdr(s, &e) };
+            for (a, b) in b[y * 128 + x].iter().zip(treba) {
+                najviac = najviac.max((f64::from(*a) - b * 1023.0).abs());
+            }
+        }
+        println!("prenos {prenos}, film {max_zdroja}, obrazovka {jas}: rozdiel najviac {najviac:.2} z 1023");
+        assert!(najviac < 2.0, "{prenos} {max_zdroja} {jas}: {najviac}");
+    }
+}
+
+/// Obrázkové titulky na obrazovke so zapnutým HDR majú jas bielej 203 cd/m², nie jas slnka, a farby ostanú.
+#[test]
+fn titulky_na_hdr_obrazovke() {
+    use crate::vystup::ObrazoveTitulky;
+    use crate::windows::titulky::KresleneTitulky;
+    use orchidea_farba::hdr::sdr_na_hdr;
+    use orchidea_formaty::pgs::ObrazokPgs;
+    let g = Grafika::nova().unwrap();
+    let mut t = KresleneTitulky::nove(&g).unwrap();
+    let farby = [0xffff_ffff_u32, 0xffff_ff00, 0xff30_60c0, 0x0000_0000];
+    let argb = (0..64 * 16).map(|i| farby[i % 64 / 16]).collect();
+    let obrazky = vec![ObrazokPgs { x: 0, y: 0, sirka: 64, vyska: 16, argb }];
+    t.nastav(&ObrazoveTitulky { obrazky, platno: (64, 16), ulozenie: Default::default() }).unwrap();
+    let mut k = KresleneVideo::z_pamate(&Kreslenie::nove(&g).unwrap(), (64, 16), Hlbka::Osem).unwrap();
+    let (jas, farba) = (vec![100; 64 * 16], vec![128; 64 * 8]);
+    k.nahraj_z_pamate(Roviny { jas: &jas, krok_jasu: 64, farba: &farba, krok_farby: 64 }, false).unwrap();
+    let p = PopisObrazu::nove(None, true, None);
+    let b = spat::body_hdr(&g, (64, 16), |c| {
+        k.kresli(c, [0, 0, 64, 16], &p, None);
+        t.kresli(c, (64, 16), true);
+    })
+    .unwrap();
+    for (i, f) in farby.iter().enumerate().take(3) {
+        let treba = sdr_na_hdr([16, 8, 0].map(|posun| f64::from(f >> posun & 255) / 255.0));
+        let ma = b[8 * 64 + i * 16 + 8];
+        let sedi = ma.iter().zip(treba).all(|(a, b)| (f64::from(*a) - b * 1023.0).abs() < 2.0);
+        assert!(sedi, "{f:08x}: {ma:?} namiesto {:?}", treba.map(|v| v * 1023.0));
+    }
+    assert!(
+        b[8 * 64 + 56].iter().all(|v| v.abs_diff(401) <= 1),
+        "pod priehľadným ostane obraz: {:?}",
+        b[8 * 64 + 56]
+    );
 }
 
 /// Snímka v jednej textúre, akú dáva dekodér karty (NV12, P010), sa kreslí rovnako ako z dvoch samostatných rovín.
@@ -258,7 +327,7 @@ fn textura_dekodera_sa_kresli_rovnako() {
         for prenos in [1, 16, 18] {
             let popis = PopisObrazu::nove(Some((9, prenos, 9)), false, None);
             let nakresli = |x: &mut KresleneVideo| {
-                x.priprav_hdr(&popis, None).unwrap();
+                x.priprav_hdr(&popis, None, None).unwrap();
                 body(&g, (100, 80), |c| x.kresli(c, [8, 4, 100, 80], &popis, None))
             };
             let (a, b) = (nakresli(&mut jedna), nakresli(&mut dve));

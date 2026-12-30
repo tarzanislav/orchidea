@@ -6,6 +6,7 @@ use orchidea_media::stopa::DruhStopy;
 use orchidea_prehravanie::prehravac::{Faza, Stav};
 use orchidea_prehravanie::windows::budik::Zvonec;
 use orchidea_prehravanie::windows::grafika::Grafika;
+use orchidea_prehravanie::windows::obrazovka::NaHdr;
 use orchidea_prehravanie::windows::prehravac::Prikaz;
 use std::ffi::OsString;
 use std::fmt::Write;
@@ -20,13 +21,18 @@ const MS: i64 = 1_000_000;
 pub struct Beh {
     subor: PathBuf,
     vysledok: PathBuf,
+    pub na_hdr: NaHdr,
 }
 
 impl Beh {
-    /// `--sam <súbor> <výsledok>`
+    /// `--sam <súbor> <výsledok>`; `--sam-hdr` kreslí film v HDR, akoby mala obrazovka zapnuté HDR s jasom 600 cd/m².
     pub fn z_prikazu(mut a: impl Iterator<Item = OsString>) -> Option<Self> {
-        (a.next()? == "--sam").then_some(())?;
-        Some(Self { subor: a.next()?.into(), vysledok: a.next()?.into() })
+        let na_hdr = match a.next()?.to_str()? {
+            "--sam" => NaHdr::PodlaObrazovky,
+            "--sam-hdr" => NaHdr::Vzdy(600),
+            _ => return None,
+        };
+        Some(Self { subor: a.next()?.into(), vysledok: a.next()?.into(), na_hdr })
     }
 
     /// Vráti návratový kód programu: 0 = všetko podľa očakávania.
@@ -152,6 +158,9 @@ impl Beh {
         let _ = writeln!(zapis, "vynechania: {:?}", s.vynechania);
         let _ = writeln!(zapis, "dekóduje karta: {}, zlyhala: {:?}", s.dekoduje_karta, s.karta_zlyhala);
         let _ = writeln!(zapis, "obraz: {}", s.obraz.map(|o| o.to_string()).unwrap_or_default());
+        if matches!(self.na_hdr, NaHdr::Vzdy(_)) && s.obraz.is_none_or(|o| o.na_hdr.is_none()) {
+            return Err("reťaz snímok HDR neprijala".into());
+        }
         Ok(())
     }
 }
