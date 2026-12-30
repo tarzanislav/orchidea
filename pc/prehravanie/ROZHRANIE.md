@@ -56,11 +56,15 @@ viet. Jazyky idú v poradí z Nastavení. Čo si človek vyberie príkazom `stop
 {"druh":"stanica","kluc":"…"}          {"druh":"relacia","stanica":"…","od":1798450800,"do":1798456200}
 {"druh":"film","kluc":"…"}             {"druh":"stiahnute","id":12}
 {"druh":"radio","kluc":"…"}            {"druh":"skladba","kluc":"…"}
+{"druh":"kn_film","kluc":"…"}          {"druh":"kn_diel","kluc":"…","verzia":"…","zvuk":2,"titulky":"sk"}
 ```
 
 - `relacia`: `od` a nepovinné `do` v sekundách UTC, ako v archíve staníc. S `do` pozná motor koniec aj bez TV programu.
 - `stiahnute.id` = číslo položky vo fronte Na stiahnutie. Keď bol súbor presunutý alebo zmazaný, príde `chyba` a
   `znova` je `false`.
+- `kn_film`, `kn_diel` = titul z Kinovny. Nepovinné `verzia` a `zvuk` sú `id` z podrobností titulu, `titulky` je jazyk
+  alebo `nikdy`. Miesto, kde divák skončil hoci na inom zariadení, dodá server; `od_ms` ho prepíše. Kým server odpovie,
+  je stav `nacitava`. Titulky mimo súboru sa stiahnu, až keď sa majú ukázať.
 - **Jedno spojenie na účet IPTV:** pred stanicou, reláciou alebo filmom z IPTV pozastaví motor sťahovanie z toho istého
   účtu a po `zastavit` ho obnoví. Robí to front (A); prehrávač si vypýta zdroj a počká na odpoveď.
 
@@ -106,8 +110,9 @@ udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`)
 - `stopy` majú rovnaké polia ako vo fronte Na stiahnutie a navyše `posun_ms`; titulky aj `vynutene` (len cudzie reči).
 - `kapitoly` sú prázdne, keď ich súbor nemá alebo má len jednu. Na kapitolu sa prejde príkazom `posun` s jej `od_ms`.
 - `uvod` a `zaver` sú úseky na preskočenie: ukázať Preskočiť úvod, kým je poloha v úseku, a klik pošle `posun` na jeho
-  `do_ms`. Poznajú sa podľa názvu kapitoly (Intro, Opening, Credits…); bez neho sú `null`, program si nič nedomýšľa.
-- `predosly` a `dalsi` = `null` znamená tlačidlo neukázať. Majú ich len diely seriálov z IPTV; stanice prepína stránka
+  `do_ms`. Pri titule z Kinovny ich povie server, inak sa poznajú podľa názvu kapitoly (Intro, Opening, Credits…); bez
+  toho sú `null`, program si nič nedomýšľa.
+- `predosly` a `dalsi` = `null` znamená tlačidlo neukázať. Majú ich len diely seriálov z IPTV a Kinovny; stanice prepína stránka
   sama podľa zoznamu, ktorý má človek pred sebou.
 - **Ďalší diel sám:** kartu s odpočtom ukazuje stránka od `zaver.od_ms`, inak na konci dielu, a potom pošle `dalsi`.
   Keď je `vypnut_o.po_dieli` pravda, nesmie ani odpočítavať, ani ďalší diel pustiť.

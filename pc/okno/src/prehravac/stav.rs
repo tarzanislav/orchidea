@@ -44,6 +44,10 @@ fn v_ns(ms: u64) -> i64 {
     i64::try_from(ms).unwrap_or(0).saturating_mul(1_000_000)
 }
 
+fn v_ns_usek((od, po): (u64, u64)) -> (i64, i64) {
+    (v_ns(od), v_ns(po))
+}
+
 fn usek(u: Option<(i64, i64)>) -> Json {
     u.map_or(Json::Null, |(od, po)| obj(vec![("od_ms", ms(od)), ("do_ms", ms(po))]))
 }
@@ -121,6 +125,9 @@ pub struct Ohlasene {
     pub dalsi: Option<Sused>,
     /// kde v zázname je relácia; okolo nej je kúsok vysielania navyše
     pub cast_ms: Option<(u64, u64)>,
+    /// úvod a záver od servera; bez nich platia kapitoly súboru
+    pub uvod: Option<(u64, u64)>,
+    pub zaver: Option<(u64, u64)>,
     pub vypnut: Option<Vypnut>,
 }
 
@@ -139,6 +146,8 @@ impl Default for Ohlasene {
             predosly: None,
             dalsi: None,
             cast_ms: None,
+            uvod: None,
+            zaver: None,
             vypnut: None,
         }
     }
@@ -219,7 +228,7 @@ impl Ohlasene {
             ("trvanie_ms", s.trvanie_ns.map_or(Json::Null, ms)),
             ("posun_od_ms", posun_do.map_or(Json::Null, |_| 0i64.into())),
             ("posun_do_ms", posun_do.map_or(Json::Null, ms)),
-            ("relacia", usek(self.cast_ms.map(|(od, po)| (v_ns(od), v_ns(po))))),
+            ("relacia", usek(self.cast_ms.map(v_ns_usek))),
             ("stopy", self.stopy()),
             ("hlasitost", (self.zvyky.hlasitost.round() as i64).into()),
             ("stlmene", self.zvyky.stlmene.into()),
@@ -230,8 +239,8 @@ impl Ohlasene {
             ("cela_obrazovka", self.cela_obrazovka.into()),
             ("titulky", self.titulky()),
             ("kapitoly", self.kapitoly()),
-            ("uvod", usek(s.kapitoly.uvod)),
-            ("zaver", usek(s.kapitoly.zaver)),
+            ("uvod", usek(self.uvod.map(v_ns_usek).or(s.kapitoly.uvod))),
+            ("zaver", usek(self.zaver.map(v_ns_usek).or(s.kapitoly.zaver))),
             ("predosly", sused(self.predosly.as_ref())),
             ("dalsi", sused(self.dalsi.as_ref())),
             ("vypnut_o", self.vypnut_o()),

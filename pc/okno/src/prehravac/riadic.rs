@@ -77,7 +77,8 @@ pub struct Vystup {
     pub predvoleny: bool,
 }
 
-type Otvor = Box<dyn Fn(String) -> Result<Dielo, ChybaZdroja> + Send>;
+/// Z odkazu stránky dielo; druhý údaj hovorí, či naň človek ešte čaká.
+type Otvor = Box<dyn Fn(String, &dyn Fn() -> bool) -> Result<Dielo, ChybaZdroja> + Send>;
 
 enum Uloha {
     Prehrat {
@@ -362,7 +363,7 @@ impl Vlakno {
                 s.zmen(|o| o.prijmi(stav));
             }
         };
-        let d = match (self.otvor)(co.zapis()) {
+        let d = match (self.otvor)(co.zapis(), &|| self.spolocne.plati(poradie)) {
             Ok(d) => d,
             Err(e) => return zlyhalo(&self.spolocne, e),
         };
@@ -376,6 +377,7 @@ impl Vlakno {
             (o.nazov, o.podnazov, o.povod) = (d.nazov, d.podnazov, povod);
             (o.predosly, o.dalsi) = (d.predosly, d.dalsi);
             o.cast_ms = cast;
+            (o.uvod, o.zaver) = (d.uvod, d.zaver);
         });
         let (s, posli) = (self.spolocne.clone(), self.posli.clone());
         let hlas = move |stav: Stav| {
@@ -502,7 +504,13 @@ impl Vlakno {
             Prikaz::Nazivo => self.povel(Povel::Nazivo),
             Prikaz::Stopa(Druh::Zvuk, Some(i)) => self.povel(Povel::Zvuk(i)),
             Prikaz::Stopa(Druh::Zvuk, None) => {}
-            Prikaz::Stopa(Druh::Titulky, i) => self.povel(Povel::Titulky(i)),
+            Prikaz::Stopa(Druh::Titulky, i) => {
+                // titulky mimo súboru sa sťahujú, až keď ich človek chce
+                if let (Some(f), Some(i)) = (&self.film, i) {
+                    f.pozeranie.titulky(i);
+                }
+                self.povel(Povel::Titulky(i));
+            }
             Prikaz::PosunStopy(Druh::Zvuk, o) => self.povel(Povel::PosunZvuku(o * 1_000_000)),
             Prikaz::PosunStopy(Druh::Titulky, o) => self.povel(Povel::PosunTitulkov(o * 1_000_000)),
             Prikaz::Hlasitost(h) => self.zvuk(|z| (z.hlasitost, z.stlmene) = (h, false)),

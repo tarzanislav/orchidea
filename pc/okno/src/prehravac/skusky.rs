@@ -97,7 +97,7 @@ impl Skuska {
         let udalosti: Zapis = Arc::default();
         let (hlasy, prijmi) = channel();
         let (o, u) = (otvorene.clone(), udalosti.clone());
-        let otvor = move |co: String| {
+        let otvor = move |co: String, _: &dyn Fn() -> bool| {
             zamok(&o).push(co.clone());
             if co.contains("chyba") {
                 return Err(ChybaZdroja { text: "Server tento titul už nemá.".into(), znova: false });
@@ -112,6 +112,9 @@ impl Skuska {
                 };
                 (d.nazov, d.podnazov) = ("Linka".into(), Some(sused(n).nazov));
                 (d.predosly, d.dalsi) = ((n > 1).then(|| sused(n - 1)), (n < 3).then(|| sused(n + 1)));
+            }
+            if co.contains("kn_") {
+                (d.uvod, d.zaver) = (Some((30_000, 90_000)), Some((3_400_000, 3_600_000)));
             }
             if co.contains("relacia") {
                 (d.od_ms, d.pozeranie.co.cast_ms) = (300_000, Some((300_000, 2_100_000)));
@@ -476,6 +479,19 @@ fn kapitoly_v_stave() {
     // po konci časová os ostane
     hlas(hlasenie(Faza::Skoncene));
     assert_eq!(s.stav("kapitoly"), cakane);
+}
+
+/// Úvod a záver od servera majú prednosť pred kapitolami súboru.
+#[test]
+fn uvod_od_servera() {
+    let s = Skuska::nova("uvod");
+    let hlas = s.pusti(r#"{"druh":"kn_diel","kluc":"ds1.e1"}"#);
+    let k = [(0, Some("Intro")), (60, None)];
+    let k = k.map(|(od, n)| Kapitola { od_ns: od * 1_000_000_000, nazov: n.map(String::from) });
+    let kapitoly = Arc::new(Kapitoly::nove(&k, 0, hlasenie(Faza::Hra).trvanie_ns));
+    hlas(Stav { kapitoly, ..hlasenie(Faza::Hra) });
+    assert_eq!(s.stav("uvod"), r#"{"od_ms":30000,"do_ms":90000}"#);
+    assert_eq!(s.stav("zaver"), r#"{"od_ms":3400000,"do_ms":3600000}"#);
 }
 
 /// Jazyk teletextu je v popise jeho strán, nie pri stope.

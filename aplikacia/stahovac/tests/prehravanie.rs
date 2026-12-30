@@ -15,7 +15,7 @@ use orchidea_stahovac::prehravanie::{Chvila, ChybaZdroja, Dielo, Zdroj, uprednos
 use orchidea_stahovac::rad::stahovac_siete;
 use orchidea_stahovac::riadenie::Prostredie;
 use orchidea_stahovac::tajne::UloziskoTajnych;
-use skusobny::{HESLO, MENO, Odpoved, Poziadavka, Server, T, den, sluzba, vysielanie};
+use skusobny::{HESLO, MENO, Odpoved, Poziadavka, Server, T, den, po_castiach, sluzba, vysielanie};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -58,18 +58,6 @@ fn filmy() -> String {
         film(1005, "Nie je film", ""),
     ];
     format!("[{}]", v.join(","))
-}
-
-/// Súbor od pozície podľa poľa `Range`.
-fn po_castiach(p: &Poziadavka, d: &[u8]) -> Odpoved {
-    let Some(r) = p.range.as_deref().and_then(|r| r.strip_prefix("bytes=")) else {
-        return Odpoved { stav: 200, telo: d.to_vec(), ..Odpoved::default() };
-    };
-    let (od, po) = r.split_once('-').unwrap();
-    let od: usize = od.parse().unwrap();
-    let po = po.parse().unwrap_or(d.len() - 1).min(d.len() - 1);
-    Odpoved { stav: 206, telo: d[od..=po].to_vec(), ..Odpoved::default() }
-        .s("Content-Range", &format!("bytes {od}-{po}/{}", d.len()))
 }
 
 const ZIADNA: Odpoved = Odpoved { stav: 404, hlavicky: Vec::new(), telo: Vec::new(), odrezat_po: None };
@@ -190,7 +178,7 @@ impl Skuska {
     }
 
     fn otvor(&self, co: &str) -> Dielo {
-        self.h.otvor(co.into()).unwrap()
+        self.h.otvor(co.into(), &|| true).unwrap()
     }
 
     /// Stav prvej úlohy radu a či sťahovanie čaká na prehrávač.
@@ -303,7 +291,7 @@ fn film_ma_prednost_pred_stahovanim() {
     assert!(matches!(&d2.zdroj, Zdroj::Subor(x) if x == c));
     assert_eq!(s.poziadaviek("1002.mkv"), predtym);
     std::fs::remove_file(c).unwrap();
-    assert!(s.h.otvor(co).unwrap_err().text.contains("presunutý alebo zmazaný"));
+    assert!(s.h.otvor(co, &|| true).unwrap_err().text.contains("presunutý alebo zmazaný"));
     assert!(
         matches!(s.otvor(r#"{"druh":"film","kluc":"f1002"}"#).zdroj, Zdroj::Siet(_)),
         "zmazaný znova zo siete"
@@ -445,7 +433,7 @@ fn miesto_a_pozrete() {
 
     // diel seriálu; bez roka by stav nebolo k čomu priradiť, miesto však platí
     let co = r#"{"druh":"diel","kluc":"d77.9001"}"#;
-    assert!(s.h.otvor(co.into()).unwrap_err().text.contains("otvor seriál"));
+    assert!(s.h.otvor(co.into(), &|| true).unwrap_err().text.contains("otvor seriál"));
     s.cakaj(r#"{"prikaz":"vod_detail","kluc":"s77"}"#, |o| !ano(o, "nacitava"));
     let d = s.otvor(co);
     assert_eq!(
@@ -530,9 +518,11 @@ fn chyby_a_prerusenie() {
     let c = chyba(1005);
     assert_eq!(c.znova, c.text.contains("Skús to o chvíľu znova"), "{c:?}");
     for co in ["", "{}", r#"{"druh":"film","kluc":"x"}"#, r#"{"druh":"film","kluc":"s77"}"#] {
-        assert!(s.h.otvor(co.into()).is_err(), "{co}");
+        assert!(s.h.otvor(co.into(), &|| true).is_err(), "{co}");
     }
-    assert!(s.h.otvor(r#"{"druh":"film","kluc":"f9"}"#.into()).unwrap_err().text.contains("už nie je"));
+    assert!(
+        s.h.otvor(r#"{"druh":"film","kluc":"f9"}"#.into(), &|| true).unwrap_err().text.contains("už nie je")
+    );
 
     // server neodpovedá a človek prehrávanie zavrie
     s.zdrzat.store(true, Ordering::SeqCst);
@@ -619,7 +609,7 @@ fn zive_stanice_a_jazyk() {
     let d = s.otvor(r#"{"druh":"stanica","kluc":"x43"}"#);
     drop(zo_siete(&d).unwrap());
     assert_eq!((zle, s.poziadaviek("43.ts")), (1, 1));
-    assert!(s.h.otvor(r#"{"druh":"stanica","kluc":"x99"}"#.into()).is_err());
+    assert!(s.h.otvor(r#"{"druh":"stanica","kluc":"x99"}"#.into(), &|| true).is_err());
     s.uprac();
 }
 
@@ -669,7 +659,7 @@ fn relacia_z_archivu() {
     assert_eq!(s.otvor(&co).od_ms, 900_000);
     d.pozeranie.miesto(300_000 + 3_300_000, None, Chvila::Stoji);
     assert_eq!(s.otvor(&co).od_ms, 300_000, "po dopozeraní od začiatku");
-    let chyba = |co: &str| s.h.otvor(co.into()).unwrap_err().text;
+    let chyba = |co: &str| s.h.otvor(co.into(), &|| true).unwrap_err().text;
     assert!(
         chyba(&format!(r#"{{"druh":"relacia","stanica":"x43","od":{od},"do":{}}}"#, od + 60))
             .contains("nemá archív")

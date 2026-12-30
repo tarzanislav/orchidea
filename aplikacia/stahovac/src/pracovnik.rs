@@ -237,8 +237,8 @@ fn over_sluzbu(adresa: &str, token: &str, teraz: i64) -> Result<(), String> {
     }
 }
 
-/// Priečinok obrázkov nerastie donekonečna: nad `strop` bajtov sa najstaršie zmažú, kým neostanú tri štvrtiny.
-fn uprac_obrazky(priecinok: &Path, strop: u64) {
+/// Priečinok pamäte nerastie donekonečna: nad `strop` bajtov sa najstaršie zmažú, kým neostanú tri štvrtiny.
+pub(crate) fn uprac_subory(priecinok: &Path, strop: u64) {
     let Ok(d) = std::fs::read_dir(priecinok) else { return };
     let mut v: Vec<_> = d
         .flatten()
@@ -556,7 +556,7 @@ impl Pracovnik {
         let vlakno = std::thread::Builder::new()
             .name("katalog".into())
             .spawn(move || {
-                uprac_obrazky(&stav.pamat.join("obrazky"), OBRAZKY_NAJVIAC);
+                uprac_subory(&stav.pamat.join("obrazky"), OBRAZKY_NAJVIAC);
                 loop {
                     let (praca, obrazok, historia) = {
                         let (m, cv) = &*f;
@@ -730,11 +730,11 @@ mod skusky {
             std::fs::File::options().write(true).open(&c).unwrap().set_modified(kedy).unwrap();
         }
         let ostalo = || (0..10).filter(|i| d.join(format!("{i}.obr")).exists()).collect::<Vec<_>>();
-        uprac_obrazky(&d, 1000);
+        uprac_subory(&d, 1000);
         assert_eq!(ostalo().len(), 10);
-        uprac_obrazky(&d, 800);
+        uprac_subory(&d, 800);
         assert_eq!(ostalo(), [4, 5, 6, 7, 8, 9]);
-        uprac_obrazky(&d.join("nie je"), 1);
+        uprac_subory(&d.join("nie je"), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

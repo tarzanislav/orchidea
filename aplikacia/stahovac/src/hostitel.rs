@@ -110,16 +110,18 @@ impl Hostitel {
         odpoved.unwrap_or_else(|| r#"{"chyba":"program sa práve zatvára"}"#.into())
     }
 
-    /// Z odkazu `co` (JSON, `pc/prehravanie/ROZHRANIE.md` časť 2) urobí dielo pre prehrávač. Na server nečaká, to až
-    /// jeho [`crate::prehravanie::Zdroj`]; volaj mimo vlákna okna.
-    pub fn otvor(&self, co: String) -> Result<Dielo, ChybaZdroja> {
+    /// Z odkazu `co` (JSON, `pc/prehravanie/ROZHRANIE.md` časť 2) urobí dielo pre prehrávač; volaj mimo vlákna okna. Na
+    /// server čaká len titul z Kinovny, a to kým `plati` vracia `true` (človek si medzitým nepustil niečo iné); inak až
+    /// [`crate::prehravanie::Zdroj`] diela.
+    pub fn otvor(&self, co: String, plati: &dyn Fn() -> bool) -> Result<Dielo, ChybaZdroja> {
         let (tx, rx) = channel();
         let poslane = self.posli.send(Sprava::Otvor(co, tx)).is_ok();
         let dielo = if poslane { rx.recv().ok() } else { None };
         // zlý odkaz alebo chýbajúci titul ďalší pokus nenapraví
         dielo
             .unwrap_or_else(|| Err("program sa práve zatvára".into()))
-            .map_err(|text| ChybaZdroja { text, znova: false })
+            .map_err(|text| ChybaZdroja { text, znova: false })?
+            .priprav(plati)
     }
 
     /// Zastaví sťahovania (rozpracované ostanú uložené a dajú sa dokončiť) a počká na to najviac 3 sekundy.

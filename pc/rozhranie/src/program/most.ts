@@ -9,7 +9,7 @@ export interface Stav { teraz: number; pasmo_min: number; ucet: boolean; server:
   /** Prehrávač: po konci dielu pustiť ďalší. */ dalsi_sam: boolean
   /** Prehrávač: veľkosť titulkov, 70 až 160 %. */ titulky_velkost: number
   /** Účet má filmy alebo seriály a most ich vie; bez toho sa ich karty neukážu. */
-  vod?: boolean; /** testovací režim: všetko je vymyslené */ testovaci?: boolean }
+  vod?: boolean; /** Kinovna je pripojená */ kinovna?: boolean; /** testovací režim: všetko je vymyslené */ testovaci?: boolean }
 export interface Stanica { kluc: string; meno: string; cislo: number; archiv: number; kategoria: string | null; logo: boolean; oblubena: boolean; poradie: number | null }
 export interface Usek { od: number; do: number; nazov: string }
 export interface PraveBezi { teraz: number; stanice: { kluc: string; nacitava: boolean; teraz: Usek | null; dalej: Usek | null }[] }
@@ -52,7 +52,8 @@ export interface Nedostupna { kluc: string; nazov: string; stanica: string | nul
 export interface Nastavenia { priecinok: string; predstih_min: number; presah_min: number; jazyky: string; len_moje_zvuk: boolean; len_moje_titulky: boolean; zvukovy_opis: boolean; vynechane: { stanica: string; stopa: string }[]; tempo: number; kapitoly: boolean; nazvoslovie: number; tmdb: boolean; histra: boolean; histra_stav: string; kinovna: Kinovna; kinovna_filmy: boolean; kinovna_serialy: boolean; odporucania: boolean; stlmit_pozrete: boolean; dalsi_sam: boolean; titulky_velkost: number; /** kedy sa titulky zapnú samy: keď treba, vždy, nikdy */ titulky_kedy: 'auto' | 'vzdy' | 'nikdy'; /** film v HDR na obrazovku so zapnutým HDR bez prevodu; predvolene nie */ hdr_obrazovka: boolean; vymena: Vymena | null }
 /** Synchronizácia s inými počítačmi; `kedy` je posledné úspešné zosúladenie. Bez nej (`null`) sa neponúka. */
 export interface Vymena { stav: 'vypnuta' | 'pripaja' | 'hotova' | 'odmietnuta' | 'caka' | 'plna' | 'neznama' | 'zrusena'; kedy: number | null; ponuka: string | null }
-export interface Kinovna { server: string | null; sparovana: boolean; kod: string | null; sprava: string | null; nacitava: boolean; filmov: number; serialov: number }
+/** `caka` = na serveri treba potvrdiť `kod`; `chyba` = pripojenie sa nepodarilo alebo kód prepadol, prečo hovorí `sprava`; `server` je meno bez cesty */
+export interface Kinovna { stav: 'nepripojene' | 'caka' | 'pripojene' | 'chyba'; server: string | null; sparovana: boolean; kod: string | null; plati_min: number | null; plati_s: number | null; sprava: string | null; nacitava: boolean; filmov: number; serialov: number; /** koľko požiadaviek dnes odišlo na server */ poziadavky: Record<'zoznam' | 'podrobnosti' | 'obrazky' | 'prehravanie' | 'ostatne' | 'odmietnute', number> }
 
 /* ---- Filmy a seriály z IPTV (vod_*). Kľúč je nepriehľadný text; adresy, mená ani heslá v ňom nie sú. ---- */
 export type DruhVod = 'film' | 'serial'
@@ -69,9 +70,34 @@ export interface VodPozadie { nacitava: boolean; obrazok: string | null }
 /** `serie` má len seriál; `kluc` série slúži na stiahnutie celej naraz */
 export interface VodPodrobne extends VodTitul { povodny: string | null; opis: string | null; dlzka_s: number | null; krajina: string | null; rezia: string | null; herci: string[]; pozadie: boolean; serie: { kluc: string; cislo: number; diely: VodDiel[] }[] }
 
+/* ---- Karta Kinovny (`kn_*`): tvar filmov z IPTV a čo server vie navyše. Kľúče jednej karty v druhej neplatia. ----
+ * Knižnica je celá v počítači, kn_zoznam, kn_kategorie a kn_nahodne sa servera nepýtajú; kn_detail volať až po otvorení titulu. */
+/** `diel` a `seria` len v prehľade a zoznamoch diváka: `nazov` je vtedy seriál, `podnazov` séria, číslo a názov dielu, `serial` kľúč seriálu */
+export interface KnTitul extends Omit<VodTitul, 'druh'> { druh: DruhVod | 'diel' | 'seria'; podnazov: string | null; serial: string | null; seria: number | null; diel: number | null; /** 4K, HDR… */ kvalita: string[]; /** obrázok na šírku */ siroky: boolean; /** účet ho prehrať nesmie */ zamknute: boolean; zostava_min: number | null; /** seriál: koľko dielov ostáva */ nepozretych: number | null }
+export interface KnZoznam { nacitava: boolean; celkom: number; filmov?: number; serialov?: number; polozky: KnTitul[]; pismena?: [string, number][] }
+export interface KnMoznost { id: string; pocet: number }
+/** Z čoho sa dá vo filtroch vyberať, od najčastejšieho; `null` = server to v zozname neuvádza, filter neukázať */
+export interface KnMoznosti { zanre: KnMoznost[] | null; kvalita: KnMoznost[] | null; krajiny: KnMoznost[] | null; jazyky: KnMoznost[] | null; zvuk: null; titulky: null; roky: [number, number] | null }
+/** `kategorie` sú žánre */
+export interface KnKategorie extends VodKategorie { pozrete: number; moznosti: KnMoznosti }
+/** V jednom filtri platí „alebo“, medzi filtrami „a zároveň“. */
+export interface KnFiltre { zanre?: string[]; kvalita?: string[]; krajiny?: string[]; /** pôvodný jazyk */ jazyky?: string[]; od_roku?: number; do_roku?: number; nevidene?: boolean }
+export interface KnDiel extends VodDiel { zostava_min: number | null; /** súbor na serveri je */ dostupny: boolean }
+/** Kým je `nacitane` nepravda, sú `diely` prázdne; vypýta ich `kn_seria` s kľúčom série. */
+export interface KnSeria { kluc: string; cislo: number; nazov: string; nepozretych: number | null; nacitane: boolean; diely: KnDiel[] }
+export interface KnZvuk { id: number; jazyk: string | null; meno: string; podrobnosti: string; /** server ho musí previesť */ prevod: boolean }
+/** `id` verzie a zvuku idú do `co` prehrávača */
+export interface KnVerzia { id: string; nazov: string; kvalita: string; subor: string | null; bajtov: number | null; dlzka_s: number | null; predvolena: boolean; dostupna: boolean; zvuk: KnZvuk[]; titulky: { jazyk: string | null; meno: string; podrobnosti: string }[] }
+/** `pokracovat` je kľúč dielu, ktorým sa pokračuje, `seria` číslo série, ktorú ukázať prvú; `zoznamy` sú `id` zoznamov, v ktorých titul je */
+export interface KnPodrobne extends KnTitul { povodny: string | null; opis: string | null; zanre: string[]; dlzka_s: number | null; vek: string | null; krajina: string | null; rezia: string | null; scenar: string | null; hudba: string | null; kamera: string | null; herci: string[]; obsadenie: { meno: string; postava: string | null }[]; pozadie: boolean; verzie: KnVerzia[]; zoznamy: string[]; podobne: KnTitul[]; serie: KnSeria[]; pokracovat?: string | null }
+/** Kým podrobnosti nie sú, príde to, čo o titule povedal zoznam. */
+export type KnDetail = { nacitava: true; titul: KnTitul | null } | (KnPodrobne & { nacitava: false })
+export interface KnPrehlad { nacitava: boolean; chyba: string | null; pokracovat: KnTitul[]; dalsie: KnTitul[]; filmy: KnTitul[]; serialy: KnTitul[]; chcem: KnTitul[] }
+export interface KnMojZoznam { id: string; druh: 'oblubene' | 'chcem' | 'vlastny'; nazov: string; pocet: number | null; vlastny: boolean; smie_upravit: boolean; majitel: string | null; zdielany: boolean }
+
 /* ---- Prehrávač (`prehravac`): príkazy a význam polí opisuje pc/prehravanie/ROZHRANIE.md, časti 2 až 4. ---- */
 /** Čo prehrať; adresa v ňom nikdy nie je. `od` a `do` sú v sekundách UTC. */
-export type CoPrehrat = { druh: 'stanica' | 'film' | 'diel'; kluc: string } | { druh: 'relacia'; stanica: string; od: number; do?: number } | { druh: 'stiahnute'; id: number } | { druh: 'subor'; id: number; novy?: boolean; /** v editore: miesto ani pozreté sa nezapamätá */ strih?: boolean }
+export type CoPrehrat = { druh: 'stanica' | 'film' | 'diel'; kluc: string } | { druh: 'kn_film' | 'kn_diel'; kluc: string; verzia?: string; zvuk?: number; /** jazyk alebo `nikdy` */ titulky?: string } | { druh: 'relacia'; stanica: string; od: number; do?: number } | { druh: 'stiahnute'; id: number } | { druh: 'subor'; id: number; novy?: boolean; /** v editore: miesto ani pozreté sa nezapamätá */ strih?: boolean }
 export interface StopaPrehravaca { id: number; druh: 'zvuk' | 'titulky'; meno: string; podrobnosti: string; oznacena: boolean; posun_ms: number; vynutene?: boolean }
 export interface UsekDiela { od_ms: number; do_ms: number }
 export interface TitulokPrehravaca { od_ms: number; do_ms: number; text: string; kurziva: boolean; poloha: 'dole' | 'hore' }

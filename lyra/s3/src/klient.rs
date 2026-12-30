@@ -1399,6 +1399,12 @@ impl Klient {
         Ok(s)
     }
 
+    /// Strana zoznamu titulov pre [`crate::ZoznamTitulov`] (aj žánre, ak ich server v zozname pošle).
+    pub fn strana_titulov(&mut self, f: &FilterPoloziek) -> Result<crate::tituly::StranaTitulov, Chyba> {
+        let b = self.telo(&ziadosti::polozky(f))?;
+        crate::tituly::rozober_stranu_titulov(&b)
+    }
+
     /// **H214:** strana knižnice a ku každej položke jej externé označenia zo súhrnu (TMDB, IMDb – ak ich server
     /// v zozname dáva) a polia s označeniami (len mená kľúčov a počty) – párovanie verejných zoznamov.
     pub fn polozky_s_oznaceniami(
@@ -1462,6 +1468,13 @@ impl Klient {
         neprazdne(id)?;
         let b = self.telo(&ziadosti::deti(id))?;
         rozober_deti(&b)
+    }
+
+    /// Ako [`Klient::deti`], ale tak, ako odpoveď prišla: uloží sa a rozloží [`crate::typy::rozober_deti`].
+    pub fn deti_json(&mut self, id: &str) -> Result<Json, Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::deti(id))?;
+        rozober_json(&b)
     }
 
     /// Označí položku ako pozretú (`true`) alebo nepozretú (`POST/DELETE /items/{id}/watched`).

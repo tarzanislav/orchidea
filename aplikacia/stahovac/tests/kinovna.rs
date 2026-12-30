@@ -156,6 +156,9 @@ fn od_sparovania_po_znacky() {
     ok(&mut r, &format!(r#"{{"prikaz":"kinovna_sparuj","adresa":"{}"}}"#, server.adresa()));
     cakaj("kód", || kinovna(&mut r).contains(r#""kod":"LIPA-42""#));
     assert!(kinovna(&mut r).contains(r#""sparovana":false"#));
+    let karta = ok(&mut r, r#"{"prikaz":"kn_stav"}"#).zapis();
+    assert!(karta.contains(r#""stav":"caka""#) && karta.contains(r#""plati_min":10"#), "{karta}");
+    assert!(r.most(r#"{"prikaz":"kn_zoznam"}"#).contains("Najprv pripoj"));
     schvalene.store(true, Ordering::SeqCst);
     cakaj("zoznam", || kinovna(&mut r).contains(r#""nacitava":false,"filmov":1,"serialov":1"#));
     assert_eq!(znacky(&mut r), ["film", "serial", ""], "film z roku 1961 je iný");
@@ -193,8 +196,11 @@ fn od_sparovania_po_znacky() {
         assert!(!t.contains(TOKEN) && !t.contains(OBNOVA) && !t.contains("127.0.0.1"), "{s}");
     }
 
+    // karta je z toho istého zoznamu ako značky; na server sa kvôli nej nejde
+    assert!(ok(&mut r, r#"{"prikaz":"kn_zoznam","druh":"serial"}"#).zapis().contains("Lipka a Javor"));
+    assert_eq!(server.poziadavky().len(), pred);
     ok(&mut r, r#"{"prikaz":"kinovna_odhlas"}"#);
-    cakaj("odhlásenie", || kinovna(&mut r).contains(r#""sparovana":false"#));
+    cakaj("odhlásenie", || kinovna(&mut r).contains(r#""stav":"nepripojene""#));
     assert_eq!(znacky(&mut r), ["", "", ""]);
     assert!(!app.join("pamat/kinovna-tituly.txt").exists());
     assert!(!TAJNE.lock().unwrap().iter().any(|x| x.0 == app));

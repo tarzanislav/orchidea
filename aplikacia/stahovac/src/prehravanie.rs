@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(crate) use siet::{Archiv, Otvarac, film, relacia, stanica};
+pub(crate) use siet::{Archiv, Otvarac, ZRUSENE, film, overenie, pockaj, relacia, stanica};
 pub use stopy::{meno_jazyka, meno_zvuku};
 pub use titulky::{KedyTitulky, titulky_k_zvuku};
 pub use zvuky::uprednostni;
@@ -57,6 +57,36 @@ impl std::fmt::Debug for Zdroj {
     }
 }
 
+/// Od, do v milisekundách od začiatku diela.
+pub type Usek = (u64, u64);
+
+type Dopln = dyn FnOnce(&mut Dielo, &dyn Fn() -> bool) -> Result<(), ChybaZdroja> + Send;
+
+/// Posledný krok otvorenia, ktorý smie čakať na server ([`Dielo::priprav`]).
+pub struct Priprava(Box<Dopln>);
+
+impl std::fmt::Debug for Priprava {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Priprava")
+    }
+}
+
+impl Priprava {
+    pub(crate) fn nova(
+        f: impl FnOnce(&mut Dielo, &dyn Fn() -> bool) -> Result<(), ChybaZdroja> + Send + 'static,
+    ) -> Priprava {
+        Priprava(Box::new(f))
+    }
+}
+
+/// Séria, číslo a názov dielu tak, ako ich ukazuje prehrávač.
+pub(crate) fn podnazov_dielu(seria: u32, cislo: Option<u32>, meno: &str) -> Option<String> {
+    let cislo = cislo.map(|c| format!("{seria}. séria, {c}. diel"));
+    let meno = Some(meno.trim().to_string()).filter(|m| !m.is_empty());
+    let casti: Vec<String> = [cislo, meno].into_iter().flatten().collect();
+    (!casti.is_empty()).then(|| casti.join(" · "))
+}
+
 /// Diel seriálu hneď pred týmto alebo po ňom.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sused {
@@ -82,7 +112,11 @@ pub struct Dielo {
     pub na_hdr: bool,
     pub predosly: Option<Sused>,
     pub dalsi: Option<Sused>,
+    /// úvod a záver, ktoré sa dajú preskočiť, keď ich pozná server; inak ich prehrávač hľadá v kapitolách
+    pub uvod: Option<Usek>,
+    pub zaver: Option<Usek>,
     pub pozeranie: Pozeranie,
+    pub(crate) priprav: Option<Priprava>,
 }
 
 impl Dielo {
@@ -90,7 +124,7 @@ impl Dielo {
     pub fn zo_suboru(cesta: PathBuf) -> Self {
         let nazov = cesta.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let co = Polozka { kluc: String::new(), titul: None, cast_ms: None, historia: None, zive_od: None };
-        let pozeranie = Pozeranie { co, hlas: Arc::new(|_| ()), zrus: Arc::default() };
+        let pozeranie = Pozeranie { co, hlas: Arc::new(|_| ()), zrus: Arc::default(), titulky: None };
         Self {
             nazov,
             podnazov: None,
@@ -101,7 +135,19 @@ impl Dielo {
             na_hdr: false,
             predosly: None,
             dalsi: None,
+            uvod: None,
+            zaver: None,
             pozeranie,
+            priprav: None,
+        }
+    }
+
+    /// Doplní, čo pred prehratím vie povedať len server (plán prehrávania, miesto, kde divák skončil). Čaká, kým `plati`
+    /// vracia `true`.
+    pub(crate) fn priprav(mut self, plati: &dyn Fn() -> bool) -> Result<Self, ChybaZdroja> {
+        match self.priprav.take() {
+            Some(Priprava(f)) => f(&mut self, plati).map(|()| self),
+            None => Ok(self),
         }
     }
 }
@@ -144,6 +190,8 @@ pub struct Pozeranie {
     pub co: Polozka,
     pub(crate) hlas: Hlas,
     pub(crate) zrus: Arc<AtomicBool>,
+    /// dostane index titulkov, ktoré si človek vybral
+    pub(crate) titulky: Option<Arc<dyn Fn(usize) + Send + Sync>>,
 }
 
 impl std::fmt::Debug for Pozeranie {
@@ -157,6 +205,13 @@ impl Pozeranie {
     /// znamená len, že sa ešte pozerá. Nečaká.
     pub fn miesto(&self, poloha_ms: u64, trvanie_ms: Option<u64>, chvila: Chvila) {
         (self.hlas)(KdeSom { co: self.co.clone(), poloha_ms, trvanie_ms, chvila });
+    }
+
+    /// Človek si vybral titulky (index v `stopy()`). Zdroj ich možno musí najprv stiahnuť. Nečaká.
+    pub fn titulky(&self, stopa: usize) {
+        if let Some(f) = &self.titulky {
+            f(stopa);
+        }
     }
 
     /// Preruší otváranie, ktoré práve čaká na server. Treba pred zastavením prehrávača, inak by naň čakal aj ten.
