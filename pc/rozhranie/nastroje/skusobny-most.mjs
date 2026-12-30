@@ -42,7 +42,7 @@ const zmena = (u = { oznam: null }) => { if (cakajuci.length) for (const f of ca
 let udalosti = []
 /* Prehrávač: poloha beží podľa hodín, stav sa pošle len pri zmene. */
 const NIC = { stav: 'nic', pokus: 1, co: null, nazov: '', podnazov: null, zivo: false, poloha_ms: 0, snimka_od_ms: null, trvanie_ms: null, posun_od_ms: null, posun_do_ms: null, relacia: null, stopy: [], titulky: [], pomer: 'povodny', kapitoly: [], uvod: null, zaver: null, predosly: null, dalsi: null, upozornenie: null }
-let H = { ...NIC, hlasitost: 72, stlmene: false, cela_obrazovka: false, vypnut_o: null }, hraOd = 0, stojiOd = 0, casovacH
+let H = { ...NIC, hlasitost: 72, stlmene: false, vyrovnanie: false, orezanie: false, vystup: null, cela_obrazovka: false, vypnut_o: null }, hraOd = 0, stojiOd = 0, casovacH
 const zastavH = () => clearTimeout(casovacH)
 const polohaH = () => H.poloha_ms + (H.stav === 'hra' ? Date.now() - hraOd : 0)
 const stavH = () => ({ ...H, poloha_ms: Math.min(H.trvanie_ms ?? Infinity, polohaH()), ...(H.zivo ? { pozadu_ms: (H.pozadu ?? 0) + (H.stav === 'pozastavene' ? Date.now() - stojiOd : 0) } : {}), titulky: H.stopy.some((s) => s.druh === 'titulky' && s.oznacena) ? Array.from({ length: 4 }, (_, i) => { const o = (Math.floor(polohaH() / 4000) + i) * 4000; return { od_ms: o + 500, do_ms: o + 3500, text: (o / 4000) % 2 ? 'Signál je dnes silnejší. Akoby niekto\nsvietil naspäť.' : 'Počuješ to?', kurziva: (o / 4000) % 4 === 0, poloha: 'dole' } }) : [] })
@@ -65,7 +65,7 @@ function dieloH(co) {
   throw new Error('Toto zatiaľ program prehrať nevie.')
 }
 function pustiH(co, od_ms, v_relacii) {
-  zastavH(); const spolocne = { hlasitost: H.hlasitost, stlmene: H.stlmene, cela_obrazovka: H.cela_obrazovka, vypnut_o: H.vypnut_o }
+  zastavH(); const spolocne = { hlasitost: H.hlasitost, stlmene: H.stlmene, vyrovnanie: H.vyrovnanie, orezanie: H.orezanie, vystup: H.vystup, cela_obrazovka: H.cela_obrazovka, vypnut_o: H.vypnut_o }
   H = { ...NIC, ...spolocne, co, stav: 'nacitava' }; ohlasH()
   casovacH = setTimeout(() => { const { od = 0, ...d } = dieloH(co); if (co.kluc === 'arena') return zmenH({ ...d, stav: 'chyba', chyba: { text: 'Stanica teraz nevysiela.', znova: true } }); zmenH({ ...d, posun_od_ms: d.trvanie_ms ? 0 : null, posun_do_ms: d.trvanie_ms ?? null, obraz: { sirka: 1920, vyska: 1080, hdr: false }, stav: H.potom ?? 'hra', potom: undefined, poloha_ms: v_relacii === undefined ? (od_ms ?? od) : v_relacii + (d.relacia?.od_ms ?? 0) }) }, 350)
 }
@@ -74,7 +74,7 @@ const PREHRAVAC = {
   pokracovat: () => { if (['skoncene', 'chyba'].includes(H.stav)) pustiH(H.co, 0); else zmenH({ stav: 'hra', ...(H.zivo ? { pozadu: (H.pozadu ?? 0) + Date.now() - stojiOd } : {}) }) },
   zastavit: () => zmenH({ ...NIC, ...(H.vypnut_o?.po_dieli ? { vypnut_o: null } : {}), pozadu: 0, chyba: undefined }), posun: ({ na_ms, o_ms }) => zmenH({ poloha_ms: Math.max(0, na_ms ?? polohaH() + o_ms), ...(H.stav === 'skoncene' ? { stav: 'hra' } : {}) }), nazivo: () => zmenH({ stav: 'hra', pozadu: 0 }),
   stopa: ({ druh, id }) => zmenH({ stopy: H.stopy.map((s) => (s.druh === druh ? { ...s, oznacena: s.id === id } : s)) }), posun_stopy: ({ druh, o_ms }) => zmenH({ stopy: H.stopy.map((s) => (s.druh === druh ? { ...s, posun_ms: o_ms } : s)) }),
-  hlasitost: ({ hodnota }) => zmenH({ hlasitost: hodnota }), stlmit: ({ ano }) => zmenH({ stlmene: ano }), plocha: () => null, cela_obrazovka: ({ ano }) => zmenH({ cela_obrazovka: ano }), pomer: ({ hodnota }) => zmenH({ pomer: hodnota }),
+  hlasitost: ({ hodnota }) => zmenH({ hlasitost: hodnota }), stlmit: ({ ano }) => zmenH({ stlmene: ano }), vyrovnanie: ({ ano }) => zmenH({ vyrovnanie: ano }), orezanie: ({ ano }) => zmenH({ orezanie: ano }), plocha: () => null, cela_obrazovka: ({ ano }) => zmenH({ cela_obrazovka: ano }), pomer: ({ hodnota }) => zmenH({ pomer: hodnota }),
   dalsi: () => { if (!H.dalsi) throw new Error('Ďalší diel nie je.'); pustiH(H.dalsi.co) }, predosly: () => { if (!H.predosly) throw new Error('Predošlý diel nie je.'); pustiH(H.predosly.co) },
   vypnut_o: ({ min, po_dieli }) => zmenH({ vypnut_o: po_dieli ? { zostava_min: null, po_dieli: true } : min ? { zostava_min: min, po_dieli: false } : null }),
   udaje: () => ({ obraz: { sirka: 1920, vyska: 1080, bitov: 8, farby: 'bezne', jas: null }, dekoduje_karta: true, karta_zlyhala: null, zobrazenych: 7820, vynechanych: 1, prerusenia_zvuku: 0, dekodovanie_ms: 1.2, kreslenie_ms: 0.4, vynechane: [{ poloha_ms: 63000, kolko: 1, dovod: 'zdržal sa počítač', medzera_ms: 42 }], prerusenia: [] }),
