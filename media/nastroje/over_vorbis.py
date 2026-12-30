@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Rozhodca dekodéra Vorbis proti FFmpegu.
 
+Rozhoduje libvorbis, pôvodná knižnica Xiph.Org. Vlastný dekodér FFmpegu je presnejší na porovnanie (32 bitov), ale
+verzia 8.0.1 sa na časti platných tokov líši od libvorbis aj od FFmpegu 6.1. Keď nás libvorbis potvrdí, taký rozdiel
+sa len vypíše.
+
 1. Skutočné kodéry (libvorbis a vlastný kodér FFmpegu): kvality, frekvencie, 1 až 8 kanálov, Ogg, WebM a MKV.
    V Oggu musí sedieť aj dĺžka na vzorku.
 2. Náhodné toky podľa normy: vlastné nastavenie s náhodnými knihami kódov, podlahami druhu 0 a 1, zvyškami druhu
@@ -34,6 +38,11 @@ def spusti(*prikaz):
     return subprocess.run(prikaz, capture_output=True, text=True)
 
 
+# poradie kanálov Vorbis v našom poradí; libvorbis cez FFmpeg ho necháva z toku
+PORADIE = {3: [0, 2, 1], 5: [0, 2, 1, 3, 4], 6: [0, 2, 1, 4, 5, 3], 7: [0, 2, 1, 5, 6, 4, 3],
+           8: [0, 2, 1, 6, 7, 4, 5, 3]}
+
+
 def porovnaj(program, cesta, presna_dlzka, libvorbis=False):
     nas, ref = cesta + ".nas", cesta + ".ref"
     r = spusti(program, "--kontajner", cesta, nas)
@@ -49,6 +58,9 @@ def porovnaj(program, cesta, presna_dlzka, libvorbis=False):
         return None, f"chýb {chyb}, vzoriek {len(a)} a {len(b)}"
     if libvorbis:
         # libvorbis cez FFmpeg dáva 16 bitov orezaných k nule a na rozsah
+        with open(cesta, "rb") as f:
+            k = f.read().split(b"\x01vorbis", 1)[1][4]
+        a = a.reshape(-1, k)[:, PORADIE.get(k, range(k))].ravel()
         najviac = abs(np.clip(a[:n] * 32767, -32768, 32767) - b[:n] * 32768).max()
         return (0 if najviac < 1.05 else 1), f"{n} vzoriek, najviac {najviac:.2f} stupňa"
     sila = np.sqrt((b[:n] ** 2).mean())
@@ -175,10 +187,9 @@ def odmocnina_lsp(koeficienty):
 
 def nahodny_tok(r, cela_norma):
     """(tri hlavičky, zvukové pakety, granule po každom). Bez `cela_norma` len to, čo vie vlastný dekodér FFmpegu:
-    knihy s vektormi druhu 1, podlaha až po koniec dlhého bloku, dva režimy a celé pakety. S ňou je výstup tichší,
-    lebo libvorbis cez FFmpeg dáva len 16 bitov."""
-    # libvorbis cez FFmpeg necháva poradie kanálov z toku, pri 1, 2 a 4 kanáloch sa nelíši
-    kanalov = r.choice([1, 2, 2, 4] if cela_norma else [1, 2, 2, 3, 6, 8])
+    knihy s vektormi druhu 1, podlaha až po koniec dlhého bloku, dva režimy a celé pakety. Výstup je tichý, aby sa
+    zmestil do 16 bitov libvorbis."""
+    kanalov = r.choice([1, 2, 2, 3, 4, 6, 8] if cela_norma else [1, 2, 2, 4, 8])
     frekvencia = r.choice([8000, 22050, 44100, 48000])
     b0 = r.randint(6, 11)
     b1 = r.randint(b0, 12)
@@ -189,7 +200,7 @@ def nahodny_tok(r, cela_norma):
     # knihy: 0–3 čísla pre podlahu, 4–6 triedy úsekov, 7–12 vektory zvyšku, 13–14 vektory podlahy druhu 0
     triedy_knihy = [(2, 3), (3, 2), (2, 4)]
     w.daj(15 - 1, 8)
-    druhy, krok = ((1, 2), -12) if cela_norma else ((1,), -5)
+    druhy, krok = (1, 2) if cela_norma else (1,), -12
     knihy = [kniha(r, w, n, 1) for n in (4, 16, 40, 64)]
     knihy += [kniha(r, w, tried ** rozmer, rozmer) for tried, rozmer in triedy_knihy]
     knihy += [kniha(r, w, r.randint(2, 90), r.choice([1, 2, 4, 8]), krok, druhy=druhy) for _ in range(6)]
@@ -285,7 +296,8 @@ def nahodny_tok(r, cela_norma):
     for i, druh in enumerate(druhy_zvysku):
         w.daj(druh, 16)
         miesta = (1 << [b0, b1][i // 2]) // 2 * (kanalov if druh == 2 and cela_norma else 1)
-        # libvorbis ráta pri druhu 2 s úsekmi, ktoré sú násobkom počtu kanálov skupiny
+        # libvorbis ráta pri druhu 2 s úsekmi, ktoré sú násobkom počtu kanálov skupiny; FFmpegu 6.1 zase úseky
+        # po 24 niekedy nevyjdú
         usek = 24 * r.randint(1, 2) if cela_norma else 8 * r.randint(1, 4)
         od = usek * r.randint(0, miesta // usek // 2)
         w.daj(od, 24)
@@ -323,8 +335,8 @@ def nahodny_tok(r, cela_norma):
         w.daj(0, 2)
         clenovia = [0] * kanalov
         if skupin > 1:
-            clenovia = list(range(skupin)) + [r.randrange(skupin) for _ in range(kanalov - skupin)]
-            r.shuffle(clenovia)
+            while {clenovia.count(x) for x in range(skupin)} & ({0, 5, 7} if cela_norma else {0, 3, 5, 6, 7}):
+                clenovia = [r.randrange(skupin) for _ in range(kanalov)]
             for x in clenovia:
                 w.daj(x, 4)
         ktore = [r.randrange(podlah) for _ in range(skupin)]
@@ -398,12 +410,18 @@ def main():
     program, kam = sys.argv[1], sys.argv[2]
     nahodnych = int(sys.argv[3]) if len(sys.argv) > 3 else 100
     os.makedirs(kam, exist_ok=True)
-    zle, najviac = 0, 0.0
+    zle, najviac, ffmpeg_inak = 0, 0.0, 0
 
     def zapis(meno, cesta, presna_dlzka, vypis=True, libvorbis=False):
-        nonlocal zle, najviac
+        nonlocal zle, najviac, ffmpeg_inak
         pomer, text = porovnaj(program, cesta, presna_dlzka, libvorbis)
         dobre = pomer is not None and pomer < (HRANICA if vypis else HRANICA_NAHODNE)
+        if not dobre and not libvorbis:
+            pomer, druhy = porovnaj(program, cesta, presna_dlzka, True)
+            if pomer == 0:
+                dobre = True
+                ffmpeg_inak += 1
+                text += f"; libvorbis nás potvrdil ({druhy})"
         zle += not dobre
         najviac = max(najviac, pomer or 0) if vypis else najviac
         if vypis or not dobre:
@@ -437,6 +455,9 @@ def main():
     if len(sys.argv) > 4:
         for f in sorted(os.listdir(sys.argv[4])):
             zapis(f, os.path.join(sys.argv[4], f), False)
+    if ffmpeg_inak:
+        verzia = spusti("ffmpeg", "-version").stdout.split()[2]
+        print(f"- FFmpeg {verzia} dekódoval inak než my a libvorbis: {ffmpeg_inak} tokov")
     print(f"\n**Vorbis: {'v poriadku' if not zle else f'nesedí {zle}'}**, skutočné kodéry najviac {najviac:.1e}")
     sys.exit(zle > 0)
 

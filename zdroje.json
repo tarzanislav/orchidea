@@ -555,6 +555,14 @@
       "posudenie_charty": "bežné formáty zvuku bez vojenského účelu a bez patentov"
     },
     {
+      "meno": "ITU-T H.222.0 | ISO/IEC 13818-1 (časť 2.5, programový tok), ISO/IEC 11172-1 a verejné opisy podtokov DVD (dvd.sourceforge.net/dvdinfo)",
+      "trieda": "B",
+      "licencia": "norma ITU-T voľne na stiahnutie, opisy DVD voľne na webe – nič sa neprevzalo (len význam polí)",
+      "kde": "nie sú v repozitári ani v programe – vlastný kód v media/src/ps.rs a media/src/jednotky.rs",
+      "ucel": "čítanie súborov MPG a VOB vrátane zvuku a titulkov DVD; pakety a časy overuje FFmpeg (media/nastroje/over_ps.py). Šifrované DVD sa nečíta.",
+      "posudenie_charty": "verejná telekomunikačná norma bez vojenského účelu; patenty MPEG-2 v EÚ aj v USA vypršali (rešerš H313)"
+    },
+    {
       "meno": "ITU-T H.262 (02/2000) | ISO/IEC 13818-2 – Generic coding of moving pictures and associated audio information: Video; ISO/IEC 11172-2 (MPEG-1 video)",
       "trieda": "B",
       "licencia": "odporúčanie ITU-T, vydanie 2000 voľne na stiahnutie na itu.int – nič sa neprevzalo (len znalosť syntaxe, kódov a výpočtov)",

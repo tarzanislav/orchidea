@@ -22,7 +22,8 @@ use crate::cas::{Rozbalenie33, na_ns, z_ns, zakladna_90k};
 use crate::kontajner::{FormatKontajnera, Kontajner, Posun};
 use crate::limity::Limity;
 use crate::paket::Paket;
-use crate::ramce::{self, HlavickaRamca};
+use crate::ramce;
+use crate::ramcovac::Ramcovac;
 use crate::stopa::{DruhStopy, Kodek, ParametreZvuku, Stopa};
 use crate::zdroj::{Citac, ZdrojBajtov};
 use crate::zvuk::RozlozenieKanalov;
@@ -56,7 +57,7 @@ fn crc32_mpeg(d: &[u8]) -> u32 {
 }
 
 /// 33-bitová časová značka PES (5 bajtov so značkovými bitmi).
-fn casova_znacka(b: &[u8]) -> u64 {
+pub(crate) fn casova_znacka(b: &[u8]) -> u64 {
     (((b[0] >> 1) & 7) as u64) << 30
         | (b[1] as u64) << 22
         | ((b[2] >> 1) as u64) << 15
@@ -65,9 +66,9 @@ fn casova_znacka(b: &[u8]) -> u64 {
 }
 
 /// Hlavička PES: (PTS, DTS, začiatok údajov, koniec podľa PES_packet_length).
-type HlavickaPes = (Option<u64>, Option<u64>, usize, Option<usize>);
+pub(crate) type HlavickaPes = (Option<u64>, Option<u64>, usize, Option<usize>);
 
-fn hlavicka_pes(d: &[u8]) -> Option<HlavickaPes> {
+pub(crate) fn hlavicka_pes(d: &[u8]) -> Option<HlavickaPes> {
     if d.len() < 6 || d[0] != 0 || d[1] != 0 || d[2] != 1 {
         return None;
     }
@@ -92,7 +93,7 @@ fn hlavicka_pes(d: &[u8]) -> Option<HlavickaPes> {
 }
 
 /// Hľadá počiatočné kódy 00 00 01 a volá `f` s bajtmi za nimi; `f` vráti `Some`, keď je rozhodnuté.
-fn za_pociatocnymi_kodmi<T>(d: &[u8], mut f: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
+pub(crate) fn za_pociatocnymi_kodmi<T>(d: &[u8], mut f: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
     let mut i = 0;
     while i + 3 < d.len() {
         if d[i + 2] > 1 {
@@ -148,7 +149,7 @@ fn typ_rezu_h264(d: &[u8]) -> Option<u32> {
 }
 
 /// Kľúčovosť prístupovej jednotky videa podľa obsahu (`None` = nedá sa určiť).
-fn klucova_jednotka(kodek: &Kodek, d: &[u8]) -> Option<bool> {
+pub(crate) fn klucova_jednotka(kodek: &Kodek, d: &[u8]) -> Option<bool> {
     match kodek {
         // H.264: IDR (typ 5) pred prvým rezom = kľúč. **H322 („H.264 vydanie 2005“):** obsah SEI (príloha D) sa
         // nečíta – bod obnovy (H148: obraz I so SEI „recovery point“ medzi IDR) nahrádza obraz I (slice_type 2, 4,
@@ -305,14 +306,6 @@ fn stopa_z_pmt(t: &TokPmt, hdmv: bool) -> Stopa {
     s
 }
 
-/// Značka začiatku PES v toku rámcov: od bajtu `offset` platí PTS.
-#[derive(Debug, Clone, Copy)]
-struct Znacka {
-    offset: usize,
-    pts: Option<i64>,
-    pozicia: u64,
-}
-
 /// Stav elementárneho toku.
 #[derive(Debug, Default)]
 struct StavToku {
@@ -324,25 +317,17 @@ struct StavToku {
     cc: Option<u8>,
     prerusenie: bool,
     rozbalenie: Rozbalenie33,
-    // rámcovanie zvuku
-    tok: Vec<u8>,
-    znacky: VecDeque<Znacka>,
-    /// PTS základu a vzorky od neho (čas ďalších rámcov sa dopočíta presne z počtu vzoriek).
-    zaklad: Option<(i64, u64)>,
-    pozicia_ramca: u64,
-    /// hlavička posledného rámca (LATM: rámce bez `StreamMuxConfig` ju preberajú)
-    posledna: Option<HlavickaRamca>,
+    ramce: Ramcovac,
 }
 
 impl StavToku {
     /// Zabudne rozpracované údaje (pamäť zásobníkov ostane) a označí prerušenie.
     fn vynuluj(&mut self, rozbalit_od: Option<i64>) {
         let mut pes = std::mem::take(&mut self.pes);
-        let mut tok = std::mem::take(&mut self.tok);
+        let mut ramce = std::mem::take(&mut self.ramce);
         pes.clear();
-        tok.clear();
-        // aj hlavička LATM: po posune sa čaká na rámec so StreamMuxConfig (ako dekodér na začiatku prúdu)
-        *self = StavToku { pes, tok, ..StavToku::default() };
+        ramce.vynuluj();
+        *self = StavToku { pes, ramce, ..StavToku::default() };
         if let Some(v) = rozbalit_od {
             self.rozbalenie.zacni(v);
         }
@@ -984,14 +969,7 @@ impl<Z: ZdrojBajtov> Ts<Z> {
         let pozicia = s.pes_pozicia;
         if ramce::ma_ramcovanie(&kodek) {
             let s = &mut self.stav[i];
-            if s.tok.len() + data.len() > self.limity.paket as usize {
-                s.tok.clear();
-                s.znacky.clear();
-                s.prerusenie = true;
-            }
-            let offset = s.tok.len();
-            s.tok.extend_from_slice(data);
-            s.znacky.push_back(Znacka { offset, pts, pozicia });
+            s.prerusenie |= !s.ramce.pridaj(data, pts, pozicia, self.limity.paket as usize);
             self.vyrez_ramce(i, false);
         } else if kodek == Kodek::Opus {
             self.opus_jednotky(i, data, pts, pozicia);
@@ -1057,120 +1035,8 @@ impl<Z: ZdrojBajtov> Ts<Z> {
 
     /// Vyreže úplné rámce z toku stopy `i`; `koniec` = koniec súboru (neúplný zvyšok sa zahodí).
     fn vyrez_ramce(&mut self, i: usize, koniec: bool) {
-        let kodek = self.stopy[i].kodek.clone();
-        loop {
-            let s = &mut self.stav[i];
-            if s.tok.len() < ramce::NAJMENEJ_HLAVICKY {
-                break;
-            }
-            let Some(h) = ramce::hlavicka_toku(&kodek, &s.tok, s.posledna.as_ref()) else {
-                // nesynchronizované bajty: preskočí sa k ďalšej platnej hlavičke
-                let n = s.tok.len();
-                let dalsia = (1..n.saturating_sub(ramce::NAJMENEJ_HLAVICKY - 1))
-                    .find(|&k| ramce::hlavicka_toku(&kodek, &s.tok[k..], s.posledna.as_ref()).is_some());
-                let zahodit = dalsia.unwrap_or(n.saturating_sub(ramce::NAJMENEJ_HLAVICKY - 1).max(1));
-                odstran(s, zahodit);
-                s.prerusenie = true;
-                continue;
-            };
-            let mut dlzka = h.dlzka;
-            if dlzka > s.tok.len() {
-                break;
-            }
-            // E-AC-3: závislé podtoky (H229: aj nezávislé podtoky iných programov) patria do paketu nezávislého
-            // rámca programu 0 – dekodér dostane celý prístupový celok a čas ide len podľa programu 0
-            let mut cakaj = false;
-            let skladat = matches!(kodek, Kodek::Ac3 | Kodek::Eac3) && !h.zavisly;
-            if skladat {
-                loop {
-                    let zvysok = s.tok.get(dlzka..).unwrap_or(&[]);
-                    match ramce::ac3(zvysok) {
-                        Some(z) if ramce::pokracovanie_eac3(&z, zvysok) => {
-                            if dlzka + z.dlzka > s.tok.len() {
-                                cakaj = !koniec;
-                                break;
-                            }
-                            dlzka += z.dlzka;
-                        }
-                        Some(_) => break,
-                        None => {
-                            cakaj = s.tok.len() - dlzka < ramce::NAJMENEJ_HLAVICKY && !koniec;
-                            break;
-                        }
-                    }
-                }
-            }
-            if cakaj {
-                break;
-            }
-            self.vydaj_ramec(i, &h, dlzka);
-            self.stav[i].posledna = Some(h);
-        }
-        if koniec {
-            let s = &mut self.stav[i];
-            s.tok.clear();
-            s.znacky.clear();
-        }
-    }
-
-    fn vydaj_ramec(&mut self, i: usize, h: &HlavickaRamca, dlzka: usize) {
-        let stopa = &mut self.stopy[i];
-        if stopa.zvuk.is_none() {
-            stopa.zvuk = Some(ParametreZvuku {
-                frekvencia: h.frekvencia,
-                kanalov: h.kanalov,
-                rozlozenie: h.rozlozenie.unwrap_or(RozlozenieKanalov(0)),
-                bitov: None,
-            });
-            if let Kodek::MpegAudio { vrstva: 0 } = stopa.kodek {
-                stopa.kodek = Kodek::MpegAudio { vrstva: h.vrstva };
-            }
-        }
-        // LATM: AudioSpecificConfig z prvej StreamMuxConfig – dekodér podľa nej pozná HE-AAC už pri otvorení
-        if stopa.kodek == Kodek::AacLatm && stopa.konfiguracia.is_empty() {
-            let k = self.stav[i].tok.get(..dlzka).and_then(orchidea_aac_dekoder::latm::konfiguracia_loas);
-            if let Some(Ok(k)) = k {
-                stopa.konfiguracia = k.asc.na_asc();
-            }
-        }
         let s = &mut self.stav[i];
-        // značky PES, ktoré začínajú najneskôr na začiatku rámca: posledná určí čas rámca
-        let mut znacka = None;
-        while s.znacky.front().is_some_and(|z| z.offset == 0) {
-            znacka = s.znacky.pop_front();
-        }
-        if let Some(z) = znacka {
-            s.pozicia_ramca = z.pozicia;
-            if let Some(p) = z.pts {
-                s.zaklad = Some((p, 0));
-            }
-        }
-        let f = h.frekvencia.max(1) as i128;
-        let tik = |(p, n): (i64, u64)| p.saturating_add(((n as i128 * 90_000 + f / 2) / f) as i64);
-        let (pts, trvanie) = match s.zaklad {
-            Some(z) => {
-                let a = tik(z);
-                let b = tik((z.0, z.1 + h.vzoriek as u64));
-                s.zaklad = Some((z.0, z.1 + h.vzoriek as u64));
-                (Some(a), Some(b - a))
-            }
-            None => (None, Some(((h.vzoriek as i128 * 90_000 + f / 2) / f) as i64)),
-        };
-        let data = s.tok[..dlzka].to_vec();
-        let prerusenie = std::mem::take(&mut s.prerusenie);
-        let pozicia = s.pozicia_ramca;
-        odstran(s, dlzka);
-        self.fronta.push_back(Paket {
-            stopa: i,
-            data,
-            pts,
-            dts: pts,
-            trvanie,
-            klucovy: true,
-            prerusenie,
-            pozicia,
-            ..Paket::default()
-        });
+        s.ramce.vyrez(&mut self.stopy[i], i, koniec, &mut s.prerusenie, &mut self.fronta);
     }
 
     /// Kľúčové začiatky PES referenčnej stopy v [od, po): (poloha, PTS).
@@ -1268,15 +1134,6 @@ impl<Z: ZdrojBajtov> Ts<Z> {
 }
 
 /// Odstráni `n` bajtov zo začiatku toku rámcov a posunie značky PES.
-fn odstran(s: &mut StavToku, n: usize) {
-    let n = n.min(s.tok.len());
-    s.tok.drain(..n);
-    // značka vnútri odstránených bajtov patrí ďalšiemu rámcu, ktorý začína v jej PES (posun na 0)
-    for z in &mut s.znacky {
-        z.offset = z.offset.saturating_sub(n);
-    }
-}
-
 /// Registrácia (format_identifier) v slučke deskriptorov.
 fn najdi_registraciu(d: &[u8]) -> Option<[u8; 4]> {
     let mut i = 0;

@@ -103,6 +103,11 @@ jobs:
         run: |
           echo "### Médiá – WAV a AIFF" >> "$GITHUB_STEP_SUMMARY"
           python3 media/nastroje/over_pcm.py target/release/examples/media_mpa "$RUNNER_TEMP/pcm" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: MPG a VOB – pakety, časy a zvuk DVD proti FFmpeg
+        shell: bash
+        run: |
+          echo "### Médiá – MPG a VOB" >> "$GITHUB_STEP_SUMMARY"
+          python3 media/nastroje/over_ps.py target/release/examples/media_pakety target/release/examples/media_mpa "$RUNNER_TEMP/ps" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Skúšobné toky ISO/IEC 11172-4 pre vrstvu III (sada FATE – len údaje, bez kódu)
         shell: bash
         run: |

@@ -24,6 +24,8 @@ pub enum FormatKontajnera {
     MpegTs {
         velkost_paketu: u16,
     },
+    /// Programový tok MPEG (`.mpg`, `.mpeg`, `.vob`).
+    MpegPs,
     /// Súbor FLAC (`.flac`, RFC 9639) – zároveň kontajner aj kodek.
     Flac,
     /// Súbor MPEG audio (`.mp3`, `.mp2`) – rámce za sebou, voliteľne Xing/Info/VBRI a značka LAME.
@@ -51,6 +53,7 @@ impl FormatKontajnera {
             FormatKontajnera::QuickTime => "QuickTime",
             FormatKontajnera::MpegTs { velkost_paketu: 192 } => "MPEG-TS (M2TS)",
             FormatKontajnera::MpegTs { .. } => "MPEG-TS",
+            FormatKontajnera::MpegPs => "MPEG-PS",
             FormatKontajnera::Flac => "FLAC",
             FormatKontajnera::MpegAudio => "MPEG audio",
             FormatKontajnera::Ogg => "Ogg",
@@ -76,6 +79,9 @@ pub fn rozpoznaj(zaciatok: &[u8]) -> Option<FormatKontajnera> {
     // Ogg: stránka „OggS“ verzie 0 so začiatkom logického toku (RFC 3533)
     if zaciatok.len() >= 6 && zaciatok.starts_with(b"OggS") && zaciatok[4] == 0 && zaciatok[5] & 2 != 0 {
         return Some(FormatKontajnera::Ogg);
+    }
+    if crate::ps::je_tok(zaciatok) {
+        return Some(FormatKontajnera::MpegPs);
     }
     if let Some(f) = crate::pcm_subor::rozpoznaj(zaciatok) {
         return Some(f);
@@ -372,6 +378,7 @@ pub fn otvor<Z: ZdrojBajtov + 'static>(zdroj: Z, limity: Limity) -> Vysledok<Box
             Ok(Box::new(crate::mp4::Mp4::otvor(zdroj, limity)?))
         }
         Some(FormatKontajnera::MpegTs { .. }) => Ok(Box::new(crate::ts::Ts::otvor(zdroj, limity)?)),
+        Some(FormatKontajnera::MpegPs) => Ok(Box::new(crate::ps::Ps::otvor(zdroj, limity)?)),
         Some(FormatKontajnera::MpegAudio) => Ok(Box::new(crate::mpa_subor::SuborMpa::otvor(zdroj, limity)?)),
         Some(FormatKontajnera::Ogg) => Ok(Box::new(crate::ogg::Ogg::otvor(zdroj, limity)?)),
         Some(FormatKontajnera::Ac3 { .. }) => Ok(Box::new(crate::ac3_subor::SuborAc3::otvor(zdroj, limity)?)),
