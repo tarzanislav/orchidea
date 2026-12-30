@@ -49,7 +49,7 @@ class Hra {
     // kým sa posun ešte neposlal, platí miesto, ktoré človek práve vybral
     this.s = this.#ciel === null ? s : { ...s, poloha_ms: this.#ciel }
     this.#kedy = this.#tik = teraz()
-    if (s.upozornenie && s.upozornenie !== bol?.upozornenie) oznam(s.upozornenie)
+    if (s.upozornenie && s.upozornenie !== bol?.upozornenie) oznam(s.upozornenie[0]!.toUpperCase() + s.upozornenie.slice(1))
     for (const f of this.poslucha) f(s)
     if (jeStrih(s.co) || (s.stav === 'nic' && jeStrih(bol?.co))) return
     if (s.stav === 'nic' && bol?.co) this.#zavrete()

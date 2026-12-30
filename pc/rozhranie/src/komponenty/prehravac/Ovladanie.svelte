@@ -133,9 +133,9 @@
   .sRadom { display: flex; flex-direction: column; }
   .plocha { position: absolute; inset: 0; width: 100%; cursor: default; }
   .ov { transition: opacity 0.35s; } .kluda .ov { opacity: 0; pointer-events: none; } .kluda, .kluda .plocha { cursor: none; }
-  .hore { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 14px 0 70px 18px; background: linear-gradient(rgb(5 8 18 / 0.78), transparent); pointer-events: none; } .hore > :global(*) { pointer-events: auto; }
+  .hore { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 14px 0 70px 18px; background: linear-gradient(rgb(5 8 18 / 0.82), rgb(5 8 18 / 0.66) 45%, transparent); pointer-events: none; } .hore > :global(*) { pointer-events: auto; }
   .okna { align-self: flex-start; margin: -14px 0 0 6px; }
-  .hore h1 { font-size: 22px; } .hore p { color: var(--text-2); } .co { max-width: 46%; } .medzera { flex: 1; }
+  .hore h1 { font-size: 22px; } .hore p { color: rgb(255 255 255 / 0.86); } .co { max-width: 46%; } .medzera { flex: 1; }
   .dole { position: absolute; inset: auto 0 0; padding: 90px 24px 18px; background: linear-gradient(transparent, rgb(5 8 18 / 0.9) 55%); pointer-events: none; transition: opacity 0.35s, right 0.25s var(--plynule); } .dole > * { pointer-events: auto; }
   .s-panelom .dole, .s-panelom .hore :global(nav) { display: none; } .s-panelom .hore { z-index: 3; padding-bottom: 0; background: none; } .s-panelom .co { max-width: 40%; }
   .cas { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: center; font-weight: 600; font-size: 14px; }

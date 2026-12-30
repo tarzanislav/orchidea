@@ -120,11 +120,13 @@ impl Samotest {
         let (v, m) = (c.okno.inner_size(), c.okno.current_monitor());
         let cela = v.ok().zip(m.ok().flatten()).is_some_and(|(v, m)| v == *m.size());
         let _ = writeln!(t, "celá obrazovka: {cela}, stav {}", c.text("cela_obrazovka")?);
-        c.js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")?;
+        let klaves_esc = "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))";
+        c.js(klaves_esc)?;
         spi(1_000);
         let esc = c.text("cela_obrazovka")? == "false" && !c.okno.is_fullscreen().unwrap_or(true);
         let _ = writeln!(t, "Esc zrušil celú obrazovku: {esc}");
-        // Esc zároveň zmenšil obraz do rohu
+        // druhé Esc zmenší obraz do rohu
+        c.js(klaves_esc)?;
         self.znamenie("miesto");
         c.cele_okno()?;
         c.povedz("urob: 'posun', na_ms: 3000")?;

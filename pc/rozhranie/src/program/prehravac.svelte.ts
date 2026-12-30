@@ -60,7 +60,7 @@ export function prehravacProgramu() {
     if (!s?.co || !hra.je) return null
     const nadpis = v ? v.nazov || menoStanice : s.nazov || (tv ? menoStanice : hra.nazov), nacitava = tv ? `Pripájam sa na stanicu ${menoStanice} …` : 'Pripravujem prehrávanie …'
     return {
-      nadpis, pod: v ? `${menoStanice}${v.od !== null ? ` · ${cas(v.od)} – ${cas(v.do!)}` : ''}` : s.co.druh === 'relacia' ? `Z archívu, ${menoStanice}` : (s.podnazov ?? ''), podKratko: v ? (nadpis === menoStanice ? '' : menoStanice) : undefined,
+      nadpis, pod: v ? (v.od !== null ? `${menoStanice} · ${cas(v.od)} – ${cas(v.do!)}` : nadpis === menoStanice ? '' : menoStanice) : s.co.druh === 'relacia' ? `Z archívu, ${menoStanice}` : (s.podnazov ?? ''), podKratko: v ? (nadpis === menoStanice ? '' : menoStanice) : undefined,
       bezi: hra.bezi, prepni: hra.prepni, stav: s.stav === 'nacitava' ? 'nacitava' : s.stav === 'chyba' ? 'chyba' : 'hra', caka: s.pokus > 1 ? `Spojenie vypadlo, skúšam to znova (${s.pokus}. pokus) …` : nacitava,
       chyba: chyba && { nadpis: tv ? `Stanica ${menoStanice} nehrá` : 'Nedá sa prehrať', text: chyba.text, kresba: chyba.znova ? 'bez-internetu' : undefined, znova: chyba.znova ? () => hra.posli('pokracovat') : undefined, dalsia: tv ? { text: 'Ďalšia stanica', urob: () => hra.vedla(1) } : { text: 'Zavrieť', urob: hra.zavri } },
       os, skok: v ? (archiv && v.od !== null ? { spat: () => hra.skoc(-10), vpred: pozadu ? () => hra.skoc(10) : undefined } : undefined) : os ? { spat: () => hra.skoc(-10), vpred: () => hra.skoc(10) } : undefined,
