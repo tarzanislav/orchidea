@@ -5,8 +5,21 @@
 
 mod skusobny;
 
+use orchidea_media::json::{self, Json};
+use orchidea_media::kontajner::Kontajner;
+use orchidea_stahovac::hostitel::Hostitel;
+use orchidea_stahovac::prehravanie::{Dielo, Zdroj};
 use skusobny::karta::{self, Skuska, text};
+use skusobny::kinovna::{self, DLZKA_MS, OBNOVA, TOKEN};
+use skusobny::{Odpoved, Poziadavka, Server, vysielanie};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+fn otvor(d: &Dielo) -> Result<Box<dyn Kontajner>, String> {
+    let Zdroj::Siet(f) = &d.zdroj else { panic!("má byť zo siete") };
+    f(None).map_err(|e| e.text)
+}
 
 fn plany(s: &Skuska) -> usize {
     s.k.server.poziadavky().iter().filter(|p| p.cesta.ends_with("/playback/plan")).count()
@@ -96,4 +109,222 @@ fn bez_zapisu_na_disk_sa_pyta_menej() {
     let o = s.ok(r#"{"prikaz":"kn_stav"}"#);
     assert!(text(&o, "sprava").contains("Uvoľni miesto na disku"), "{}", o.zapis());
     s.uprac();
+}
+
+/// Tiky procesora (100 za sekundu), ktoré doteraz minulo vlákno Kinovny.
+#[cfg(target_os = "linux")]
+fn tiky_vlakna() -> u64 {
+    let cislo = |c: &std::path::Path| {
+        let t = std::fs::read_to_string(c.join("stat")).ok()?;
+        let p: Vec<u64> =
+            t.rsplit_once(')')?.1.split_whitespace().skip(11).take(2).flat_map(str::parse).collect();
+        Some(p.iter().sum::<u64>())
+    };
+    let vlakna = std::fs::read_dir("/proc/self/task").unwrap().flatten().map(|e| e.path());
+    let nase = |c: &PathBuf| std::fs::read_to_string(c.join("comm")).is_ok_and(|m| m.trim() == "kinovna");
+    vlakna.filter(nase).filter_map(|c| cislo(&c)).sum()
+}
+
+/// Kinovna odpojená počas filmu: vlákno po piatich minútach točilo celé jadro procesora naprázdno. Rýchlu skúšku toho
+/// istého má `vlakno.rs`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "trvá päť minút"]
+fn odpojena_kinovna_nezohrieva_procesor() {
+    let s = Skuska::nova("tocenie", 30, 5, 60);
+    s.k.svet().subor = Some(kinovna::film());
+    let d = s.h().otvor(r#"{"druh":"kn_film","kluc":"ff5"}"#.into(), &|| true).unwrap();
+    let k = otvor(&d).unwrap();
+    s.ok(r#"{"prikaz":"kn_odpoj"}"#);
+    s.cakaj(r#"{"prikaz":"kn_stav"}"#, |o| text(o, "stav") == "nepripojene");
+    drop((k, d));
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = s.posli(r#"{"prikaz":"nastav","kluc":"kinovna_filmy","hodnota":"0"}"#);
+    std::thread::sleep(Duration::from_secs(301));
+    let pred = tiky_vlakna();
+    std::thread::sleep(Duration::from_secs(5));
+    let tikov = tiky_vlakna() - pred;
+    assert!(tikov < 25, "{tikov} tikov za 5 s");
+    s.uprac();
+}
+
+// ---------------------------------------------------------------------------------------- zlý server
+
+#[derive(Default)]
+struct Zly {
+    /// adresa plagátu filmu f0
+    plagat: String,
+    /// zoznamy HLS sú prvých toľko sekúnd prázdne
+    hls_prazdne_s: u64,
+    hls_od: Option<Instant>,
+    /// prístupový token už neplatí (401) a obnova odpovie týmto stavom
+    obnova_stav: Option<u16>,
+}
+
+fn zly_server(z: Arc<Mutex<Zly>>) -> Server {
+    Server::viac_spojeni(move |p: &Poziadavka, _| {
+        let bez_tela = |stav| Odpoved { stav, ..Odpoved::default() };
+        let c = p.cesta.strip_prefix("/api/v1/").unwrap_or(&p.cesta).to_string();
+        let useky: Vec<&str> = c.split('/').collect();
+        let mut z = z.lock().unwrap();
+        if let Some(stav) = z.obnova_stav {
+            return bez_tela(if useky.as_slice() == ["auth", "refresh"] { stav } else { 401 });
+        }
+        match (p.metoda.as_str(), useky.as_slice()) {
+            (_, ["auth", "refresh"]) => Odpoved::json(&format!(
+                r#"{{"access_token":"{TOKEN}","refresh_token":"{OBNOVA}","expires_in":36000}}"#
+            )),
+            (_, ["auth", ..]) => bez_tela(204),
+            ("GET", ["setup"]) => Odpoved::json(r#"{"image_widths":[160,320,480,1280]}"#),
+            ("GET", ["home"]) => Odpoved::json(r#"{"version":"1","blocks":[],"items":{}}"#),
+            ("GET", ["me", "lists"]) => Odpoved::json("[]"),
+            ("GET", ["items"]) => {
+                let film = format!(
+                    r#"{{"id":"f0","available":true,"user_data":{{}},"kind":"movie","title":"Zly film","year":2000,"images":{{"poster":"{}"}}}}"#,
+                    z.plagat
+                );
+                let serial = r#"{"id":"s0","available":true,"user_data":{},"kind":"series","title":"Zly serial","year":2001}"#;
+                let v = match p.otazka.get("kind").map(String::as_str) {
+                    Some("movie") => film,
+                    Some("series") => serial.to_string(),
+                    _ => format!("{film},{serial}"),
+                };
+                Odpoved::json(&format!(r#"{{"items":[{v}],"next_cursor":null}}"#))
+            }
+            ("GET", ["items", id]) => Odpoved::json(&format!(
+                r#"{{"id":"{id}","available":true,"user_data":{{}},"kind":"{}","title":"Zly titul","overview":"x","genres":["Krimi"]}}"#,
+                if id.starts_with('s') { "series" } else { "movie" }
+            )),
+            // séria, ktorá je sama sebe dieťaťom
+            ("GET", ["items", id, "children"]) => Odpoved::json(&format!(
+                r#"[{{"id":"{id}","available":true,"user_data":{{}},"kind":"season","title":"Seria 1","season_number":1,"series_id":"{id}"}}]"#
+            )),
+            ("POST", ["playback", "plan"]) => Odpoved::json(&format!(
+                r#"{{"method":"remux","url":"/api/v1/hls/r1/hlavny.m3u8?sig=x","container":"ts","session_id":"r1","stream_offset_ms":0,"duration_ms":{DLZKA_MS},"resume_ms":0}}"#
+            )),
+            ("PUT", ["playback", "progress"]) => Odpoved::json("{}"),
+            ("DELETE", ["hls", _]) => bez_tela(204),
+            ("GET", ["hls", r, "hlavny.m3u8"]) => {
+                Odpoved { telo: vysielanie::hlavny(&format!("/api/v1/hls/{r}")), ..bez_tela(200) }
+            }
+            ("GET", ["hls", ..]) => {
+                let od = *z.hls_od.get_or_insert_with(Instant::now);
+                let prazdne = od.elapsed() < Duration::from_secs(z.hls_prazdne_s);
+                match vysielanie::hls(&c, None).map(String::from_utf8) {
+                    Some(Ok(t)) if t.starts_with("#EXTM3U") => {
+                        let t = if prazdne {
+                            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n".to_string()
+                        } else {
+                            let t = t.replace("\n/hls/", "\n/api/v1/hls/x/");
+                            t.replacen('\n', "\n#EXT-X-PLAYLIST-TYPE:EVENT\n", 1)
+                        };
+                        Odpoved { telo: t.into_bytes(), ..bez_tela(200) }
+                    }
+                    Some(Ok(t)) => Odpoved { telo: t.into_bytes(), ..bez_tela(200) },
+                    Some(Err(e)) => Odpoved { telo: e.into_bytes(), ..bez_tela(200) },
+                    None => bez_tela(404),
+                }
+            }
+            _ => bez_tela(404),
+        }
+    })
+}
+
+fn program(meno: &str, server: &Server) -> (PathBuf, Hostitel) {
+    let d = std::env::temp_dir().join(format!("orchidea-nalezy-{meno}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let nastavenia = format!("priecinok={0}\nna_stiahnutie={0}\n", d.join("videa").display());
+    std::fs::write(d.join("nastavenia.txt"), nastavenia).unwrap();
+    kinovna::sparuj(&d, &server.adresa());
+    let h = karta::spusti(&d);
+    (d, h)
+}
+
+fn prikaz(h: &Hostitel, t: &str) -> Json {
+    json::rozober(h.prikaz(t.into()).as_bytes()).unwrap()
+}
+
+fn cakaj_na(h: &Hostitel, t: &str, f: impl Fn(&Json) -> bool) -> Json {
+    let od = Instant::now();
+    loop {
+        let o = prikaz(h, t);
+        if f(&o) {
+            return o;
+        }
+        assert!(od.elapsed() < Duration::from_secs(30), "{t}: {}", o.zapis());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn celkom(o: &Json) -> u64 {
+    o.kluc("ok").and_then(|o| o.kluc("celkom")).and_then(Json::cele).unwrap_or(0)
+}
+
+/// Séria, ktorá je sama sebe dieťaťom, a Označiť ako pozreté: program na tom padal.
+#[test]
+fn seria_sama_v_sebe() {
+    let server = zly_server(Arc::default());
+    let (d, h) = program("cyklus", &server);
+    cakaj_na(&h, r#"{"prikaz":"kn_zoznam","druh":"serial"}"#, |o| celkom(o) >= 1);
+    let detail = r#"{"prikaz":"kn_detail","kluc":"ss0"}"#;
+    cakaj_na(&h, detail, |o| {
+        o.kluc("ok").and_then(|o| o.kluc("nacitava")).and_then(Json::logicka) == Some(false)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let o = prikaz(&h, r#"{"prikaz":"kn_oznac","kluc":"ss0","co":"pozrete","ano":true}"#);
+    assert!(o.kluc("ok").is_some(), "{}", o.zapis());
+    let pozrete = |o: &Json| o.kluc("ok").and_then(|o| o.kluc("pozrete")).and_then(Json::logicka);
+    assert_eq!(pozrete(&prikaz(&h, detail)), Some(true));
+    h.ukonci();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Token vypršal práve vtedy, keď sa server reštartuje a sprostredkovateľ pred ním odpovedá 502.
+#[test]
+fn restart_servera_program_neodhlasi() {
+    let z = Arc::new(Mutex::new(Zly { plagat: "/api/v1/images/p".into(), ..Zly::default() }));
+    let server = zly_server(z.clone());
+    let (d, h) = program("o502", &server);
+    cakaj_na(&h, r#"{"prikaz":"kn_zoznam"}"#, |o| celkom(o) == 2);
+    z.lock().unwrap().obnova_stav = Some(502);
+    let pred = server.poziadavky().len();
+    for _ in 0..20 {
+        let _ = prikaz(&h, r#"{"prikaz":"kn_detail","kluc":"ff0","znova":true}"#);
+        let _ = prikaz(&h, r#"{"prikaz":"kn_prehlad","znova":true}"#);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    z.lock().unwrap().obnova_stav = None;
+    let o = prikaz(&h, r#"{"prikaz":"kn_stav"}"#).zapis();
+    assert!(o.contains(r#""stav":"pripojene""#) && o.contains(r#""filmov":1"#), "{o}");
+    let poslane: Vec<String> = server.poziadavky()[pred..].iter().map(|p| p.cesta.clone()).collect();
+    assert!(poslane.len() <= 3, "obnova raz, každá otázka raz: {poslane:?}");
+    assert!((kinovna::ulozisko().nacitaj)(&d, "token-kinovna").is_some());
+    h.ukonci();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Server začne posielať úseky HLS až po piatich sekundách (pomalý prevod); predtým sa film po štyroch vzdal.
+#[test]
+fn pomaly_prevod_sa_pocka() {
+    let z = Zly { plagat: "/api/v1/images/p".into(), hls_prazdne_s: 5, ..Zly::default() };
+    let server = zly_server(Arc::new(Mutex::new(z)));
+    let (d, h) = program("hls5", &server);
+    cakaj_na(&h, r#"{"prikaz":"kn_zoznam","druh":"film"}"#, |o| celkom(o) >= 1);
+    let dielo = h.otvor(r#"{"druh":"kn_film","kluc":"ff0"}"#.into(), &|| true).unwrap();
+    let mut k = otvor(&dielo).unwrap();
+    let od = Instant::now();
+    while k.dalsi_paket().unwrap().is_none() {
+        assert!(od.elapsed() < Duration::from_secs(10), "paket neprišiel");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(k);
+    drop(dielo);
+    h.ukonci();
+    let na = |koniec: &str| server.poziadavky().iter().filter(|p| p.cesta.ends_with(koniec)).count();
+    assert_eq!(na("/playback/plan"), 1);
+    let zoznamov =
+        server.poziadavky().into_iter().filter(|p| p.cesta.contains("/hls/") && p.cesta.ends_with(".m3u8"));
+    assert!(zoznamov.count() <= 10, "na nepripravený zoznam sa pýta čoraz redšie");
+    let _ = std::fs::remove_dir_all(&d);
 }

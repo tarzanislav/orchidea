@@ -249,23 +249,28 @@ impl Karta {
 
     /// Čo sa zmenilo pri titule, platí aj pre jeho série a diely, ktoré program pozná.
     pub fn oznac(&mut self, id: &str, co: Znacka, ano: bool) {
-        let mut u = self.udaje(id).cloned().unwrap_or_default();
-        match co {
-            Znacka::Oblubene => u.oblubene = ano,
-            Znacka::Chcem => u.na_neskor = ano,
-            Znacka::Pozrete => {
-                (u.pozrete, u.zacate, u.priebeh, u.pozicia_ms) = (ano, ano, None, None);
-                let deti = self.deti.get(id).and_then(|d| d.hodnota.clone()).unwrap_or_default();
-                if u.nepozretych.is_some() || !deti.is_empty() {
-                    let pocet = u32::try_from(deti.len()).ok().filter(|n| *n > 0);
-                    u.nepozretych = if ano { Some(0) } else { pocet.or(u.nepozretych) };
-                }
-                for d in deti {
-                    self.oznac(&d, co, ano);
+        let (mut caka, mut boli) = (vec![id.to_string()], HashSet::new());
+        while let Some(id) = caka.pop() {
+            // pokazený server môže poslať sériu, ktorá je sama v sebe
+            if !boli.insert(id.clone()) {
+                continue;
+            }
+            let mut u = self.udaje(&id).cloned().unwrap_or_default();
+            match co {
+                Znacka::Oblubene => u.oblubene = ano,
+                Znacka::Chcem => u.na_neskor = ano,
+                Znacka::Pozrete => {
+                    (u.pozrete, u.zacate, u.priebeh, u.pozicia_ms) = (ano, ano, None, None);
+                    let deti = self.deti.get(&id).and_then(|d| d.hodnota.clone()).unwrap_or_default();
+                    if u.nepozretych.is_some() || !deti.is_empty() {
+                        let pocet = u32::try_from(deti.len()).ok().filter(|n| *n > 0);
+                        u.nepozretych = if ano { Some(0) } else { pocet.or(u.nepozretych) };
+                    }
+                    caka.extend(deti);
                 }
             }
+            self.udaje.insert(id, u);
         }
-        self.udaje.insert(id.into(), u);
     }
 
     /// Má karta odpoveď, hoci aj starú?
@@ -419,6 +424,10 @@ mod skusky {
         assert!(k.udaje("2").unwrap().pozrete && k.udaje("r").unwrap().nepozretych == Some(0));
         k.oznac("r", Znacka::Pozrete, false);
         assert!(!k.udaje("1").unwrap().pozrete && k.udaje("r").unwrap().nepozretych == Some(2));
+        // séria r vraj obsahuje aj svoj seriál
+        k.deti.entry("r".into()).or_default().prisla(vec!["2".into(), "s".into()], 1);
+        k.oznac("s", Znacka::Pozrete, true);
+        assert!(k.udaje("2").unwrap().pozrete && k.udaje("s").unwrap().pozrete);
     }
 
     #[test]

@@ -41,8 +41,9 @@ pub const PRIEBEH_KAZDYCH_S: i64 = 110;
 const HLADA_MIESTO_S: i64 = 10;
 /// Najdlhšie čakanie na plán.
 const PLAN: Duration = Duration::from_secs(40);
-/// Ako dlho HLS čaká na úsek, ktorý server ešte nepripravil; potom sa vypýta nový plán od toho miesta.
-const CAKANIE_NA_USEK: Duration = Duration::from_secs(4);
+/// Ako dlho sa po pustení aj po skoku čaká, kým server pripraví prvý úsek HLS (prevod zvuku alebo obrazu sa rozbieha
+/// aj desiatky sekúnd). Skok za pripravenú časť nečaká vôbec, hneď sa vypýta nový plán.
+const CAKANIE_NA_USEK: Duration = Duration::from_secs(45);
 
 /// Zvuk, ktorý prehrávač na počítači dekóduje (mená ako server) a najviac kanálov.
 const ZVUK: [(&str, u32); 7] =
@@ -506,6 +507,7 @@ fn otvor_prud(p: &Prehratelne) -> Result<lyra_prud::s3::OtvorenyPlan, String> {
             Err(orchidea_jadro::Chyba::VstupVystup("HLS: mimo pripravenej časti".into()))
         })),
         od_prveho: true,
+        prazdny_redsie: true,
         ..VolbyHls::default()
     };
     otvor_ulohu(&u, overenie(&u.adresa), VolbyVlakna::default(), hls).map_err(|e| e.to_string())
@@ -516,6 +518,8 @@ fn veta(chyba: &str) -> ChybaZdroja {
     let ma = |t: &str| chyba.contains(t);
     let (text, znova) = if ma(ZRUSENE) {
         (ZRUSENE, false)
+    } else if ma("stále prázdny") {
+        ("Server Kinovny film nestihol pripraviť. Skús to o chvíľu znova alebo vyber inú verziu.", true)
     } else if ma("odpovedal 404") || ma("odpovedal 410") {
         ("Server Kinovny tento súbor už nemá.", false)
     } else if ma("odmietol") || ma("odpovedal 4") {

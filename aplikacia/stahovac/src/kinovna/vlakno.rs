@@ -350,9 +350,15 @@ impl Vlakno {
     }
 
     fn uloz_zoznam(&mut self, koniec: bool) {
+        if self.adresa.is_none() {
+            // po odpojení nie je čo ukladať; nezapísané údaje by vlákno budili dookola
+            self.nove_udaje.clear();
+            self.neulozene = None;
+            return;
+        }
         self.zapracuj_udaje();
         let udaje = self.neulozene.is_some_and(|od| koniec || od.elapsed() >= ULOZIT_UDAJE_PO);
-        if self.adresa.is_none() || !(self.zoznam.treba_ulozit() || udaje) {
+        if !(self.zoznam.treba_ulozit() || udaje) {
             return;
         }
         self.neulozene = None;
@@ -653,7 +659,8 @@ impl Vlakno {
                 self.dopln_zanre(id, zanre);
             }
             Co::Deti(id) => {
-                let v = rozober_deti(telo.as_bytes())?;
+                let mut v = rozober_deti(telo.as_bytes())?;
+                v.retain(|p| p.id != *id);
                 let ids = self.pridaj(v, ulozene);
                 self.zmen(|s| kde.zapis(s.karta.deti.entry(id.clone()).or_default(), ids, kedy));
             }
@@ -857,6 +864,10 @@ impl Vlakno {
 
     /// Pošle, kde sa vo filme je, a kým server neodpovie inak, zapíše si to aj program.
     fn priebeh(&mut self, p: Box<Priebeh>, pokus: usize) {
+        // film ešte dohráva, ale človek medzitým Kinovnu odpojil
+        if self.adresa.is_none() {
+            return;
+        }
         self.odlozene.retain(|x| x.0.polozka != p.polozka);
         let id = p.polozka.clone();
         let pozrete = |v: &Self| v.citaj(|s| s.karta.udaje(&id).is_some_and(|u| u.pozrete));
@@ -1056,5 +1067,43 @@ fn na_disku(co: &Co) -> Option<(pamat::Druh, &str)> {
         Co::Podrobnosti(id) => Some((pamat::Druh::Podrobnosti, id)),
         Co::Deti(id) => Some((pamat::Druh::Deti, id)),
         Co::Zoznamy | Co::Obsah(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use crate::kinovna::obrazky::Okolie;
+
+    fn bez_tajnych() -> UloziskoTajnych {
+        UloziskoTajnych { uloz: |_, _, _| Ok(()), nacitaj: |_, _| None, zmaz: |_, _| Ok(()) }
+    }
+
+    /// Kinovna odpojená počas filmu: koniec filmu ešte príde a vlákno potom musí spať, nie sa budiť dookola.
+    #[test]
+    fn po_odpojeni_vlakno_spi() {
+        let d = std::env::temp_dir().join(format!("orchidea-kinovna-spi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let strazca = Strazca::novy(d.join("pocty.txt"));
+        let okolie =
+            Okolie { strazca: strazca.clone(), hotovo: Arc::new(|| ()), treba_pristup: Arc::new(|_| ()) };
+        let obrazky = Arc::new(Obrazky::spusti(&d, &okolie));
+        let zapnute = ZapnuteTituly { filmy: false, serialy: false };
+        let spolocne = Arc::<Mutex<Spolocne>>::default();
+        let mut v =
+            Vlakno::nove(d.clone(), bez_tajnych(), zapnute, Arc::new(|| ()), spolocne, strazca, obrazky);
+        v.adresa = Some("http://127.0.0.1:1".into());
+        v.zabudni(None);
+        v.vybav(Povel::Priebeh(Box::new(Priebeh::nove("f1", 60_000, lyra_s3::UdalostPriebehu::Stop))));
+        v.vybav(Povel::Zapnute(zapnute));
+        assert_eq!(v.budenie(), None, "nie je na čo sa budiť");
+        // aj keby údaje ostali odinakiaľ
+        v.nove_udaje.insert("f1".into(), UdajePouzivatela::default());
+        v.vybav(Povel::Zapnute(zapnute));
+        assert!(v.budenie().is_some());
+        v.samo();
+        assert_eq!(v.budenie(), None);
+        v.obrazky.ukonci(Instant::now());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
