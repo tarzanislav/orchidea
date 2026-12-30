@@ -1128,12 +1128,15 @@ impl NastavenieZariadenia {
                     None => upozornenia.push(format!("riadok {}: robot_meranie má byť ano alebo nie", i + 1)),
                 },
                 "robot_rozvrh"
-                    if v.len() <= 64 && v.chars().all(|c| c.is_ascii_digit() || ":,-".contains(c)) =>
+                    if v == "skuska"
+                        || v.len() <= 64 && v.chars().all(|c| c.is_ascii_digit() || ":,-".contains(c)) =>
                 {
                     n.robot_rozvrh = Some(v.to_string())
                 }
-                "robot_rozvrh" => upozornenia
-                    .push(format!("riadok {}: robot_rozvrh má byť napr. 7:30,10:00,15:00,18:30", i + 1)),
+                "robot_rozvrh" => upozornenia.push(format!(
+                    "riadok {}: robot_rozvrh má byť napr. 7:30,10:00,15:00,18:30 alebo skuska",
+                    i + 1
+                )),
                 // H317: servis Hýfy – odomykanie zdrojov a oprava dátovej časti (predvolene len tieň a správa)
                 "hyfa_odomykanie" | "hyfa_oprava" => match ano_nie(v) {
                     Some(m) if k == "hyfa_odomykanie" => n.hyfa_odomykanie = Some(m),
@@ -1549,6 +1552,8 @@ mod skusky {
         assert!(u.is_empty(), "{u:?}");
         assert_eq!(n.robot_meranie, Some(true));
         assert_eq!(n.robot_rozvrh.as_deref(), Some("7:30,10:00,-,18:30"));
+        let (n, u) = NastavenieZariadenia::z_textu("robot_meranie=ano\nrobot_rozvrh=skuska\n");
+        assert_eq!((n.robot_rozvrh.as_deref(), u.len()), (Some("skuska"), 0));
         let (n, u) = NastavenieZariadenia::z_textu("robot_meranie=mozno\nrobot_rozvrh=rano\n");
         assert_eq!((n.robot_meranie, n.robot_rozvrh, u.len()), (None, None, 2));
         let (n, _) = NastavenieZariadenia::z_textu("rezim=pouzivatel\nrobot_meranie=ano\n");

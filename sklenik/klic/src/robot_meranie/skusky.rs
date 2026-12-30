@@ -578,7 +578,7 @@ fn rad_nenajdeny_vynecha_a_zapise() {
     let (r, _, _) = den("7:30,-,-,-,-", |_| None, m, 10_000);
     assert_eq!(pocet(&r, "ukon=pokracovat krok=10 vysledok=vynechane dovod=rad_nenajdeny"), 1, "{r:#?}");
     assert!(pocet(&r, "blok=rano uspesnych=2 vynechanych=1 filmov=0 min=") == 1, "{r:#?}");
-    assert!(pocet(&r, "dovody=rad_nenajdeny:1") == 1, "{r:#?}");
+    assert!(pocet(&r, "dovody=pokracovat_rad_nenajdeny:1") == 1, "{r:#?}");
 }
 
 /// Teplo: núdza uprostred filmu – robot film zastaví (Stop, Domov) a úkon vynechá; ďalší úkon po chladnutí.
