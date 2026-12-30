@@ -11,6 +11,8 @@ on:
       - "c-rozhranie-**"
     paths:
       - "aplikacia/stahovac/**"
+      - "aplikacia/zberac-okno/**"
+      - "sklenik/merania/**"
       - "lyra/stiahnutie/**"
       - "lyra/iptv/**"
       - "tvprogram/**"
@@ -132,7 +134,9 @@ jobs:
           cd pc/okno && "$RUNNER_TEMP/tauri/node_modules/.bin/tauri" build --ci --bundles nsis -- --locked
       - name: Samotest okna a snímka
         shell: pwsh
-        run: ./nastroje/skuska_okna.ps1 pc/okno/target/release/ORCHIDEA.exe "$env:RUNNER_TEMP/samotest"
+        run: |
+          ./nastroje/skuska_okna.ps1 pc/okno/target/release/ORCHIDEA.exe "$env:RUNNER_TEMP/samotest"
+          ./nastroje/skuska_okna.ps1 pc/okno/target/release/ORCHIDEA.exe "$env:RUNNER_TEMP/samotest" -Zberac
       - name: Skúšky riadenia prehrávača
         working-directory: pc/okno
         run: cargo test --locked --release --features tauri/custom-protocol

@@ -3,6 +3,8 @@
 //!
 //! Stránka je súčasťou programu, nič nesťahuje z internetu a k systému nemá prístup – vie len poslať príkaz motoru
 //! (`most`) a čakať na jeho udalosti (`udalost`). Heslo ani kľúče z motora do stránky nejdú.
+//!
+//! S parametrom `--zberac` je to okno zberača meraní ([`zberac`]); bežný používateľ o ňom nevie.
 
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
@@ -12,6 +14,7 @@ mod prehravac;
 mod rozmery;
 mod samotest;
 mod system;
+mod zberac;
 
 use kontrola::Kontrola;
 use orchidea_media::json::{self, Json};
@@ -84,15 +87,16 @@ struct Program {
 }
 
 impl Program {
-    /// Príkazy `prehravac` a `kontrola` nejdú motoru, vybaví ich okno. `None` = iný príkaz.
+    /// Príkazy `prehravac`, `kontrola` a `zberac` nejdú motoru, vybaví ich okno. `None` = iný príkaz.
     fn pre_okno(&self, prikaz: &str) -> Option<String> {
-        if ![r#""prehravac""#, r#""kontrola""#].iter().any(|p| prikaz.contains(p)) {
+        if ![r#""prehravac""#, r#""kontrola""#, r#""zberac""#].iter().any(|p| prikaz.contains(p)) {
             return None;
         }
         let j = json::rozober(prikaz.as_bytes()).ok()?;
         let v = match j.kluc("prikaz").and_then(Json::text)?.as_str() {
             "prehravac" => self.prehravac.get().map(|p| p.prikaz(&j)),
             "kontrola" => self.kontrola.get().map(|k| k.prikaz(&j)),
+            "zberac" => Some(zberac::ponuka(&j)),
             _ => return None,
         };
         let v = v.unwrap_or_else(|| Err("program sa ešte spúšťa".into()));
@@ -146,6 +150,10 @@ fn okno(urob: &str, okno: WebviewWindow) -> Result<(), String> {
 fn main() {
     let mut args = std::env::args().skip(1);
     let volba = args.next();
+    if volba.as_deref() == Some("--zberac") {
+        zberac::spusti(args);
+        return;
+    }
     if !system::smie_bezat(NAZOV) {
         return;
     }
@@ -159,7 +167,7 @@ fn main() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!());
+        .build(kontext());
     match app {
         Ok(app) => app.run(|app, u| {
             if matches!(u, RunEvent::Exit)
@@ -174,6 +182,11 @@ fn main() {
         }),
         Err(e) => zlyhanie(&e),
     }
+}
+
+/// Stránky, ikona a nastavenie okna sú v programe raz, pre obe okná.
+fn kontext() -> tauri::Context {
+    tauri::generate_context!()
 }
 
 fn zlyhanie(e: &dyn Error) -> ! {
@@ -256,11 +269,19 @@ fn ziadost(app: &AppHandle, z: ZiadostOkna, hostitel: Option<&Hostitel>) {
     }
 }
 
-fn otvor(app: &AppHandle, pamat: PathBuf) -> Result<WebviewWindow, Box<dyn Error>> {
-    let okno = WebviewWindowBuilder::new(app, OKNO, WebviewUrl::App("program.html".into()))
-        .title(NAZOV)
-        .inner_size(1480.0, 900.0)
-        .min_inner_size(820.0, 560.0)
+/// Spoločné pre obe okná: bez rámu Windows, stránka len z programu, ukáže sa až načítaná.
+fn postav(
+    app: &AppHandle,
+    meno: &str,
+    stranka: &str,
+    nazov: &str,
+    velkost: (f64, f64),
+    najmenej: (f64, f64),
+) -> tauri::Result<WebviewWindow> {
+    let okno = WebviewWindowBuilder::new(app, meno, WebviewUrl::App(stranka.into()))
+        .title(nazov)
+        .inner_size(velkost.0, velkost.1)
+        .min_inner_size(najmenej.0, najmenej.1)
         .center()
         // rám je v stránke podľa návrhu; meniť veľkosť za okraj a prichytiť okno (Win + šípky) ide ďalej
         .decorations(false)
@@ -278,13 +299,18 @@ fn otvor(app: &AppHandle, pamat: PathBuf) -> Result<WebviewWindow, Box<dyn Error
             }
         })
         .build()?;
-    rozmery::obnov(&okno, &pamat);
     // keby sa stránka nenačítala, prázdne okno je zrozumiteľnejšie než žiadne
     let zaloha = okno.clone();
     thread::spawn(move || {
         thread::sleep(Duration::from_secs(4));
         let _ = zaloha.show();
     });
+    Ok(okno)
+}
+
+fn otvor(app: &AppHandle, pamat: PathBuf) -> Result<WebviewWindow, Box<dyn Error>> {
+    let okno = postav(app, OKNO, "program.html", NAZOV, (1480.0, 900.0), (820.0, 560.0))?;
+    rozmery::obnov(&okno, &pamat);
     let zdroj = okno.clone();
     okno.on_window_event(move |u| {
         if matches!(u, WindowEvent::CloseRequested { .. }) {

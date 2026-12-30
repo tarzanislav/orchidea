@@ -7,10 +7,8 @@
 //! s vyťažením, špičky a ich príčina, zápis na kartu za deň, najmenej voľnej pamäte) a **zhrnutie pre človeka**
 //! podľa pravidiel s prahmi ako konštantami – je to automatický rozbor, nie meranie.
 
-#![cfg_attr(not(windows), allow(dead_code))]
-
+use crate::cas::Cas;
 use crate::prehlad::{Den, poradie};
-use crate::sklad::Cas;
 
 /// Podpriečinok dohľadu servera v priečinku MERANIA.
 pub const PRIECINOK: &str = "_server";

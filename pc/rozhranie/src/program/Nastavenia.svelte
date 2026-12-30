@@ -13,7 +13,9 @@
   let tmdb = $state(''), histra = $state(''), adresa = $state('')
   const jazyky = $derived(n ? n.jazyky.split(/[ ,]+/).filter(Boolean) : [])
   async function nacitaj() { n = await prikaz<Nastavenia>('nastavenia') }
-  onMount(() => void nacitaj())
+  /* Okno zberača meraní sa ponúka len na počítači, kde je zberač nastavený. */
+  let zberac = $state(false)
+  onMount(() => { void nacitaj(); prikaz<boolean>('zberac').then((je) => (zberac = je), () => {}) })
   /* Priečinok z dialógu Windows a overenie kľúča prídu ako udalosť. */
   $effect(() => { void app.stahovanie?.priecinok; void app.stav; void nacitaj() })
   async function nastav(kluc: string, hodnota: string | number | boolean) {
@@ -29,7 +31,7 @@
   let velkost = $state<number | null>(null)
   const titulky = $derived(velkost ?? n?.titulky_velkost ?? 100)
   async function ulozVelkost() { if (velkost === null) return; await nastav('titulky_velkost', velkost); velkost = null; await obnov() }
-  const casti = $derived(([['vzhlad', 'Vzhľad', 'paleta'], ...(test ? [] : [['prehravanie', 'Prehrávanie', 'hrat'], ['stahovanie', 'Sťahovanie', 'stiahnut'], ['ucty', 'Účty', 'osoba']]), ['program', 'TV program', 'program'], ...(n?.vymena ? [['pocitace', 'Iné počítače', 'opakovat']] : []), ['skusanie', 'Testovací režim', 'oko']] as [string, string, MenoIkony][]).map(([id, text, ikona]) => ({ id, text, ikona })))
+  const casti = $derived(([['vzhlad', 'Vzhľad', 'paleta'], ...(test ? [] : [['prehravanie', 'Prehrávanie', 'hrat'], ['stahovanie', 'Sťahovanie', 'stiahnut'], ['ucty', 'Účty', 'osoba']]), ['program', 'TV program', 'program'], ...(n?.vymena ? [['pocitace', 'Iné počítače', 'opakovat']] : []), ...(zberac && !test ? [['zberac', 'Zberač meraní', 'okno']] : []), ['skusanie', 'Testovací režim', 'oko']] as [string, string, MenoIkony][]).map(([id, text, ikona]) => ({ id, text, ikona })))
 </script>
 
 {#snippet minuty(id: 'predstih_min' | 'presah_min', nazov: string, opis: string)}
@@ -95,6 +97,11 @@
     {@render prepinac('kinovna_serialy', 'Seriály, ktoré máš v Kinovni', `Značka pri relácii${n.kinovna.serialov ? `, v Kinovni ${n.kinovna.serialov.toLocaleString('sk')}` : ''}. Keď vypneš oboje, server Kinovny sa nepýta na nič.`)}{/if}
   </section>
   {#if n.vymena}<InePocitace v={n.vymena} zmena={nacitaj} />{/if}
+  {#if zberac && !test}
+  <section id="zberac"><h2>Zberač meraní</h2>
+    <div class="riadok"><span><b>Stav krabičiek a merania</b><small>Otvorí sa vo vlastnom okne</small></span><button class="tl" onclick={() => urob('zberac', { urob: 'otvor' })}><Ikona meno="okno" v={18} />Otvoriť okno zberača</button></div>
+  </section>
+  {/if}
   <section id="skusanie"><h2>Testovací režim</h2>
     <label class="riadok"><span><b>Vymyslené údaje namiesto tvojich</b><small>{test ? 'Zapnutý. Po vypnutí uvidíš svoje stanice a filmy presne tak, ako predtým.' : 'Na vyskúšanie programu. Tvoje IPTV, sťahovanie aj prenos medzi počítačmi sa odpoja, nič sa nezmaže. Rozrobené sťahovania sa pozastavia.'}</small></span><input type="checkbox" role="switch" checked={test} disabled={prepina} onchange={async (e) => { const ano = e.currentTarget.checked; prepina = true; await testovaciRezim(ano); prepina = false }} /></label>
     <p class="verzia">ORCHIDEA {app.stav?.verzia}</p>

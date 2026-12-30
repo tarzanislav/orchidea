@@ -606,7 +606,7 @@ jobs:
           printf '%s\r\ncommit %s\r\n' "$v" "${GITHUB_SHA::7}" > "$b/verzia.txt"
           echo "### ORCHIDEA pre Windows (H469): $v · ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Zberač meraní – prenos cez slučku IPv6 vo Windows (R247)
-        run: cargo test --locked --release -p sklenik-zberac -p sklenik-korene
+        run: cargo test --locked --release -p sklenik-zberac -p sklenik-korene -p sklenik-merania -p orchidea-zberac-okno
       - name: Okno zberača – prvé spustenie, 6 kariet (grafy, server zberača), tmavý a svetlý vzhľad, krížik, spotreba limitu (vymyslené údaje)
         shell: bash
         run: |
@@ -712,6 +712,10 @@ jobs:
           grep -q 'týždeň 37 %' "$m/_spotreba-limitu.txt" || { echo "::error::spotreba limitu sa neuložila"; exit 1; }
           grep -q "priecinok=" "$n/zberac.txt" || { echo "::error::priečinok z prvého spustenia sa neuložil"; exit 1; }
           grep -q "tema=tmava" "$n/zberac.txt" || { echo "::error::vzhľad okna sa neuložil (tema=)"; exit 1; }
+          # H491: okno zberača v programe ORCHIDEA nájde bežiaci zberač a ukončí ho povelom
+          ORCHIDEA_NASTAVENIE="$(cygpath -w "$n")" ORCHIDEA_BEZ_GITHUBU=1 \
+            target/release/orchidea-zberac.exe --bez-spustania --skryte > /dev/null 2>&1 &
+          cargo test --locked --release -p sklenik-merania -- --ignored beziaci_zberac_pocuva_na_povely
       - name: A11 – vlastné HTTPS vo Windows (BCryptGenRandom) – stiahnutie vydaní z GitHubu len v CI (zberač na PC nesťahuje nič)
         shell: bash
         run: |

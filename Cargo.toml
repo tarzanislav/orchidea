@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["jadro", "pomocky", "gpu", "neuron", "pismo", "zariadenie", "teplo", "dlazdice", "farba", "formaty", "pohlad", "vzhlad", "lupen", "tv", "hevc", "hevc-dekoder", "h264", "h264-dekoder", "mpeg2-dekoder", "aac-dekoder", "media", "siet", "kryptografia", "lokalizacia", "sklenik/karta", "sklenik/klic", "sklenik/korene", "sklenik/sadic", "sklenik/v4l2", "sklenik/zberac", "sklenik/kreslenie", "lyra/mpv", "lyra/sledovanie", "lyra/zvuk", "lyra/s3", "lyra/pozrete", "lyra/prud", "lyra/doplnky", "lyra/iptv", "lyra/radia", "lyra/stiahnutie", "tvprogram", "vymena", "aplikacia/stahovac", "lyra/ladenie", "lyra/klaviatura"]
+members = ["jadro", "pomocky", "gpu", "neuron", "pismo", "zariadenie", "teplo", "dlazdice", "farba", "formaty", "pohlad", "vzhlad", "lupen", "tv", "hevc", "hevc-dekoder", "h264", "h264-dekoder", "mpeg2-dekoder", "aac-dekoder", "media", "siet", "kryptografia", "lokalizacia", "sklenik/karta", "sklenik/klic", "sklenik/korene", "sklenik/sadic", "sklenik/v4l2", "sklenik/zberac", "sklenik/kreslenie", "sklenik/merania", "lyra/mpv", "lyra/sledovanie", "lyra/zvuk", "lyra/s3", "lyra/pozrete", "lyra/prud", "lyra/doplnky", "lyra/iptv", "lyra/radia", "lyra/stiahnutie", "tvprogram", "vymena", "aplikacia/stahovac", "aplikacia/zberac-okno", "lyra/ladenie", "lyra/klaviatura"]
 
 [workspace.package]
 version = "0.1.0"
@@ -52,6 +52,7 @@ sklenik-karta = { path = "sklenik/karta" }
 sklenik-korene = { path = "sklenik/korene" }
 sklenik-v4l2 = { path = "sklenik/v4l2" }
 sklenik-kreslenie = { path = "sklenik/kreslenie" }
+sklenik-merania = { path = "sklenik/merania" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

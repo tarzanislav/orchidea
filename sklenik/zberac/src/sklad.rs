@@ -18,14 +18,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Súbor prehľadu v koreni priečinka MERANIA.
-pub const PREHLAD: &str = "_prehlad.txt";
-/// Spotreba limitu (zapisuje ju vlastník v okne zberača pre vlákno A) – v koreni MERANIA, **len na tomto PC**:
-/// synchronizácia ju neprenáša na server ani späť.
-pub const SPOTREBA_LIMITU: &str = "_spotreba-limitu.txt";
-
-/// Čas pre mená priečinkov a prehľad (rok, mesiac, deň, hodina, minúta, sekunda).
-pub type Cas = (i32, u32, u32, u32, u32, u32);
+pub use sklenik_merania::cas::Cas;
+pub use sklenik_merania::subory::{PREHLAD, SPOTREBA_LIMITU, bezpecne_meno, cas_text};
 
 #[derive(Debug)]
 pub struct Sklad {
@@ -51,28 +45,6 @@ pub fn slug(t: &str) -> String {
         v.pop();
     }
     if v.is_empty() { "zariadenie".into() } else { v.chars().take(48).collect() }
-}
-
-/// Meno súboru alebo priečinka bezpečné vo Windows (bez ciest, rezervovaných znakov a koncových bodiek).
-pub fn bezpecne_meno(t: &str) -> String {
-    let posledne = t.rsplit(['/', '\\']).next().unwrap_or("");
-    let mut v: String = posledne
-        .chars()
-        .filter(|c| !c.is_control())
-        .map(|c| if "<>:\"|?*".contains(c) { '_' } else { c })
-        .take(100)
-        .collect();
-    while v.ends_with(['.', ' ']) {
-        v.pop();
-    }
-    while v.starts_with('.') {
-        v.remove(0);
-    }
-    if v.is_empty() { "subor.txt".into() } else { v }
-}
-
-pub fn cas_text(c: Cas) -> String {
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", c.0, c.1, c.2, c.3, c.4)
 }
 
 impl Sklad {

@@ -16,6 +16,7 @@
 use orchidea_pismo::zmiesaj;
 use orchidea_vzhlad::Farba;
 use orchidea_vzhlad::tema::{LAN, NOC, Tema};
+pub use sklenik_merania::farby::{CIEL_C, STROP_C, TEPLA_C, Ton};
 
 /// Farby zariadení 01–08 (ďalšie čísla sa opakujú od 01) – tmavý režim.
 pub const ZARIADENIA_TMAVE: [Farba; 8] =
@@ -26,34 +27,6 @@ pub const ZARIADENIA_SVETLE: [Farba; 8] =
 
 /// Krytie farby zariadenia v podfarbení stĺpca tabuľky výsledkov (jemné – text ostane čitateľný).
 pub const ODTIEN_STLPCA: u8 = 0x1C;
-
-/// Pásma teploty (chladný systém): cieľ 60 °C, strop 70 °C.
-pub const TEPLA_C: f64 = 50.0;
-pub const CIEL_C: f64 = 60.0;
-pub const STROP_C: f64 = 70.0;
-
-/// Úloha farby textu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
-pub enum Ton {
-    #[default]
-    Bezny,
-    /// sivá – chýbajúca alebo vedľajšia hodnota („–“, „dekodér nenájdený“)
-    Druhy,
-    /// chyba, zlyhanie, „No space“, „bez správy“, teplota od stropu 70 °C
-    Chyba,
-    /// aktualizácia potvrdená, HOTOVÉ, ✓, teplota pod 50 °C, hodnotenie „Super“
-    Uspech,
-    /// hodnotenie „Vynikajúce“ (druhý odtieň zelenej)
-    Vynikajuce,
-    /// inštalácia zberača (modrá)
-    Info,
-    /// skúška filmu A6 (fialová)
-    Film,
-    /// teplota 50–60 °C
-    Jantar,
-    /// teplota 60–70 °C
-    Oranzova,
-}
 
 /// Vzhľad textu bunky.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]

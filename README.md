@@ -35,7 +35,7 @@ pamäte sa nezapisuje nič okrem poradia zavádzania. Návod pre domácnosť: [d
 | prehrávač médií **LÝRA** | kontajnery a kodeky zvuku a obrazu vlastným kódom, hardvérové dekódovanie (V4L2), softvérové dekodéry HEVC a H.264, zvuk cez HDMI | `media`, `aac-dekoder`, `hevc-dekoder`, `h264-dekoder`, `lyra/*` |
 | správca systému (KLÍČ) | prvý proces systému: štart, periférie, sieť, tepelný regulátor, aktualizácie, obrazovka TV | `sklenik/klic` |
 | **ORCHIDEA Zapisovač** | program pre Windows: zapíše a overí obraz systému na USB kľúč alebo kartu, pripraví nastavenie krabičky | `sklenik/sadic` |
-| zberač meraní | prijíma výsledky meraní krabičiek ORCHIDEA OS v domácej sieti a ukladá ich | `sklenik/zberac` |
+| zberač meraní | prijíma výsledky meraní krabičiek ORCHIDEA OS v domácej sieti a ukladá ich; čítanie uložených meraní je samostatná knižnica, okno s nimi je v programe ORCHIDEA pre Windows | `sklenik/zberac`, `sklenik/merania`, `aplikacia/zberac-okno` |
 | spoločné pomôcky | jedna overená implementácia CRC-32, Base64 a prepočtu dátumu pre všetky balíky (H423) | `pomocky` |
 
 **Zásady:**

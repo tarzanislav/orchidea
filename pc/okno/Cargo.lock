@@ -2051,6 +2051,8 @@ dependencies = [
  "orchidea-media",
  "orchidea-prehravanie",
  "orchidea-stahovac",
+ "orchidea-zberac-okno",
+ "sklenik-merania",
  "tauri",
  "tauri-build",
 ]
@@ -2158,6 +2160,15 @@ dependencies = [
 [[package]]
 name = "orchidea-zariadenie"
 version = "0.1.0"
+
+[[package]]
+name = "orchidea-zberac-okno"
+version = "0.1.0"
+dependencies = [
+ "orchidea-media",
+ "sklenik-korene",
+ "sklenik-merania",
+]
 
 [[package]]
 name = "pango"
@@ -2739,6 +2750,16 @@ dependencies = [
  "orchidea-jadro",
  "orchidea-kryptografia",
  "orchidea-pomocky",
+]
+
+[[package]]
+name = "sklenik-merania"
+version = "0.1.0"
+dependencies = [
+ "lyra-pozrete",
+ "orchidea-pomocky",
+ "orchidea-siet",
+ "sklenik-korene",
 ]
 
 [[package]]

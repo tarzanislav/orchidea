@@ -32,6 +32,8 @@
 //! nemíňa, odpoveď nemá polia `X-RateLimit-*`). Súbor sa sťahuje len pri inom čísle.
 
 use sklenik_korene::{aktualizacia, media};
+pub(crate) use sklenik_merania::sledovanie::overenie;
+pub use sklenik_merania::subory::VERZIE;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -311,13 +313,6 @@ pub(crate) fn preloz(meno: &str) -> Result<Vec<std::net::IpAddr>, orchidea_siet:
     orchidea_siet::http::preloz_systemom(meno).map_err(orchidea_siet::http::Chyba::Spojenie)
 }
 
-/// Overenie servera: zoznam autorít Mozilla a čas systému.
-pub(crate) fn overenie() -> orchidea_siet::x509::Overenie {
-    let teraz =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    orchidea_siet::x509::Overenie::mozilla(teraz).0
-}
-
 /// Číslo aktuálneho vydania (bez sťahovania súboru).
 fn zisti_cislo(v: &Vydanie, o: &orchidea_siet::x509::Overenie) -> Result<String, String> {
     let url = orchidea_siet::http::Url::rozober(&v.adresa()).map_err(|e| e.to_string())?;
@@ -533,11 +528,6 @@ pub fn skontroluj_media(koren: &Path, zdroj: &mut dyn Zdroj) -> Result<Option<St
     media::uprac(&sklad, &ponechat_media(&akt));
     Ok(Some(format!("{n} súborov ({:.1} MB)", b as f64 / 1_048_576.0)))
 }
-
-/// R275: zoznam verzií pre človeka (`_verzie.txt` v priečinku meraní – synchronizuje sa na PC): krátky odtlačok,
-/// čas zostavenia (s od 1970) a druh balíka. Okno zberača z neho ukáže verziu ako dátum a čas zostavenia
-/// („29. 11. 16:42“) – vlastník 29. 11. 2026, 17:29. Každá verzia raz.
-pub const VERZIE: &str = "_verzie.txt";
 
 pub fn zapis_verziu(koren: &Path, verzia: &str, cas: u64, druh: &str) {
     let p = koren.join(VERZIE);

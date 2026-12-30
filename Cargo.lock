@@ -343,6 +343,15 @@ name = "orchidea-zariadenie"
 version = "0.1.0"
 
 [[package]]
+name = "orchidea-zberac-okno"
+version = "0.1.0"
+dependencies = [
+ "orchidea-media",
+ "sklenik-korene",
+ "sklenik-merania",
+]
+
+[[package]]
 name = "sklenik-karta"
 version = "0.1.0"
 
@@ -393,6 +402,16 @@ name = "sklenik-kreslenie"
 version = "0.1.0"
 
 [[package]]
+name = "sklenik-merania"
+version = "0.1.0"
+dependencies = [
+ "lyra-pozrete",
+ "orchidea-pomocky",
+ "orchidea-siet",
+ "sklenik-korene",
+]
+
+[[package]]
 name = "sklenik-sadic"
 version = "0.1.0"
 dependencies = [
@@ -424,4 +443,5 @@ dependencies = [
  "orchidea-siet",
  "orchidea-vzhlad",
  "sklenik-korene",
+ "sklenik-merania",
 ]

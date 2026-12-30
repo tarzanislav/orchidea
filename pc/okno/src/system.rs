@@ -3,6 +3,7 @@
 //! preložiť a vyskúšať.
 
 use orchidea_prehravanie::kontrola::Kam;
+use orchidea_zberac_okno::system::Zberac;
 use std::path::{Path, PathBuf};
 use tauri::WebviewWindow;
 
@@ -21,6 +22,11 @@ mod vyber {
         jediny_win::smie_bezat(nazov)
     }
 
+    /// Okno zberača má vlastný zámok, smie byť otvorené popri programe.
+    pub fn smie_bezat_zberac(nazov: &str) -> bool {
+        jediny_win::jedine_okno("Local\\ORCHIDEA-zberac-okno", nazov)
+    }
+
     pub fn sprava(text: &str) {
         jediny_win::sprava(text);
     }
@@ -30,7 +36,26 @@ mod vyber {
     }
 
     pub fn vyber_priecinok(okno: Option<&WebviewWindow>, zaciatok: &Path) -> Option<PathBuf> {
-        okno_win::vyber_priecinok(hwnd(okno), zaciatok)
+        okno_win::vyber_priecinok(hwnd(okno), zaciatok, okno_win::KAM_STAHOVAT)
+    }
+
+    pub fn vyber_merania(okno: Option<&WebviewWindow>, zaciatok: &Path) -> Option<PathBuf> {
+        okno_win::vyber_priecinok(hwnd(okno), zaciatok, "Vyber priečinok, kam má zberač ukladať merania")
+    }
+
+    pub fn uloz_ako(okno: Option<&WebviewWindow>, meno: &str, druh: (&str, &str)) -> Option<PathBuf> {
+        sklenik_merania::okno_zberaca::uloz_ako(hwnd(okno), "Kam uložiť export meraní", meno, &[druh])
+            .map(|v| v.0)
+    }
+
+    pub fn poznamky(subor: &Path) {
+        if std::process::Command::new("notepad.exe").arg(subor).spawn().is_err() {
+            sprava("Poznámkový blok sa nepodarilo otvoriť.");
+        }
+    }
+
+    pub fn zberac() -> Box<dyn Zberac> {
+        Box::new(orchidea_zberac_okno::system::ZberacWindows::najdi())
     }
 
     /// Nastavenia Windows alebo stránka výrobcu karty.
@@ -51,6 +76,10 @@ mod vyber {
         true
     }
 
+    pub fn smie_bezat_zberac(_nazov: &str) -> bool {
+        true
+    }
+
     pub fn sprava(text: &str) {
         eprintln!("{text}");
     }
@@ -62,6 +91,23 @@ mod vyber {
 
     pub fn vyber_priecinok(_okno: Option<&WebviewWindow>, _zaciatok: &Path) -> Option<PathBuf> {
         None
+    }
+
+    pub fn vyber_merania(_okno: Option<&WebviewWindow>, _zaciatok: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    pub fn uloz_ako(_okno: Option<&WebviewWindow>, _meno: &str, _druh: (&str, &str)) -> Option<PathBuf> {
+        None
+    }
+
+    pub fn poznamky(subor: &Path) {
+        ukaz_subor(None, subor);
+    }
+
+    /// Zberač je program pre Windows, inde nebeží.
+    pub fn zberac() -> Box<dyn Zberac> {
+        Box::new(orchidea_zberac_okno::system::Ziadny)
     }
 
     pub fn otvor(_: Kam) {}
