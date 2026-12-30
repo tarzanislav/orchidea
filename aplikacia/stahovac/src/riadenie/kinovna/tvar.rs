@@ -217,6 +217,14 @@ fn meno_kodeku(k: &str) -> String {
     }
 }
 
+fn meno_hdr(h: &str) -> String {
+    match h.to_ascii_lowercase().as_str() {
+        "hdr10plus" | "hdr10+" => "HDR10+".into(),
+        "dv" | "dolby_vision" | "dovi" => "Dolby Vision".into(),
+        x => x.to_uppercase(),
+    }
+}
+
 fn casti(v: impl IntoIterator<Item = Option<String>>) -> String {
     v.into_iter().flatten().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")
 }
@@ -225,7 +233,7 @@ fn verzia(v: &Verzia, d: &DetailPolozky) -> Json {
     let video = v.prudy.iter().find(|p| p.druh == DruhPrudu::Video);
     let kodek = video.and_then(|p| p.kodek.as_deref()).map(meno_kodeku);
     let rozmer = video.and_then(|p| Some(format!("{} × {}", p.sirka?, p.vyska?)));
-    let hdr = Some(v.hdr.join(", "));
+    let hdr = Some(v.hdr.iter().map(|h| meno_hdr(h)).collect::<Vec<_>>().join(", "));
     let zvuk = v.prudy.iter().filter(|p| p.druh == DruhPrudu::Zvuk).filter_map(|p| {
         let kanalov = p.kanaly.and_then(|k| u8::try_from(k).ok()).map(|k| rozlozenie(k, None));
         let kodek = p.kodek.as_deref().map(meno_kodeku);

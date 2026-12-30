@@ -203,7 +203,7 @@ impl Svet {
         format!(
             r#"{},"overview":"Vymyslený dej.","genres":["Dráma","Krimi"],"runtime_minutes":120,"age_rating":"12",
                "cast":[{{"name":"Adam Skúšobný","character":"Strážca"}}],"crew":[{{"name":"Jana Vymyslená","job":"Director"}}],
-               "preferred_version_id":"v1","versions":[{{"id":"v1","label":"4K","container":"mkv","size":9000000000,"duration_ms":{DLZKA_MS},"status":"ok","streams":[
+               "preferred_version_id":"v1","versions":[{{"id":"v1","label":"4K","container":"mkv","size":9000000000,"duration_ms":{DLZKA_MS},"status":"ok","hdr_formats":["hdr10","dv"],"streams":[
                  {{"index":0,"kind":"video","codec":"hevc","width":3840,"height":2160,"bit_depth":10}},
                  {{"index":1,"kind":"audio","codec":"ac3","channels":6,"language":"eng","is_default":true}},
                  {{"index":2,"kind":"audio","codec":"ac3","channels":6,"language":"slk"}},

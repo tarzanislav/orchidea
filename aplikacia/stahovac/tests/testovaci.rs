@@ -135,6 +135,7 @@ fn prepne_a_vrati_sa() {
         r#"{"prikaz":"vod_stiahni","kluc":"f1"}"#,
         r#"{"prikaz":"nastav","kluc":"priecinok","hodnota":"/tmp"}"#,
         r#"{"prikaz":"kinovna_sparuj","adresa":"a.test"}"#,
+        r#"{"prikaz":"kn_pripoj","adresa":"a.test"}"#,
     ] {
         assert!(most(t).zapis().contains("V testovacom režime"), "{t}");
     }

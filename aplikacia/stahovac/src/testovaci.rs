@@ -45,7 +45,7 @@ const USEK_MIN: i64 = 120;
 const ZACIATOK_MIN: i64 = 300;
 
 /// Príkazy stránky, ktoré v testovacom režime smú ísť motoru. Čo tu nie je, siaha na skutočný účet, disk alebo server.
-const PRIKAZY: [&str; 22] = [
+const PRIKAZY: [&str; 23] = [
     "stav",
     "stanice",
     "program",
@@ -68,6 +68,7 @@ const PRIKAZY: [&str; 22] = [
     "moj_program",
     "vymena",
     "nastavenia",
+    "kn_stav",
 ];
 const NASTAVENIA: [&str; 10] = [
     "jazyky",
@@ -286,6 +287,7 @@ mod skusky {
             "uloha",
             "vod_stiahni",
             "kinovna_sparuj",
+            "kn_pripoj",
             "vyber_priecinok",
             "stranky_program",
             "",

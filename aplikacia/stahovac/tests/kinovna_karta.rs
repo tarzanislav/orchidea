@@ -187,7 +187,7 @@ fn kniznica_podrobnosti_a_oznacenia() {
     assert_eq!(o.kluc("obsadenie").unwrap().zapis(), r#"[{"meno":"Adam Skúšobný","postava":"Strážca"}]"#);
     let v = o.kluc("verzie").unwrap().prvky()[0].zapis();
     for x in [
-        r#""id":"v1","nazov":"4K","kvalita":"3840 × 2160 · HEVC""#,
+        r#""id":"v1","nazov":"4K","kvalita":"3840 × 2160 · HEVC · HDR10, Dolby Vision""#,
         r#""bajtov":9000000000"#,
         r#"{"id":2,"jazyk":"slk","meno":"Slovenčina","podrobnosti":"5.1 · AC-3","prevod":false}"#,
         r#"{"jazyk":"ces","meno":"Čeština","podrobnosti":"SRT"}"#,
@@ -325,9 +325,18 @@ fn po_odmietnuti_ticho() {
 /// So 16 000 titulmi musí byť odpoveď na každé písmeno hneď.
 #[test]
 fn velka_kniznica_je_svizna() {
-    let s = Skuska::nova("svizna", 14_000, 2_000, 60);
+    let mut s = Skuska::nova("svizna", 14_000, 2_000, 60);
+    s.zavri();
+    let velkost = std::fs::metadata(s.d.join("pamat/kinovna-tituly.txt")).unwrap().len();
+    let od = Instant::now();
+    s.h = Some(spusti(&s.d));
     s.cakaj(r#"{"prikaz":"kn_stav"}"#, |o| cislo(o, "filmov") == 14_000);
     s.ok(r#"{"prikaz":"kn_zoznam","druh":"film"}"#);
+    println!(
+        "od spustenia po prvý zoznam {} ms, uložený zoznam {} kB",
+        od.elapsed().as_millis(),
+        velkost / 1000
+    );
     let mut najdlhsie = 0;
     for t in [
         r#"{"prikaz":"kn_zoznam","hladat":"m"}"#,
