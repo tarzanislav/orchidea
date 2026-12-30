@@ -54,6 +54,7 @@ pub struct Program {
     /// v čom karta prešla skúškou; kým sa nezistí, dekóduje procesor
     karta: Mutex<KartaVie>,
     na_hdr: NaHdr,
+    orezat: bool,
     /// stránka je načítaná a počúva
     pub pripravena: AtomicBool,
     /// obraz je zmenšený v rohu okna
@@ -126,7 +127,7 @@ impl Program {
             karta: *zamok(&self.karta),
             na_hdr: self.na_hdr,
             vystup: None,
-            orezat: false,
+            orezat: self.orezat,
         };
         let (o, stav) = (okno.clone(), self.stav.clone());
         let prehravac = Prehravac::spusti(n, move |s| {
@@ -358,12 +359,16 @@ pub fn spusti() {
     let v = tauri::Builder::default()
         .manage(Program {
             film: Mutex::new(None),
-            hlasitost: Mutex::default(),
+            hlasitost: Mutex::new(Hlasitost {
+                vyrovnat: bez_cloveka.as_ref().is_some_and(|b| b.pruhy),
+                ..Hlasitost::default()
+            }),
             stav: Arc::default(),
             skupina,
             zataz: Mutex::new(None),
             zataz_karty: Mutex::new(None),
             karta: Mutex::default(),
+            orezat: bez_cloveka.as_ref().is_some_and(|b| b.pruhy),
             na_hdr: bez_cloveka.as_ref().map_or(NaHdr::PodlaObrazovky, |b| b.na_hdr),
             pripravena: AtomicBool::new(false),
             v_rohu: AtomicBool::new(false),

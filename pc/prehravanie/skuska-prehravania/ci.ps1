@@ -1,5 +1,5 @@
 # Skúška prehrávača bez človeka (CI): prehrá umelý film, výsledok a dva pohľady na obrazovku vypíše (base64 JPEG).
-param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Film, [Parameter(Mandatory)][string]$Kam, [switch]$Hdr)
+param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Film, [Parameter(Mandatory)][string]$Kam, [switch]$Hdr, [switch]$Pruhy)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 New-Item -ItemType Directory -Force $Kam | Out-Null
@@ -14,7 +14,7 @@ function Pohlad {
   $b
 }
 
-$p = Start-Process -FilePath (Resolve-Path $Program) -ArgumentList $(if ($Hdr) { '--sam-hdr' } else { '--sam' }), "`"$(Resolve-Path $Film)`"", "`"$subor`"" -PassThru
+$p = Start-Process -FilePath (Resolve-Path $Program) -ArgumentList $(if ($Hdr) { '--sam-hdr' } elseif ($Pruhy) { '--sam-pruhy' } else { '--sam' }), "`"$(Resolve-Path $Film)`"", "`"$subor`"" -PassThru
 $znamenie = Join-Path $Kam 'vysledok.hra'
 for ($i = 0; $i -lt 600 -and -not (Test-Path $znamenie) -and -not $p.HasExited; $i++) { Start-Sleep -Milliseconds 100 }
 $a = Pohlad

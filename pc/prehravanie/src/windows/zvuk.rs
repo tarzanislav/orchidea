@@ -610,6 +610,7 @@ fn stis(data: &mut [u8], vzorka: usize, h: f32) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod skusky {
     use super::*;
 
@@ -621,10 +622,18 @@ mod skusky {
         let _com = Com::zapni();
         for z in &v {
             assert!(!z.id.is_empty() && !z.meno.is_empty());
-            assert!(
-                najdi_vystup(Rezim::Zdielany, Some(&z.id))
-                    .is_ok_and(|n| n.id == z.id && !n.zmenil_sa(Some(&z.id)))
-            );
+            let n = najdi_vystup(Rezim::Zdielany, Some(&z.id)).unwrap();
+            assert!(n.id == z.id && !n.zmenil_sa(Some(&z.id)));
+            let stereo = NastavenieHdmi {
+                format: FormatVzoriekHdmi::S16Le,
+                frekvencia: 48_000,
+                kanalov: 2,
+                pridelenie_cta: 0,
+                stav_kanala: [0; 24],
+                priechod: None,
+            };
+            let prud = PrudZvuku::otvor(&n, &stereo);
+            assert!(prud.is_ok_and(|mut p| p.zapis(&[0; 4_800]).is_ok_and(|n| n > 0)));
         }
         // výstup, ktorý už nie je pripojený, nahradí predvolený
         let hlavne = v.iter().find(|z| z.predvolene).map(|z| z.id.clone());

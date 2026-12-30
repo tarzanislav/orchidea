@@ -336,6 +336,12 @@ impl Ohlasene {
                 ("farby", farby.into()),
                 ("jas", jas.map_or(Json::Null, |j| i64::from(j).into())),
                 ("na_hdr", o.na_hdr.map_or(Json::Null, |j| i64::from(j).into())),
+                (
+                    "orezany",
+                    o.orezany.map_or(Json::Null, |(s, v)| {
+                        obj(vec![("sirka", i64::from(s).into()), ("vyska", i64::from(v).into())])
+                    }),
+                ),
             ])
         });
         obj(vec![

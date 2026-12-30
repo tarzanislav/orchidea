@@ -80,13 +80,15 @@ export interface StavPrehravaca {
   stav: 'nic' | 'nacitava' | 'hra' | 'pozastavene' | 'skoncene' | 'chyba'; pokus: number; co: CoPrehrat | null; nazov: string; podnazov: string | null
   zivo: boolean; pozadu_ms?: number; poloha_ms: number; /** pri pozastavení začiatok snímky, ktorú vidno */ snimka_od_ms: number | null; trvanie_ms: number | null; posun_od_ms: number | null; posun_do_ms: number | null
   /** kde v zázname z archívu je samotná relácia */ relacia: UsekDiela | null
-  stopy: StopaPrehravaca[]; titulky: TitulokPrehravaca[]; hlasitost: number; stlmene: boolean; pomer: 'povodny' | 'vyplnit' | '16:9' | '4:3'
+  stopy: StopaPrehravaca[]; titulky: TitulokPrehravaca[]; /** 0 až 200, nad 100 sa zosilňuje */ hlasitost: number; stlmene: boolean; /** vyrovnaná hlasitosť filmu */ vyrovnanie: boolean; /** bez čiernych pruhov v obraze */ orezanie: boolean; /** `id` vybraného výstupu zvuku, `null` = predvolený */ vystup: string | null; pomer: 'povodny' | 'vyplnit' | '16:9' | '4:3'
   /** aspoň dve, inak prázdne */ kapitoly: { od_ms: number; nazov: string }[]
   /** úsek na preskočenie, keď ho kapitoly súboru pomenujú */ uvod: UsekDiela | null; zaver: UsekDiela | null
   /** diel seriálu pred týmto a po ňom; stanice prepína stránka sama podľa svojho zoznamu */ predosly: { nazov: string } | null; dalsi: { nazov: string } | null
   /** pri `po_dieli` ďalší diel sám nepúšťať ani neodpočítavať */ vypnut_o: { zostava_min: number | null; po_dieli: boolean } | null
   cela_obrazovka: boolean; obraz?: { sirka: number; vyska: number; hdr: boolean }; upozornenie: string | null; chyba?: { text: string; znova: boolean }
 }
+/** Odpoveď na príkaz `vystupy`. Vybraný výstup, ktorý v zozname nie je, práve nie je pripojený. */
+export interface VystupyZvuku { vystupy: { id: string; meno: string; predvoleny: boolean }[] }
 let prehravac: (s: StavPrehravaca) => void = () => {}
 export const naPrehravac = (f: (s: StavPrehravaca) => void) => (prehravac = f)
 

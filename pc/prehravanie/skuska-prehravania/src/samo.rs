@@ -23,17 +23,21 @@ pub struct Beh {
     subor: PathBuf,
     vysledok: PathBuf,
     pub na_hdr: NaHdr,
+    /// film s čiernymi pruhmi a tichým zvukom: orezať a vyrovnať
+    pub pruhy: bool,
 }
 
 impl Beh {
-    /// `--sam <súbor> <výsledok>`; `--sam-hdr` kreslí film v HDR, akoby mala obrazovka zapnuté HDR s jasom 600 cd/m².
+    /// `--sam <súbor> <výsledok>`; `--sam-hdr` kreslí film v HDR, akoby mala obrazovka zapnuté HDR s jasom 600 cd/m²,
+    /// `--sam-pruhy` oreže čierne pruhy filmu 1920 × 800 a vyrovná hlasitosť.
     pub fn z_prikazu(mut a: impl Iterator<Item = OsString>) -> Option<Self> {
-        let na_hdr = match a.next()?.to_str()? {
-            "--sam" => NaHdr::PodlaObrazovky,
-            "--sam-hdr" => NaHdr::Vzdy(600),
+        let (na_hdr, pruhy) = match a.next()?.to_str()? {
+            "--sam" => (NaHdr::PodlaObrazovky, false),
+            "--sam-pruhy" => (NaHdr::PodlaObrazovky, true),
+            "--sam-hdr" => (NaHdr::Vzdy(600), false),
             _ => return None,
         };
-        Some(Self { subor: a.next()?.into(), vysledok: a.next()?.into(), na_hdr })
+        Some(Self { subor: a.next()?.into(), vysledok: a.next()?.into(), na_hdr, pruhy })
     }
 
     /// Vráti návratový kód programu: 0 = všetko podľa očakávania.
@@ -159,6 +163,9 @@ impl Beh {
         let _ = writeln!(zapis, "vynechania: {:?}", s.vynechania);
         let _ = writeln!(zapis, "dekóduje karta: {}, zlyhala: {:?}", s.dekoduje_karta, s.karta_zlyhala);
         let _ = writeln!(zapis, "obraz: {}", s.obraz.map(|o| o.to_string()).unwrap_or_default());
+        if self.pruhy && s.obraz.and_then(|o| o.orezany) != Some((1920, 800)) {
+            return Err("čierne pruhy sa neorezali".into());
+        }
         if matches!(self.na_hdr, NaHdr::Vzdy(_)) {
             match s.obraz {
                 Some(o) if o.farby == Farby::Bezne => return Err("film nebol rozpoznaný ako HDR".into()),

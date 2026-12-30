@@ -28,8 +28,12 @@ Bez poľa `urob` vráti stav (časť 3).
 | `usek` | `od_ms`, `do_ms` | zahrá úsek a pozastaví na jeho poslednej snímke; snímka na hranici patrí tam, kde je jej väčšia časť, ako pri strihu; zruší ho pauza, posun aj krok. Len súbor na disku | hotové |
 | `nazivo` | – | späť na živé vysielanie | 1 |
 | `stopa` | `druh` (`zvuk`, `titulky`), `id` alebo `null` | iný zvuk, iné titulky, `null` = bez titulkov | 1 |
-| `hlasitost` | `hodnota` 0–100 | platí hneď aj uložené nabudúce | 1 |
+| `hlasitost` | `hodnota` 0–200 | platí hneď aj uložené nabudúce; nad 100 sa zvuk zosilňuje až o 12 dB a špičky stráži obmedzovač (počuť asi o pol sekundy) | 1 |
 | `stlmit` | `ano` | hlasitosť ostáva zapamätaná | 1 |
+| `vyrovnanie` | `ano` | tiché dialógy hlasnejšie, výbuchy tichšie; len pri dielach s obrazom. Predvolene vypnuté, voľba platí aj nabudúce | hotové |
+| `orezanie` | `ano` | orezať čierne pruhy, ktoré sú súčasťou obrazu. Predvolene vypnuté, voľba platí aj nabudúce | hotové |
+| `vystupy` | – | odpoveď `{"vystupy":[{"id","meno","predvoleny"}]}`; pýtať sa pri otvorení ponuky | hotové |
+| `vystup` | `id` alebo `null` (predvolený) | kam ide zvuk; prejde z rovnakého miesta, voľba platí aj nabudúce | hotové |
 | `plocha` | `kde`: `{x,y,sirka,vyska}`, `"okno"` (celé okno) alebo `null` (skryť); nepovinne `za_ms` | kde v okne je obraz (časť 4) | 1 |
 | `cela_obrazovka` | `ano` | celé okno na celú obrazovku a späť | 1 |
 | `pomer` | `hodnota`: `povodny`, `vyplnit`, `16:9`, `4:3` | tvar obrazu v jeho ploche; nové dielo začne pôvodným | 1 |
@@ -71,7 +75,8 @@ udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`)
  "zivo":true, "poloha_ms":734000, "snimka_od_ms":null, "trvanie_ms":3120000,
  "posun_od_ms":0, "posun_do_ms":734000, "relacia":null,
  "stopy":[{"id":1,"druh":"zvuk","meno":"slovenčina","podrobnosti":"5.1 · Dolby Digital","oznacena":true,"posun_ms":0}],
- "hlasitost":80, "stlmene":false, "pomer":"povodny", "rychlost":1, "cela_obrazovka":false,
+ "hlasitost":80, "stlmene":false, "vyrovnanie":false, "orezanie":false, "vystup":null,
+ "pomer":"povodny", "rychlost":1, "cela_obrazovka":false,
  "obraz":{"sirka":1920,"vyska":1080,"hdr":false}, "pozadu_ms":0, "upozornenie":null,
  "titulky":[{"od_ms":735200,"do_ms":737900,"text":"…","kurziva":false,"poloha":"dole"}],
  "kapitoly":[{"od_ms":0,"nazov":"…"}], "uvod":{"od_ms":61000,"do_ms":95000}, "zaver":null,
@@ -89,6 +94,8 @@ udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`)
   `snimka_od_ms`, „Končí tu“ (aj s touto snímkou) je `snimka_od_ms` + dĺžka snímky z údajov strihu. Krok pošle stránka
   ako `krok` s `o` 1 alebo −1, nie ako `posun` o 40 ms: ten pri 23,976 snímkach za sekundu občas snímku zopakuje.
   Kroky, ktoré prídu rýchlejšie, ako sa stihnú ukázať, sa sčítajú.
+- `vystup` je `id` vybraného výstupu zvuku. Keď nie je v zozname `vystupy`, nie je práve pripojený: hrá predvolený a po
+  pripojení sa zvuk sám vráti. Mená výstupov patria len na obrazovku, nie do hlásení o chybe ani do denníka.
 - `nacitava` príde aj uprostred hrania, keď zo siete nič nechodí a obraz stojí; potom je zase `hra`.
 - Po `skoncene` a `chyba` sú spojenie, zvuk aj karta uvoľnené, stav ostáva. `pokracovat` potom pustí dielo znova: po konci
   od začiatku, po chybe od miesta, kde sa skončilo.
@@ -133,8 +140,9 @@ Rovnaké volania, aké má dnes `lyra-zvuk` na krabičkách, a rovnaké typy z `
 
 | Volanie | Význam |
 |---|---|
-| `najdi_vystup(rezim) -> VystupZvuku` | čo výstup prijme: formáty, frekvencie, kanály, priechod |
-| `PrudZvuku::otvor(&NastavenieHdmi, rezim)` | otvorí predvolený výstup Windows |
+| `najdi_vystup(rezim, id) -> VystupZvuku` | vybraný výstup, a keď chýba, predvolený; čo prijme: formáty, frekvencie, kanály, priechod |
+| `zariadenia() -> Vec<Zariadenie>` | všetky zapnuté výstupy: `id`, meno, ktorý je predvolený |
+| `PrudZvuku::otvor(&VystupZvuku, &NastavenieHdmi)` | otvorí nájdený výstup |
 | `zapis_hdmi(&ZvukHdmi, od_ramca) -> ramcov` | neblokuje; 0 = zásobník je plný |
 | `rozbehni()` | začne hrať, čo je v zásobníku; zápis sám hranie nespustí, aby sa zvuk nerozbehol s malou zásobou |
 | `cakanie() -> Duration` | ako dlho môže vlákno spať, kým treba doplniť (zásobník 0,5 s, dopĺňa sa v polovici) |
@@ -156,7 +164,7 @@ Hotové typy v `orchidea-prehravanie` (všetko beží na vlastnom vlákne, volan
 let plocha = Arc::new(Plocha::nova(&grafika, hwnd, Sposob::Kompozicia, (1280, 720))?); // vlákno okna
 plocha.nastav_oblast(Some(cele_okno))?;   // znova pri každej zmene okna; tvar obrazu si dopočíta sama
 plocha.ukaz(true)?;
-let p = Prehravac::spusti(Nastavenie { zdroj, od_ns, povod, hlasitost, rezim, volby, titulky, grafika, plocha, karta }, |stav| …)?;
+let p = Prehravac::spusti(Nastavenie { zdroj, od_ns, povod, hlasitost, vystup, rezim, volby, titulky, grafika, plocha, karta, na_hdr, orezat }, |stav| …)?;
 p.prikaz(Prikaz::Pozastav(true));
 ```
 
@@ -175,7 +183,7 @@ p.prikaz(Prikaz::Pozastav(true));
 - **`titulky`** = funkcia, ktorá k stope zvuku vyberie titulky (`TitulkyKZvuku`); `None` = začne sa bez nich. Slučka ju
   zavolá na začiatku a po každej zmene zvuku. Čo si človek vybral sám, platí dovtedy.
 - **`Prikaz`**: `Pozastav`, `Posun` (od začiatku), `PosunO`, `Krok` (o snímky), `Usek` (od, do),
-  `Nazivo`, `Hlasitost` (`prehravac::zisk` prevedie 0–100), `Zvuk` a `Titulky` (index stopy), `PosunZvuku` a
+  `Nazivo`, `Hlasitost` (`Hlasitost::z_posuvnika` prevedie 0–200), `Vystup`, `Orezat`, `Zvuk` a `Titulky` (index stopy), `PosunZvuku` a
   `PosunTitulkov` (kladné = neskôr), `Stav` (ohlásiť aj bez zmeny), `Koniec`.
 - **`Stav`** príde pri každej zmene, nie pri plynutí času: fáza, poloha, trvanie, stopy (`media::stopa::Stopa`),
   zvolené stopy, najbližšie textové titulky (`je_kurzivou`, `je_hore`), upozornenie a počty snímok. Pre okno Údaje:
@@ -192,6 +200,15 @@ p.prikaz(Prikaz::Pozastav(true));
   štyrikrát za sekundu, takže vypnutie HDR aj presun okna na inú obrazovku sa prejavia do ďalšej snímky (pri pauze až
   po pokračovaní). Bežný film sa nemení, na takej obrazovke ho upraví systém. `na_hdr` v `udaje` je jas obrazovky,
   s ktorým sa kreslí, inak `null`.
+- **Vyrovnanie hlasitosti** (`lyra/ladenie/src/film.rs`): hlasitosť podľa ITU-R BS.1770 za posledné 3 sekundy sa vedie
+  k −18 LUFS, najviac o 12 dB hore a 15 dB dole. Zosilňuje sa pomaly, náhly výbuch sa stíši do pol sekundy, tiché
+  pozadie sa nezosilňuje. Kým nie je zapnuté, zvuk úpravou vôbec nejde; zapnuté stojí pod 1 % jedného jadra
+  (zmerané 0,4 % stereo, 0,9 % 5.1). Hudba bez obrazu sa nevyrovnáva.
+- **Orezanie čiernych pruhov** (`src/pruhy.rs`): karta dva razy za sekundu nájde najjasnejší bod každého riadka
+  a stĺpca. Pruhy na oboch stranách, ktoré šesť sekúnd stoja, sa odrežú; keď sa v nich niečo objaví (scéna cez celú
+  obrazovku, titulky), vráti sa celý obraz hneď a ďalší pokus sa robí až po dlhšom čase. Väčší obraz z toho je na
+  širokom monitore, pri filme s okrajom dookola a pri `vyplnit`; film 2,40 : 1 na obrazovke 16 : 9 väčší byť nemôže.
+  Zmena v pauze sa ukáže až po pokračovaní. `udaje.obraz.orezany` = `{sirka, vyska}` bez pruhov alebo `null`.
 - **Súbor z disku zabaľ do `citanie::Dopredu`** (`kontajner::otvor(Dopredu::novy(SuborovyZdroj::otvor(…)?), …)`).
   Ďalšie megabajty potom číta vlákno na pozadí a pomalý disk alebo súbor na inom počítači nezastaví obraz.
 - **Do `Cargo.toml` programu patrí** táto časť; bez nej stojí dekodér H.264 asi o dve tretiny viac procesora:
@@ -218,7 +235,7 @@ p.prikaz(Prikaz::Pozastav(true));
 
 | Z tabuľky príkazov | Stav |
 |---|---|
-| `prehrat`, `pozastavit`, `pokracovat`, `zastavit`, `posun`, `stopa`, `hlasitost`, `stlmit`, `cela_obrazovka` | motor vie |
+| `prehrat`, `pozastavit`, `pokracovat`, `zastavit`, `posun`, `stopa`, `hlasitost`, `stlmit`, `vyrovnanie`, `orezanie`, `vystup`, `vystupy`, `cela_obrazovka` | motor vie |
 | `plocha` | motor vie: `Plocha::nastav_oblast` hneď, `presun_do(oblast, za_ms)` plynulo |
 | `pomer` | motor vie: `Plocha::nastav_tvar`; pri `vyplnit` presah zakryje okraj okna alebo nepriehľadná časť stránky |
 | `posun_stopy` | motor vie: zvuk najviac o 2 s, titulky najviac o minútu. Titulky skôr: zo súboru so zoznamom (bežné MKV) ľubovoľne, inak asi o pol sekundy |
