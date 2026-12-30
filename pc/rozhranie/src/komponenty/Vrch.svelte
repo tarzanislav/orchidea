@@ -2,10 +2,12 @@
   import Ikona from './Ikona.svelte'
   import Karty from './Karty.svelte'
   import Okna from './Okna.svelte'
+  import Otvorit from './otvorit/Otvorit.svelte'
+  import type { OtvoritAkcie } from './otvorit/otvorit'
   import { chytOkno, type Karta, type Okno } from './kostra'
   /** Horný okraj okna: v programe sa zaň okno chytí a presúva, dvojklik ho zväčší. */
-  let { karty, uzke = false, hladaj, stahovanie, nastavenia, noc, prepniRezim, okno }: {
-    karty: Karta[]; uzke?: boolean; hladaj?: () => void
+  let { karty, uzke = false, hladaj, otvorit, stahovanie, nastavenia, noc, prepniRezim, okno }: {
+    karty: Karta[]; uzke?: boolean; hladaj?: () => void; /** vlastné video: súbor, priečinok, adresa */ otvorit?: OtvoritAkcie
     stahovanie?: { pocet: number; je: boolean; otvor: () => void }; nastavenia?: { je: boolean; otvor: () => void }
     noc: boolean; prepniRezim: () => void; okno?: Okno;
   } = $props()
@@ -19,6 +21,7 @@
     <Ikona meno="hladat" v={18} /><span class="jeden">{uzke ? 'Hľadať film, stanicu alebo skladbu' : 'Hľadať vo všetkom'}</span><kbd>Ctrl K</kbd>
   </button>{:else}<span></span>{/if}
   <div class="vpravo">
+    {#if otvorit}<Otvorit akcie={otvorit} ikona />{/if}
     {#if stahovanie && !uzke}<button class="tl tiche ikona" aria-current={stahovanie.je ? 'page' : undefined} onclick={stahovanie.otvor} title="Sťahovanie" aria-label={`Sťahovanie, v poradí ${stahovanie.pocet}`}><Ikona meno="stiahnut" v={20} />{#if stahovanie.pocet}<em class="cisla">{stahovanie.pocet}</em>{/if}</button>{/if}
     {#if nastavenia}<button class="tl tiche ikona" aria-current={nastavenia.je ? 'page' : undefined} onclick={nastavenia.otvor} title="Nastavenia" aria-label="Nastavenia"><Ikona meno="nastavenia" v={20} /></button>{/if}
     <button class="tl tiche ikona" onclick={prepniRezim} title={noc ? 'Denný vzhľad' : 'Nočný vzhľad'} aria-label={noc ? 'Denný vzhľad' : 'Nočný vzhľad'}><Ikona meno={noc ? 'slnko' : 'mesiac'} v={18} /></button>
@@ -38,7 +41,7 @@
   .hladat span { flex: 1; }
   kbd { font: 600 13px var(--pismo); padding: 2px 8px; border-radius: 6px; background: var(--panel); color: var(--text-3); white-space: nowrap; }
   .vpravo { display: flex; justify-content: flex-end; align-items: center; height: 100%; }
-  .vpravo .tl { position: relative; } .vpravo [aria-current] { background: var(--akcent-jemny); color: var(--akcent-text); }
+  .vpravo :global(.koren) { height: 38px; } .vpravo .tl { position: relative; } .vpravo [aria-current] { background: var(--akcent-jemny); color: var(--akcent-text); }
   em { position: absolute; top: 0; right: 0; min-width: 18px; padding: 0 5px; border-radius: 10px; background: var(--akcent); color: var(--na-akcente); font: 700 12px/18px var(--pismo); text-align: center; }
   @media (max-width: 1240px) { .karty .znacka b { display: none; } header.karty { gap: 12px; } }
   @media (max-width: 1080px) { .karty .hladat { width: 38px; padding: 0; justify-content: center; } .karty .hladat span, .karty kbd { display: none; } }

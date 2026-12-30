@@ -1,5 +1,7 @@
 <script lang="ts">
   import Kostra from './komponenty/Kostra.svelte'
+  import Adresa from './komponenty/otvorit/Adresa.svelte'
+  import Pustit from './komponenty/otvorit/Pustit.svelte'
   import Karty from './komponenty/Karty.svelte'
   import Sprievodca from './komponenty/Sprievodca.svelte'
   import Okienko from './komponenty/Okienko.svelte'
@@ -7,6 +9,8 @@
   import Lista from './komponenty/Lista.svelte'
   import Prehravac from './komponenty/Prehravac.svelte'
   import { bokNavrhu, kartyNavrhu, vrade } from './navrh/kostra.svelte'
+  import { otvorAdresu, otvoritNavrhu, pustene, vlozene } from './navrh/otvorit.svelte'
+  import { otvorNalezNavrhu, upozornenieNavrhu, zavriNalez } from './navrh/pocitac.svelte'
   import { def, maPonuku, moduly, type Modul } from './lib/moduly'
   import { app, chod, dalsia, fronta, hladaj, modul, oznam, plocha, pozeraSa, prehod, prepni, rad, spat, zvacsi } from './lib/stav.svelte'
   import Tvorba from './stranky/Tvorba.svelte'
@@ -77,9 +81,14 @@
     return () => clearInterval(c)
   })
 
+  /* Súbor, priečinok alebo odkaz nad oknom. Ťahanie vnútri programu (poradie) sa tu nerieši. */
+  function taha(e: DragEvent) { if (!e.dataTransfer?.types.some((t) => t === 'Files' || t === 'text/uri-list')) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; app.tahaSa = true }
   function klaves(e: KeyboardEvent) {
     const pise = e.target instanceof HTMLInputElement && e.target.type !== 'range'
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
+      e.preventDefault()
+      otvoritNavrhu.subor()
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault()
       app.hladanie = !app.hladanie
     } else if (e.altKey && zapnute[+e.key - 1]) {
@@ -106,11 +115,12 @@
   }
 </script>
 
-<svelte:window onkeydown={klaves} />
+<svelte:window onkeydown={klaves} onpaste={vlozene} ondragenter={taha} ondragover={taha} ondragleave={(e) => { if (!e.relatedTarget) app.tahaSa = false }} ondrop={(e) => { e.preventDefault(); app.tahaSa = false; pustene(e) }} />
 
 <Sprievodca />
 <div class="ramec">
-<Kostra vrch={{ karty: kartyNavrhu(), uzke: app.uzke, hladaj: () => (app.hladanie = true), stahovanie: { pocet: vrade(), je: app.stranka === 'stahovanie', otvor: () => chod('stahovanie') }, nastavenia: { je: app.stranka === 'nastavenia', otvor: () => chod('nastavenia') }, noc: app.rezim !== 'den', prepniRezim: () => (app.rezim = app.rezim === 'den' ? 'noc' : 'den') }}
+<Kostra vrch={{ karty: kartyNavrhu(), uzke: app.uzke, hladaj: () => (app.hladanie = true), otvorit: app.uzke ? undefined : otvoritNavrhu, stahovanie: { pocet: vrade(), je: app.stranka === 'stahovanie', otvor: () => chod('stahovanie') }, nastavenia: { je: app.stranka === 'nastavenia', otvor: () => chod('nastavenia') }, noc: app.rezim !== 'den', prepniRezim: () => (app.rezim = app.rezim === 'den' ? 'noc' : 'den') }}
+  upozornenie={upozornenieNavrhu() && { n: upozornenieNavrhu()!, otvor: otvorNalezNavrhu, zavri: zavriNalez }}
   bok={ponuka ? bokNavrhu() : undefined} popis={def(modul()).text} {svetlo} {okienko} bind:plocha={plocha.el}>
     {#if app.detail}
       {#key app.detail.id}<Detail t={app.detail} />{/key}
@@ -141,6 +151,8 @@
 {#if okienko}<Okienko />{/if}
 {#if app.velky && app.hra}<Prehravac />{/if}
 {#if app.hladanie}<Hladanie />{/if}
+{#if app.adresa}<Adresa bind:text={app.adresa.text} skusa={app.adresa.skusa} chyba={app.adresa.chyba} otvor={otvorAdresu} zavri={() => (app.adresa = null)} />{/if}
+{#if app.tahaSa}<Pustit hra={!!app.hra} />{/if}
 <div class="oznam" role="status">{#if app.sprava}<span>{app.sprava}</span>{/if}</div>
 </div>
 

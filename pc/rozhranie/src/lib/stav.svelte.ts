@@ -1,6 +1,7 @@
 import { plynule } from './prechod'
 import { tick } from 'svelte'
 import { modulStranky, type Modul, type Stranka } from './moduly'
+import type { Nalez } from '../komponenty/pocitac/pocitac'
 import type { Paleta, Scena } from './scena'
 import { VEREJNE, plati, type Tematicky } from './tematicke'
 import { radia, skladba as skladbaId, stanice, diely, titul, tituly, ulohy, type Album, type Radio, type Stanica, type Titul, type Uloha } from './udaje'
@@ -10,7 +11,8 @@ export type Rezim = 'auto' | 'den' | 'noc'
 export interface Riadok { id: string; nazov: string; vidno: boolean }
 export const cisty = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 const riadky = (...r: [string, string][]): Riadok[] => r.map(([id, nazov]) => ({ id, nazov, vidno: true }))
-export interface Hra { druh: 'video' | 'tv' | 'hudba' | 'radio'; nazov: string; pod: string; titul?: Titul; stanica?: Stanica; album?: Album; radio?: Radio; skladba?: number; diel?: [number, number] }
+export interface Hra { druh: 'video' | 'tv' | 'hudba' | 'radio'; nazov: string; pod: string; titul?: Titul; stanica?: Stanica; album?: Album; radio?: Radio; skladba?: number; diel?: [number, number]; /** video z počítača alebo adresy; pri priečinku aj ostatné */ vlastne?: { odkial: string; z: Video[]; i: number } }
+export interface Video { k: number; nazov: string; dlzka: string; od?: number }
 
 /* Drobné voľby jedného počítača; bez pamäte platia do zatvorenia. */
 const pamat = { citaj(k: string) { try { return localStorage.getItem(`navrh-${k}`) } catch { return null } }, pis(k: string, h: string) { try { localStorage.setItem(`navrh-${k}`, h) } catch { /* nič */ } } }
@@ -85,6 +87,14 @@ export const app = $state({
   zoznamySkladieb: [{ nazov: 'Do auta', skladby: ['neon-0', 'neon-3', 'a5-1', 'a5-4', 'a1-0', 'a11-2'] }, { nazov: 'K opravovaniu písomiek', skladby: ['ladove-0', 'a8-2', 'a6-1', 'vysina-3'] }, { nazov: 'Nedeľné ráno', skladby: ['zrno-0', 'a2-2', 'polnoc-4', 'a9-0', 'dazdnik-1'] }],
   vlastneRadia: [] as Radio[],
   radVidno: false,
+  /* ---- Otvoriť ---- */
+  /** okno na adresu */ adresa: null as { text: string; skusa: boolean; chyba: string } | null,
+  /** nad oknom sa niečo ťahá */ tahaSa: false,
+  nahodneVidea: false,
+  /** ponuka Otvoriť na Domove */ otvara: false,
+  /* ---- Kontrola počítača ---- */
+  kontrola: { bezi: false, nalezy: [] as Nalez[], zavrete: [] as string[] },
+  hdrVonku: false, vyrovnat: false, orezat: false, vystup: 'predvoleny',
 })
 
 export const modul = () => modulStranky(app.stranka)
@@ -153,7 +163,9 @@ export function otvor(t: Titul | string, vModule = false) {
 export function hraj(h: Hra, velky = h.druh === 'video', pozicia = h.druh === 'video' ? (h.titul?.priebeh ?? 0.004) : h.druh === 'hudba' ? 0 : 1) {
   const zmen = () => {
     odloz()
-    Object.assign(app, { hra: h, hra_bezi: true, velky, hladanie: false, pozicia, video: 'hra', bocne: '', rychlost: 1, titulky: null })
+    /* Zoznam staníc, dielov aj videí ostane otvorený, kým sa v ňom vyberá. */
+    const bocne = velky && app.velky && app.bocne === 'zoznam' && app.hra?.druh === h.druh && !app.hra.vlastne === !h.vlastne ? 'zoznam' : ''
+    Object.assign(app, { hra: h, hra_bezi: true, velky, hladanie: false, pozicia, video: 'hra', bocne, rychlost: 1, titulky: null })
   }
   if (h.druh === 'tv' || h.druh === 'video') prechod(zmen)
   else zmen()
@@ -217,6 +229,7 @@ export function dalsia(o: number) {
     else if (o > 0) { app.hra_bezi = false; app.pozicia = 0 }
     else app.pozicia = 0
   } else if (h?.radio) hrajRadio(radia[(radia.findIndex((x) => x.id === h.radio!.id) + o + radia.length) % radia.length]!)
+  else if (h?.vlastne) { const i = h.vlastne.i + o; if (h.vlastne.z[i]) hrajVlastne(h.vlastne.odkial, h.vlastne.z, i, app.velky) }
   else if (h?.titul && h.diel) hrajDiel(h.titul, h.diel[0], Math.max(0, Math.min(DIELOV - 1, h.diel[1] + o)))
   else if (h?.stanica) {
     const i = (stanice.findIndex((s) => s.id === h.stanica!.id) + o + stanice.length) % stanice.length
@@ -228,6 +241,19 @@ export const DIELOV = 8
 /** Prehrá diel seriálu; `p` je podiel, od ktorého sa pokračuje. */
 export const hrajDiel = (t: Titul, seria: number, i: number, p = 0) =>
   hraj({ druh: 'video', nazov: t.nazov, pod: `${seria}. séria, ${i + 1}. diel: ${diely[i]![0]}`, titul: { ...t, priebeh: p }, diel: [seria, i] }, true, p || 0.004)
+/** Vlastné video. Názov je názov súboru; pri priečinku hrajú videá za sebou. */
+export function hrajVlastne(odkial: string, z: Video[], i = 0, velky = true) {
+  const v = z[i]!, m = titul((['hory', 'pole', 'dazd', 'lad', 'majak'] as const)[v.k % 5]!)
+  hraj({ druh: 'video', nazov: v.nazov, pod: z.length > 1 ? `${odkial}, ${i + 1} z ${z.length}` : odkial, titul: { ...m, nazov: v.nazov, dlzka: v.dlzka, zdroj: 'Kinovna', zvuk: ['pôvodný stereo'], titulky: [], priebeh: v.od }, vlastne: { odkial, z, i } }, velky, v.od ?? 0.004)
+}
+export function prepniNahodneVidea() {
+  const h = app.hra?.vlastne
+  app.nahodneVidea = !app.nahodneVidea
+  if (!h) return
+  const hra = h.z[h.i]!, z = [...h.z]
+  if (app.nahodneVidea) { z.splice(h.i, 1); for (let i = z.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [z[i], z[j]] = [z[j]!, z[i]!] } z.unshift(hra) } else z.sort((a, b) => a.k - b.k)
+  h.z = z; h.i = z.indexOf(hra); app.hra!.pod = `${h.odkial}, ${h.i + 1} z ${z.length}`
+}
 let casovac: ReturnType<typeof setTimeout>
 export function oznam(t: string) {
   app.sprava = t
