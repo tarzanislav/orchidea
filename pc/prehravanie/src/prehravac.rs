@@ -223,6 +223,8 @@ struct Beh<D: Dekoder> {
     casy: HashMap<u64, i64>,
     /// najneskorší čas snímky, ktorú už dostal dekodér
     poslane_ns: Option<i64>,
+    /// medzi snímkami na ceste chýbajú tie, ktoré dekodér pri nestíhaní vynechal
+    riedke: bool,
     /// dekodér má budiť slučku po každom pakete
     ponahla: bool,
     /// čas poslednej ukázanej snímky a trvanie jednej snímky, keď je už známe
@@ -466,6 +468,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             snimky: HashMap::new(),
             casy: HashMap::new(),
             poslane_ns: None,
+            riedke: false,
             ponahla: true,
             ukazana_ns: None,
             ukazana_o: None,
@@ -985,6 +988,7 @@ impl<D: Dekoder> Beh<D> {
         self.snimky.clear();
         self.casy.clear();
         self.poslane_ns = None;
+        self.riedke = false;
         (self.ukazana_ns, self.ukazana_o) = (None, None);
         self.obnovene_ns = None;
         self.meska_od = None;

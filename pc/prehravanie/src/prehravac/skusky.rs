@@ -351,13 +351,28 @@ struct Mizne {
     teraz: i64,
 }
 
+/// Obrazovka, ktorá každú snímku prijme až na niekoľký pokus (pomalé kreslenie).
+#[derive(Default)]
+struct Nestiha {
+    odmietne: u32,
+    odmietla: u32,
+    /// o koľko neskôr než zvyčajne sa odovzdaná snímka ukáže (obrazovka s pomalou obnovou)
+    neskor: i64,
+}
+
 /// Zapisuje, ktorá snímka sa kedy ukázala; pri prekladanom obraze aj druhé polia.
 #[derive(Default)]
-struct Zapis(Vec<(i64, i64)>, i64, Option<Vec<i64>>, Mizne);
+struct Zapis(Vec<(i64, i64)>, i64, Option<Vec<i64>>, Mizne, Nestiha);
 
 impl Platno<(i64, Rc<()>)> for Zapis {
     fn ukaz(&mut self, s: &(i64, Rc<()>)) -> Result<Ukazane, String> {
         assert!(self.3.zmizla_ns.is_none(), "bez karty sa nekreslí");
+        let n = &mut self.4;
+        if n.odmietla < n.odmietne {
+            n.odmietla += 1;
+            return Ok(Ukazane::Nie);
+        }
+        n.odmietla = 0;
         self.0.push((self.1, s.0));
         Ok(if self.2.is_some() { Ukazane::PrvePole } else { Ukazane::Cela })
     }
@@ -471,8 +486,8 @@ impl<D: Dekoder<Snimka = (i64, Rc<()>)> + 'static> Pokus<D> {
             // zobudí sa tesne po obnove a stihne ďalšiu
             let t = t + cakaj;
             self.teraz.set(t);
-            let o =
-                (Some(cakaj) == na_obnovu).then(|| Obnova { monotonny_ns: t + OBNOVA, perioda_ns: OBNOVA });
+            let o = (Some(cakaj) == na_obnovu)
+                .then(|| Obnova { monotonny_ns: t + OBNOVA + self.s.platno.4.neskor, perioda_ns: OBNOVA });
             self.s.platno.1 = o.map_or(t, |o| o.monotonny_ns);
             zive::TERAZ.set(t);
             c = self.s.krok(t, o);
