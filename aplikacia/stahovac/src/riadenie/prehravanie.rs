@@ -113,7 +113,8 @@ impl Riadenie {
             }
             "subor" => {
                 let id = j.kluc("id").and_then(Json::cele).ok_or("chýba číslo súboru")?;
-                self.subor_na_prehratie(id, j.kluc("novy").and_then(Json::logicka) == Some(true), hlas)
+                let ano = |k: &str| j.kluc(k).and_then(Json::logicka) == Some(true);
+                self.subor_na_prehratie(id, ano("novy"), ano("strih"), hlas)
             }
             _ => Err("Toto zatiaľ program prehrať nevie.".into()),
         }
@@ -326,6 +327,10 @@ impl Riadenie {
     }
 
     pub(crate) fn zapis_miesto(&mut self, k: &KdeSom) {
+        // prehrávanie v editore strihu
+        if k.co.kluc.is_empty() {
+            return;
+        }
         let mut teraz = self.teraz();
         let (od, po) = k.co.cast_ms.unwrap_or((0, k.trvanie_ms.unwrap_or(0)));
         let pozrel = match k.co.zive_od {

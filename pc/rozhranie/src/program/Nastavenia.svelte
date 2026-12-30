@@ -73,7 +73,7 @@
     </section>
     <section><h2>Účty</h2>
       <div class="riadok"><span><b>IPTV</b><small>{app.stav?.ucet ? app.stav.server : 'TV program je zatiaľ z verejných stránok staníc'}</small></span>{#if app.stav?.ucet}<button class="tl" onclick={() => urob('zmen_ucet')}><Ikona meno="osoba" v={18} />Zmeniť účet</button>{:else}<button class="tl hlavne" onclick={() => (app.prihlasenie = true)}>Pridať IPTV</button>{/if}</div>
-      {@render sluzba('tmdb', 'TMDB', 'Pôvodné názvy filmov a seriálov pre priečinky', n.tmdb, '', tmdb, (h) => (tmdb = h))}
+      {@render sluzba('tmdb', 'TMDB', 'Plagáty, opisy a pôvodné názvy filmov a seriálov. Program používa TMDB API, TMDB ho však neschvaľuje ani neoveruje.', n.tmdb, '', tmdb, (h) => (tmdb = h))}
       {@render sluzba('histra', 'Histra', 'Čo si už videl', n.histra, n.histra_stav, histra, (h) => (histra = h))}
       {@render kinovna(n.kinovna)}
     </section>

@@ -19,7 +19,7 @@ export function prehravac(celkom: number, zaciatok: number): PrehravacStrihu & {
   const casovac = setInterval(() => { if (!hra) return; poloha = Math.min(zarazka, poloha + 100); if (poloha >= zarazka) hra = false }, 100)
   return {
     get poloha() { return poloha }, get hra() { return hra },
-    posun(ms) { poloha = ms; zarazka = celkom }, prepni() { zarazka = celkom; hra = !hra },
+    posun(ms) { poloha = ms; zarazka = celkom }, krok(o) { hra = false; poloha = Math.max(0, Math.min(celkom - 40, poloha + o * 40)) }, prepni() { zarazka = celkom; hra = !hra },
     ukaz(od, po) { poloha = od; zarazka = po; hra = true }, koniec: () => clearInterval(casovac),
   }
 }

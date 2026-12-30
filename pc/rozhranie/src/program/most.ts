@@ -40,7 +40,7 @@ export interface Uloha { id: number; polozka: Co; stav: 'caka' | 'bezi' | 'pozas
 /** Súbor v záložke Stiahnuté; časy `od`, `kedy` v sekundách. */
 export interface StiahnutySubor {
   id: number; nazov: string; stanica: string | null; od: number | null; kedy: number; trvanie_ms: number; /** null = súbor na mieste nie je */ bajtov: number | null; orezany: boolean
-  /** `hotovo` = orezaný súbor čaká na „Je to dobré“ alebo „Orezať inak“ */ strih: 'nic' | 'reze' | 'hotovo' | 'chyba'; podiel: number | null; chyba: string | null; novy_ms: number | null
+  /** `hotovo` = orezaný súbor čaká na „Je to dobré“ alebo „Orezať inak“ */ strih: 'nic' | 'reze' | 'hotovo' | 'chyba'; podiel: number | null; chyba: string | null; /** čo sa pri sťahovaní nepodarilo */ poznamka: string | null; novy_ms: number | null
 }
 /** Odpoveď na `strih` s `urob: 'udaje'`; ďalšie úkony: orez, zrus, dobre, inak, odober, ukaz. */
 export interface UdajeStrihu { trvanie_ms: number; snimka_ms: number; /** strihá sa presne na snímku */ presne: boolean; od_ms: number; do_ms: number }
@@ -71,7 +71,7 @@ export interface VodPodrobne extends VodTitul { povodny: string | null; opis: st
 
 /* ---- Prehrávač (`prehravac`): príkazy a význam polí opisuje pc/prehravanie/ROZHRANIE.md, časti 2 až 4. ---- */
 /** Čo prehrať; adresa v ňom nikdy nie je. `od` a `do` sú v sekundách UTC. */
-export type CoPrehrat = { druh: 'stanica' | 'film' | 'diel'; kluc: string } | { druh: 'relacia'; stanica: string; od: number; do?: number } | { druh: 'stiahnute'; id: number } | { druh: 'subor'; id: number; novy?: boolean }
+export type CoPrehrat = { druh: 'stanica' | 'film' | 'diel'; kluc: string } | { druh: 'relacia'; stanica: string; od: number; do?: number } | { druh: 'stiahnute'; id: number } | { druh: 'subor'; id: number; novy?: boolean; /** v editore: miesto ani pozreté sa nezapamätá */ strih?: boolean }
 export interface StopaPrehravaca { id: number; druh: 'zvuk' | 'titulky'; meno: string; podrobnosti: string; oznacena: boolean; posun_ms: number; vynutene?: boolean }
 export interface UsekDiela { od_ms: number; do_ms: number }
 export interface TitulokPrehravaca { od_ms: number; do_ms: number; text: string; kurziva: boolean; poloha: 'dole' | 'hore' }

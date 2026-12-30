@@ -8,6 +8,7 @@ import { ziva } from './zivaUdaje.svelte'
 type Druh = 'tv' | 'video'
 export interface Predosle { co: CoPrehrat; nazov: string }
 const druhDiela = (co: CoPrehrat): Druh => (co.druh === 'stanica' || co.druh === 'relacia' ? 'tv' : 'video')
+const jeStrih = (co: CoPrehrat | null | undefined) => co?.druh === 'subor' && !!co.strih
 const tie = (a: CoPrehrat | null | undefined, b: CoPrehrat | null | undefined) => JSON.stringify(a) === JSON.stringify(b)
 /** Kliky a ťahanie prichádzajú rýchlejšie, ako ich má zmysel posielať: pošle sa posledný. */
 const NESKOR = 250, ODPOCET = 10
@@ -16,8 +17,11 @@ const teraz = () => performance.now()
 class Hra {
   s = $state.raw<StavPrehravaca | null>(null)
   bocne = $state<Bocne>('')
+  #nieco = $derived(!!this.s?.co && this.s.stav !== 'nic')
+  /** Prehrávač patrí editoru orezania: obraz je v ňom, ovládanie, lišta ani roh sa neukážu. */
+  strih = $derived(this.#nieco && jeStrih(this.s?.co))
   /** hrá sa niečo, čo treba ukázať */
-  je = $derived(!!this.s?.co && this.s.stav !== 'nic')
+  je = $derived(this.#nieco && !this.strih)
   druh = $derived<Druh | null>(this.s?.co ? druhDiela(this.s.co) : null)
   bezi = $derived(this.s?.stav === 'hra' || this.s?.stav === 'nacitava')
   /** Motor už nakreslil aspoň jednu snímku; dovtedy je na mieste obrazu tma alebo obrázok stanice. */
@@ -35,6 +39,8 @@ class Hra {
   tik = () => (this.#tik = teraz())
 
   /* ---- správy motora ---- */
+  /** dostanú každý stav, aj keď sa pre stránku nič nezmenilo */
+  poslucha = new Set<(s: StavPrehravaca) => void>()
   prijmi(s: StavPrehravaca) {
     const bol = this.s
     if (!tie(bol?.co, s.co)) { this.obraz = false; this.ostat = false; this.udaje = null }
@@ -44,6 +50,8 @@ class Hra {
     this.s = this.#ciel === null ? s : { ...s, poloha_ms: this.#ciel }
     this.#kedy = this.#tik = teraz()
     if (s.upozornenie && s.upozornenie !== bol?.upozornenie) oznam(s.upozornenie)
+    for (const f of this.poslucha) f(s)
+    if (jeStrih(s.co) || (s.stav === 'nic' && jeStrih(bol?.co))) return
     if (s.stav === 'nic' && bol?.co) this.#zavrete()
     if (s.stav === 'skoncene' && bol?.stav !== 'skoncene') this.#skoncilo(s)
     if (!tie(bol?.co, s.co) && s.co) this.zmena++
@@ -84,7 +92,7 @@ class Hra {
   pust(co: CoPrehrat, z: { nazov?: string; velky?: boolean; od_ms?: number; od_relacie_ms?: number; panel?: boolean } = {}) {
     const { velky = true, panel = false, nazov = '', ...odkial } = z, bolo = this.s
     this.nazov = nazov
-    if (bolo?.co && druhDiela(bolo.co) !== druhDiela(co)) this.posledne = { ...this.posledne, [druhDiela(bolo.co)]: { co: bolo.co, nazov: this.#meno(bolo) } }
+    if (bolo?.co && !jeStrih(bolo.co) && druhDiela(bolo.co) !== druhDiela(co)) this.posledne = { ...this.posledne, [druhDiela(bolo.co)]: { co: bolo.co, nazov: this.#meno(bolo) } }
     clearTimeout(this.#neskor)
     this.#ciel = null
     if (!panel) this.bocne = ''

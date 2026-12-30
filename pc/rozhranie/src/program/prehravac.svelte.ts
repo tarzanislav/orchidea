@@ -57,7 +57,7 @@ export function prehravacProgramu() {
   })
 
   const m = $derived.by((): ModelPrehravaca | null => {
-    if (!s?.co) return null
+    if (!s?.co || !hra.je) return null
     const nadpis = v ? v.nazov || menoStanice : s.nazov || (tv ? menoStanice : hra.nazov), nacitava = tv ? `Pripájam sa na stanicu ${menoStanice} …` : 'Pripravujem prehrávanie …'
     return {
       nadpis, pod: v ? `${menoStanice}${v.od !== null ? ` · ${cas(v.od)} – ${cas(v.do!)}` : ''}` : s.co.druh === 'relacia' ? `Z archívu, ${menoStanice}` : (s.podnazov ?? ''), podKratko: v ? (nadpis === menoStanice ? '' : menoStanice) : undefined,
