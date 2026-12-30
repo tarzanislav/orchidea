@@ -85,8 +85,10 @@ fn zamkni(s: &Mutex<Spolocne>) -> MutexGuard<'_, Spolocne> {
 }
 
 fn id(subor: &Path) -> u64 {
+    // po častiach: `a/b` a `a\b` sú vo Windows ten istý súbor
+    let casti: Vec<_> = subor.components().map(|c| c.as_os_str().to_string_lossy()).collect();
     // stránka číta čísla ako desatinné, presné sú do 2^53
-    lyra_stiahnutie::plan::fnv1a(subor.to_string_lossy().as_bytes()) >> 11
+    lyra_stiahnutie::plan::fnv1a(casti.join("/").as_bytes()) >> 11
 }
 
 /// `film.mkv` → `film.<koncovka>`
