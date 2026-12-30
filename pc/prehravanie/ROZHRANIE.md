@@ -23,7 +23,9 @@ Bez poľa `urob` vráti stav (časť 3).
 | `prehrat` | `co`, nepovinne `od_ms` | začne hrať; predošlé sa ukončí. Bez `od_ms` od uloženého miesta, `0` = od začiatku | 1 |
 | `pozastavit`, `pokracovat` | – | pri živej stanici s archívom pokračuje z miesta zastavenia | 1 |
 | `zastavit` | – | koniec, obraz zmizne, miesto sa uloží | 1 |
-| `posun` | `na_ms` alebo `o_ms` | na presné miesto, alebo o toľko dopredu či dozadu | 1 |
+| `posun` | `na_ms` alebo `o_ms` | na presné miesto, alebo o toľko dopredu či dozadu; ukáže prvú snímku **od** tohto času | 1 |
+| `krok` | `o` (−250 až 250, okrem 0) | o toľko snímok; najprv pozastaví. Len súbor na disku | hotové |
+| `usek` | `od_ms`, `do_ms` | zahrá úsek a pred `do_ms` pozastaví; zruší ho pauza, posun aj krok. Len súbor na disku | hotové |
 | `nazivo` | – | späť na živé vysielanie | 1 |
 | `stopa` | `druh` (`zvuk`, `titulky`), `id` alebo `null` | iný zvuk, iné titulky, `null` = bez titulkov | 1 |
 | `hlasitost` | `hodnota` 0–100 | platí hneď aj uložené nabudúce | 1 |
@@ -66,7 +68,7 @@ udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`)
 ```
 {"stav":"nic|nacitava|hra|pozastavene|skoncene|chyba", "pokus":1,
  "co":{…}, "nazov":"…", "podnazov":"…",
- "zivo":true, "poloha_ms":734000, "trvanie_ms":3120000,
+ "zivo":true, "poloha_ms":734000, "snimka_od_ms":null, "trvanie_ms":3120000,
  "posun_od_ms":0, "posun_do_ms":734000,
  "stopy":[{"id":1,"druh":"zvuk","meno":"slovenčina","podrobnosti":"5.1 · Dolby Digital","oznacena":true,"posun_ms":0}],
  "hlasitost":80, "stlmene":false, "pomer":"povodny", "rychlost":1, "cela_obrazovka":false,
@@ -83,6 +85,10 @@ udalosťami dopočíta sama (`poloha_ms` + čas od prijatia, kým je stav `hra`)
 - `cela_obrazovka` hovorí stránke, čo má urobiť Esc: najprv zrušiť celú obrazovku, až potom zatvoriť prehrávač.
 - `pozadu_ms` má len živá stanica: o koľko je kvôli pozastaveniu za vysielaním. `upozornenie` = hrá sa, ale niečo chýba
   (napríklad zvukový výstup).
+- `snimka_od_ms` = kde sa začína snímka, ktorú pri pozastavení naozaj vidno; inak `null`. **Strih:** „Začína tu“ je
+  `snimka_od_ms`, „Končí tu“ (aj s touto snímkou) je `snimka_od_ms` + dĺžka snímky z údajov strihu. Krok pošle stránka
+  ako `krok` s `o` 1 alebo −1, nie ako `posun` o 40 ms: ten pri 23,976 snímkach za sekundu občas snímku zopakuje.
+  Kroky, ktoré prídu rýchlejšie, ako sa stihnú ukázať, sa sčítajú.
 - `nacitava` príde aj uprostred hrania, keď zo siete nič nechodí a obraz stojí; potom je zase `hra`.
 - Po `skoncene` a `chyba` sú spojenie, zvuk aj karta uvoľnené, stav ostáva. `pokracovat` potom pustí dielo znova: po konci
   od začiatku, po chybe od miesta, kde sa skončilo.
@@ -166,9 +172,9 @@ p.prikaz(Prikaz::Pozastav(true));
   stanicu nanovo (ak je pozadu aspoň o sekundu).
 - **`titulky`** = funkcia, ktorá k stope zvuku vyberie titulky (`TitulkyKZvuku`); `None` = začne sa bez nich. Slučka ju
   zavolá na začiatku a po každej zmene zvuku. Čo si človek vybral sám, platí dovtedy.
-- **`Prikaz`**: `Pozastav`, `Posun` (od začiatku), `PosunO`, `Nazivo`, `Hlasitost` (`prehravac::zisk` prevedie 0–100),
-  `Zvuk` a `Titulky` (index stopy), `PosunZvuku` a `PosunTitulkov` (kladné = neskôr), `Stav` (ohlásiť aj bez zmeny),
-  `Koniec`.
+- **`Prikaz`**: `Pozastav`, `Posun` (od začiatku), `PosunO`, `Krok` (o snímky), `Usek` (od, do),
+  `Nazivo`, `Hlasitost` (`prehravac::zisk` prevedie 0–100), `Zvuk` a `Titulky` (index stopy), `PosunZvuku` a
+  `PosunTitulkov` (kladné = neskôr), `Stav` (ohlásiť aj bez zmeny), `Koniec`.
 - **`Stav`** príde pri každej zmene, nie pri plynutí času: fáza, poloha, trvanie, stopy (`media::stopa::Stopa`),
   zvolené stopy, najbližšie textové titulky (`je_kurzivou`, `je_hore`), upozornenie a počty snímok. Pre okno Údaje:
   `vynechania` (posledných 8 miest: poloha, počet snímok, dôvod slovom cez `dovod.text()`, medzera v ms), `prerusenia`

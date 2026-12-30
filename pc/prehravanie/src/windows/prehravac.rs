@@ -189,7 +189,7 @@ fn over_rytmus(o: &mut Obnovy, teraz: i64) {
 fn ine(a: &Stav, b: &Stav) -> bool {
     a.faza != b.faza
         || (a.zvuk, a.video, a.trvanie_ns, a.stopy.len()) != (b.zvuk, b.video, b.trvanie_ns, b.stopy.len())
-        || a.titulky != b.titulky
+        || (a.titulky, a.snimka_ns) != (b.titulky, b.snimka_ns)
         || (&a.upozornenie, a.pokus) != (&b.upozornenie, b.pokus)
         // skončený titulok zo zoznamu len zmizne; nové treba poslať stránke
         || b.texty.iter().any(|t| !a.texty.contains(t))
@@ -248,6 +248,8 @@ fn hraj(
                 Prikaz::PosunO(o) => {
                     posun = Some(posun.unwrap_or_else(|| s.poloha_ns(t)).saturating_add(o));
                 }
+                Prikaz::Krok(o) => s.krok_o(o, t),
+                Prikaz::Usek(od, po) => s.prehraj_usek(od, po, t),
                 Prikaz::Nazivo => s.nazivo(t),
                 Prikaz::Hlasitost(h) => s.nastav_hlasitost(h),
                 Prikaz::Zvuk(i) => s.vyber_zvuk(i, t),

@@ -9,6 +9,7 @@
 
 use crate::vystup::{ChybaZvuku, Dekoder, ObrazoveTitulky, Platno, Prud, Ukazovany, Zvukovka};
 use kapitoly::Kapitoly;
+use krok::Krok;
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania};
 use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea, ZvukHdmi};
@@ -25,6 +26,7 @@ use zdrzania::{Dovod, Praca, Usek, Vynechanie, Zdrzania};
 use zive::Zive;
 
 pub mod kapitoly;
+mod krok;
 mod snimky;
 mod strata;
 mod teletext;
@@ -107,6 +109,10 @@ pub enum Prikaz {
     Posun(i64),
     /// dopredu alebo dozadu
     PosunO(i64),
+    /// pozastaviť a posunúť o toľko snímok
+    Krok(i32),
+    /// zahrať úsek (od, do) a na jeho konci pozastaviť
+    Usek(i64, i64),
     /// po pozastavení späť na živé vysielanie
     Nazivo,
     /// zosilnenie 0,0 – 1,0
@@ -132,6 +138,8 @@ pub struct Stav {
     /// od začiatku diela
     pub poloha_ns: i64,
     pub trvanie_ns: Option<i64>,
+    /// pri pozastavení presný začiatok ukázanej snímky
+    pub snimka_ns: Option<i64>,
     pub stopy: Vec<Stopa>,
     pub kapitoly: Arc<Kapitoly>,
     /// index hrajúcej stopy zvuku
@@ -262,6 +270,9 @@ pub struct Slucka<D: Dekoder, P> {
     posun_titulkov_ns: i64,
     povod: Povod,
     faza: Faza,
+    krok: Krok,
+    /// koniec úseku, na ktorom sa má pozastaviť
+    zastav_na: Option<i64>,
     pocty: Pocty,
     /// koľko dekodérov videa zlyhalo
     zlyhalo: u32,
@@ -325,6 +336,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             posun_titulkov_ns: 0,
             povod: Povod::Subor,
             faza: Faza::Nacitava,
+            krok: Krok::default(),
+            zastav_na: None,
             pocty: Pocty::default(),
             zlyhalo: 0,
             ubrat_do: 0,
@@ -554,6 +567,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         if let Some(b) = &mut self.beh {
             b.krok_titulkov(poloha - self.posun_titulkov_ns);
         }
+        self.over_usek(t);
         self.uzavri(t);
         self.over_spojenie(t);
         if self.beh.is_none() {
@@ -564,6 +578,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
 
     fn znova(&mut self, t: i64, so_zvukom: bool) {
         let poloha = self.poloha_ns(t);
+        self.krok = Krok::default();
         self.zdrzania.rozbeh(t);
         if let Err(e) = self.postav(poloha, so_zvukom) {
             self.zlyhaj(e);
@@ -662,10 +677,13 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             b.caka_prvu = false;
         }
         if video_hotove && (b.prud.is_none() || b.zvuk_dohral) {
-            self.faza = Faza::Skoncene;
             if let Some(p) = &mut b.prud {
                 let _ = p.pauza(true);
             }
+            if self.zastav_na.is_some() || self.pauza {
+                return self.zastav_na_konci(t);
+            }
+            self.faza = Faza::Skoncene;
         } else if b.caka_prvu || !self.pauza && b.stoji_bez_udajov(t) {
             self.faza = Faza::Nacitava;
         } else {
@@ -695,7 +713,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             };
         }
         if self.pauza {
-            return Cakanie::default();
+            return Cakanie { najviac: self.krok.caka().then(|| za(OBNOVA_NS)), obnovy: None };
         }
         let zvuk = b.prud.as_ref().filter(|_| !b.zvuk_dohral).map(|p| {
             if stav.koniec_zvuku && b.blok.is_none() {
@@ -710,7 +728,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         });
         let udaje = stav.caka_na_udaje.then_some(CAKANIE_NA_UDAJE);
         let obnovy = b.dekoder.is_some().then(|| b.dalsia_obnova(t, self.volby.oneskorenie_obrazu_ns));
-        Cakanie { najviac: [zvuk, udaje].into_iter().flatten().min(), obnovy }
+        let usek = self.do_konca_useku(t).map(za);
+        Cakanie { najviac: [zvuk, udaje, usek].into_iter().flatten().min(), obnovy }
     }
 
     pub fn pozastav(&mut self, ano: bool, t: i64) {
@@ -726,6 +745,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         }
         self.pauza = ano;
         self.zive.pauza(ano, t);
+        self.zastav_na = None;
+        let krokom = std::mem::take(&mut self.krok).miesto_ns;
         let Some(b) = &mut self.beh else { return };
         if ano {
             b.p.pauza(t);
@@ -734,6 +755,11 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             b.merat_o = 0;
             b.obnovene_ns = None;
             self.zdrzania.rozbeh(t);
+            if let Some(m) = krokom {
+                // hodiny ostali tam, kde sa pozastavilo; obraz aj zvuk majú pokračovať od ukázanej snímky
+                let na = m - b.p.info().zaciatok_ns.unwrap_or(0);
+                return self.posun_na(na, t);
+            }
         }
         // porucha sa ohlási pri najbližšom zápise
         if let Some(p) = &mut b.prud {
@@ -742,8 +768,13 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         self.uzavri(t);
     }
 
-    /// Posun na miesto od začiatku diela.
+    /// Posun na miesto od začiatku diela: prvá ukázaná bude prvá snímka od tohto času.
     pub fn posun(&mut self, na_ns: i64, t: i64) {
+        (self.krok, self.zastav_na) = (Krok::default(), None);
+        self.posun_na(na_ns, t);
+    }
+
+    fn posun_na(&mut self, na_ns: i64, t: i64) {
         let Some(b) = self.beh.as_mut().filter(|_| !self.zive.zivo) else { return };
         let info = b.p.info();
         if info.trvanie_ns.is_none() && self.povod != Povod::Subor {
@@ -839,7 +870,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         if self.faza == Faza::Skoncene && info.trvanie_ns.is_some() {
             return trvanie;
         }
-        let cas = b.p.stav(t).cas_ns.unwrap_or(b.ciel_ns);
+        let cas = self.krok.miesto_ns.or(b.p.stav(t).cas_ns).unwrap_or(b.ciel_ns);
         cas.saturating_sub(info.zaciatok_ns.unwrap_or(0)).clamp(0, trvanie)
     }
 
@@ -857,6 +888,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             let info = b.p.info();
             s.poloha_ns = self.poloha_ns(t);
             s.trvanie_ns = info.trvanie_ns;
+            let snimka = b.ukazana_ns.filter(|_| self.pauza && !b.caka_prvu);
+            s.snimka_ns = snimka.map(|n| n - info.zaciatok_ns.unwrap_or(0));
             s.stopy = b.p.stopy().to_vec();
             s.kapitoly = b.kapitoly.clone();
             s.zvuk = info.zvuk.as_ref().map(|z| z.stopa);

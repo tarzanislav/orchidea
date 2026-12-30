@@ -45,6 +45,10 @@ pub enum Prikaz {
     VypnutO(Option<Casovac>),
     PosunNa(i64),
     PosunO(i64),
+    /// o toľko snímok; pozastaví
+    Krok(i32),
+    /// zahrať od–do a pozastaviť
+    Usek(i64, i64),
     Nazivo,
     Stopa(Druh, Option<usize>),
     PosunStopy(Druh, i64),
@@ -92,6 +96,7 @@ impl Pomer {
 
 /// Jeden deň.
 const NAJDLHSI_CASOVAC_MIN: f64 = 1_440.0;
+const NAJVIAC_SNIMOK: f64 = 250.0;
 
 fn kde(j: &Json) -> Option<Kde> {
     match j {
@@ -149,6 +154,14 @@ impl Prikaz {
                 (None, Some(o)) => Self::PosunO(o),
                 _ => return Err("chýba na_ms alebo o_ms".into()),
             },
+            "krok" => {
+                let o = cislo("o").map(|o| o.round()).filter(|o| *o != 0.0 && o.abs() <= NAJVIAC_SNIMOK);
+                Self::Krok(o.ok_or("krok chce o: počet snímok od -250 do 250 okrem 0")? as i32)
+            }
+            "usek" => match (ms("od_ms"), ms("do_ms")) {
+                (Some(od), Some(po)) if (0..po).contains(&od) => Self::Usek(od, po),
+                _ => return Err("usek chce od_ms a väčšie do_ms".into()),
+            },
             "nazivo" => Self::Nazivo,
             "stopa" => {
                 let id = match j.kluc("id") {
@@ -200,6 +213,8 @@ mod skusky {
         ma(r#""urob":"vypnut_o","po_dieli":true"#, Prikaz::VypnutO(Some(Casovac::PoDieli)));
         ma(r#""urob":"vypnut_o","po_dieli":false"#, Prikaz::VypnutO(None));
         ma(r#""urob":"posun","o_ms":-10000"#, Prikaz::PosunO(-10_000));
+        ma(r#""urob":"krok","o":-1"#, Prikaz::Krok(-1));
+        ma(r#""urob":"usek","od_ms":1200,"do_ms":3400.4"#, Prikaz::Usek(1_200, 3_400));
         ma(r#""urob":"stopa","druh":"titulky","id":null"#, Prikaz::Stopa(Druh::Titulky, None));
         ma(r#""urob":"stopa","druh":"zvuk","id":2"#, Prikaz::Stopa(Druh::Zvuk, Some(2)));
         ma(r#""urob":"hlasitost","hodnota":140"#, Prikaz::Hlasitost(100.0));
@@ -226,6 +241,11 @@ mod skusky {
             r#""urob":"tancuj""#,
             r#""urob":"prehrat""#,
             r#""urob":"posun""#,
+            r#""urob":"krok""#,
+            r#""urob":"krok","o":0"#,
+            r#""urob":"krok","o":1000"#,
+            r#""urob":"usek","od_ms":5"#,
+            r#""urob":"usek","od_ms":5,"do_ms":5"#,
             r#""urob":"stopa","druh":"zvuk","id":null"#,
             r#""urob":"stopa","druh":"obraz","id":1"#,
             r#""urob":"plocha","kde":{"x":1}"#,

@@ -110,7 +110,7 @@ impl Ohlasene {
         self.nic();
     }
 
-    fn zrus_po_dieli(&mut self) {
+    pub fn zrus_po_dieli(&mut self) {
         self.vypnut = self.vypnut.filter(|v| *v != Vypnut::PoDieli);
     }
 
@@ -157,6 +157,7 @@ impl Ohlasene {
             ("podnazov", text(self.podnazov.as_deref())),
             ("zivo", self.zivo().into()),
             ("poloha_ms", ms(self.poloha_ns())),
+            ("snimka_od_ms", s.snimka_ns.map_or(Json::Null, ms)),
             ("trvanie_ms", s.trvanie_ns.map_or(Json::Null, ms)),
             ("posun_od_ms", posun_do.map_or(Json::Null, |_| 0i64.into())),
             ("posun_do_ms", posun_do.map_or(Json::Null, ms)),

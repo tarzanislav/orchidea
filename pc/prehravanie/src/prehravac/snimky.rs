@@ -112,15 +112,19 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         }
         // prvá snímka po začiatku alebo posune sa ukáže hneď, aj keď je pozastavené
         let hned = b.caka_prvu && b.p.cakajucich_snimok() > 0;
+        if self.pauza && !hned {
+            return if b.caka_prvu { Ok(()) } else { self.krokuj(t) };
+        }
         let o = match obnova {
             Some(o) => o,
             // ukáže sa asi o jeden a pol obnovy ako každá iná; hodiny bez zvuku začínajú práve týmto časom
             None if hned => Obnova { monotonny_ns: t + OBNOVA_NS * 3 / 2, perioda_ns: OBNOVA_NS },
             None => return Ok(()),
         };
-        if self.pauza && !hned {
+        if self.za_usekom(&o) {
             return Ok(());
         }
+        let Some(b) = &mut self.beh else { return Ok(()) };
         if self.pauza {
             b.p.pokracuj(t);
         }
@@ -225,7 +229,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         Ok(())
     }
 
-    fn ukaz_snimku(&mut self, v: &VyberSnimky, id: u64, o: Obnova, t: i64) -> Result<(), String> {
+    pub(super) fn ukaz_snimku(&mut self, v: &VyberSnimky, id: u64, o: Obnova, t: i64) -> Result<(), String> {
         let Some(b) = &mut self.beh else { return Ok(()) };
         let cas_diela = b.casy.get(&id).map(|t| t - b.p.info().zaciatok_ns.unwrap_or(0));
         if let Some((x, t)) = b.titulky.as_mut().zip(cas_diela)

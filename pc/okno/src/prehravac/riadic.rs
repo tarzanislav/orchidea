@@ -72,7 +72,7 @@ enum Uloha {
         co: Json,
         od_ms: Option<u64>,
     },
-    Zastav,
+    Zastav(u64),
     Prikaz(Prikaz),
     /// slučka diela s týmto poradím ohlásila stav
     Faza(u64, Faza),
@@ -171,10 +171,7 @@ impl Riadic {
                 drop(o);
                 self.prehrat(co, None)
             }
-            Prikaz::Zastavit => {
-                self.spolocne.dalsie();
-                Uloha::Zastav
-            }
+            Prikaz::Zastavit => Uloha::Zastav(self.spolocne.dalsie()),
             p => Uloha::Prikaz(p),
         };
         self.posli.send(u).map_err(|_| "program sa práve zatvára")?;
@@ -277,9 +274,11 @@ impl Vlakno {
                     }
                     self.pusti(poradie, &co, od_ms);
                 }
-                Ok(Uloha::Zastav) => {
+                Ok(Uloha::Zastav(poradie)) => {
                     self.skonci();
-                    self.spolocne.zmen(Ohlasene::zastavene);
+                    // medzitým si už mohol pustiť niečo iné
+                    let plati = self.spolocne.plati(poradie);
+                    self.spolocne.zmen(if plati { Ohlasene::zastavene } else { Ohlasene::zrus_po_dieli });
                 }
                 Ok(Uloha::Prikaz(p)) => self.vykonaj(p),
                 Ok(Uloha::Faza(poradie, faza)) => self.zmena(poradie, faza),
@@ -457,6 +456,17 @@ impl Vlakno {
                 let na = zamok(&self.spolocne.ohlasene).poloha_ns() / 1_000_000 + o;
                 self.posun(na, Povel::PosunO(o * 1_000_000));
             }
+            Prikaz::Krok(o) => {
+                let koniec = zamok(&self.spolocne.ohlasene).stav.trvanie_ns;
+                if let Some(k) = koniec.filter(|_| o < 0) {
+                    self.otvor_subor(k / 1_000_000);
+                }
+                self.povel(Povel::Krok(o));
+            }
+            Prikaz::Usek(od, po) => {
+                self.otvor_subor(od);
+                self.povel(Povel::Usek(od * 1_000_000, po * 1_000_000));
+            }
             Prikaz::Nazivo => self.povel(Povel::Nazivo),
             Prikaz::Stopa(Druh::Zvuk, Some(i)) => self.povel(Povel::Zvuk(i)),
             Prikaz::Stopa(Druh::Zvuk, None) => {}
@@ -492,6 +502,13 @@ impl Vlakno {
                 f.hra.prikaz(p);
             }
             None => self.znova(Some(na_ms.max(0).unsigned_abs())),
+        }
+    }
+
+    /// Po konci je dielo zavreté. Pre strih sa súbor otvorí znova, adresa zo siete nie.
+    fn otvor_subor(&mut self, na_ms: i64) {
+        if self.film.is_none() && zamok(&self.spolocne.ohlasene).povod == Povod::Subor {
+            self.znova(Some(na_ms.max(0).unsigned_abs()));
         }
     }
 

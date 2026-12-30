@@ -78,7 +78,7 @@ export interface TitulokPrehravaca { od_ms: number; do_ms: number; text: string;
 /** Príde po každej zmene, nie pri plynutí času: kým `stav` je `hra`, polohu dopočíta stránka od prijatia. */
 export interface StavPrehravaca {
   stav: 'nic' | 'nacitava' | 'hra' | 'pozastavene' | 'skoncene' | 'chyba'; pokus: number; co: CoPrehrat | null; nazov: string; podnazov: string | null
-  zivo: boolean; pozadu_ms?: number; poloha_ms: number; trvanie_ms: number | null; posun_od_ms: number | null; posun_do_ms: number | null
+  zivo: boolean; pozadu_ms?: number; poloha_ms: number; /** pri pozastavení začiatok snímky, ktorú vidno */ snimka_od_ms: number | null; trvanie_ms: number | null; posun_od_ms: number | null; posun_do_ms: number | null
   stopy: StopaPrehravaca[]; titulky: TitulokPrehravaca[]; hlasitost: number; stlmene: boolean; pomer: 'povodny' | 'vyplnit' | '16:9' | '4:3'
   /** aspoň dve, inak prázdne */ kapitoly: { od_ms: number; nazov: string }[]
   /** úsek na preskočenie, keď ho kapitoly súboru pomenujú */ uvod: UsekDiela | null; zaver: UsekDiela | null

@@ -210,6 +210,45 @@ fn film_od_kliku_po_koniec() {
     assert!(zamok(&s.udalosti).iter().all(|u| u.starts_with(crate::STAV_PREHRAVACA)));
 }
 
+#[test]
+fn strih_po_snimkach() {
+    let s = Skuska::nova("strih");
+    let hlas = s.pusti(r#"{"druh":"stiahnute","id":7}"#);
+    hlas(hlasenie(Faza::Hra));
+    assert_eq!(s.stav("snimka_od_ms"), "null");
+    hlas(Stav { snimka_ns: Some(59_958_333_333), ..hlasenie(Faza::Pozastavene) });
+    assert_eq!(s.stav("snimka_od_ms"), "59958");
+    s.stalo_sa();
+    s.povedz(r#""urob":"krok","o":-1"#);
+    s.povedz(r#""urob":"usek","od_ms":1000,"do_ms":2500"#);
+    assert_eq!(s.stalo_sa(), ["Krok(-1)", "Usek(1000000000, 2500000000)"]);
+    // po konci je súbor zavretý, krok späť a úsek ho otvoria znova
+    for (urob, ma_byt) in [
+        (r#""urob":"krok","o":-1"#, ["pusti Subor od 3600000 zvuk 100", "Krok(-1)"]),
+        (
+            r#""urob":"usek","od_ms":1000,"do_ms":2500"#,
+            ["pusti Subor od 1000 zvuk 100", "Usek(1000000000, 2500000000)"],
+        ),
+    ] {
+        s.povedz(r#""urob":"zastavit""#);
+        // zastavenie tesne pred ďalším dielom o ňom nesmie zabudnúť
+        let hlas = s.pusti(r#"{"druh":"stiahnute","id":7}"#);
+        hlas(hlasenie(Faza::Hra));
+        hlas(hlasenie(Faza::Skoncene));
+        s.stalo_sa();
+        s.povedz(urob);
+        assert_eq!(s.stalo_sa(), ma_byt);
+        drop(s.hlasy.recv_timeout(Duration::from_secs(5)).unwrap());
+    }
+    // stanicu krok znova neotvorí
+    let hlas = s.pusti(r#"{"druh":"stanica","kluc":"s1"}"#);
+    hlas(hlasenie(Faza::Hra));
+    hlas(hlasenie(Faza::Skoncene));
+    s.stalo_sa();
+    s.povedz(r#""urob":"krok","o":-1"#);
+    assert_eq!(s.stalo_sa(), [""; 0]);
+}
+
 /// Desať staníc rýchlo po sebe: server dostane len prvú a tú, na ktorej človek ostal.
 #[test]
 fn prepinanie_stanic_server_nezatazi() {

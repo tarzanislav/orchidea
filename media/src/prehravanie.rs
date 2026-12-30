@@ -1004,6 +1004,20 @@ impl Prehravanie {
         VyberSnimky { zobraz: Some(id), vynechane: vynechane.iter().map(|&(_, id)| id).collect(), nahradena }
     }
 
+    /// Krok o snímku pri pozastavení (30. 12. 2026): najbližšia čakajúca snímka bez ohľadu na hodiny. Tie sa nemenia,
+    /// pred pokračovaním preto treba posun na jej čas. Neprijatú snímku vráti [`Prehravanie::vyber_neprijaty`].
+    pub fn krok_vpred(&mut self) -> VyberSnimky {
+        let Some(v) = self.video.as_mut().filter(|v| !v.cakajuce.is_empty()) else {
+            return VyberSnimky::default();
+        };
+        let (pts, id) = v.cakajuce.remove(0);
+        self.zobrazena_pts = Some(pts);
+        let prva_snimka = std::mem::replace(&mut self.prva_snimka, false);
+        let nahradena = v.zobrazena.replace(id);
+        self.zaloha = Some(ZalohaVyberu { zobraz: id, pts, nahradena, prva_snimka, sync: self.sync.clone() });
+        VyberSnimky { zobraz: Some(id), vynechane: Vec::new(), nahradena }
+    }
+
     /// Zobrazenie posledného výberu z [`Prehravanie::obnova`] sa **nepodarilo** (prepnutie zlyhalo, snímka nemá
     /// rámec displeja, alebo predošlé prepnutie ešte nie je dokončené): stav jadra sa vráti ako pred výberom –
     /// `zobraz` sa vráti medzi čakajúce snímky (systém ju ďalej drží a dostane ju znova), `nahradena` ostane
@@ -2171,6 +2185,29 @@ mod skusky {
             assert_eq!(po[0], prva, "{po:?}");
             assert!(po.windows(2).all(|w| w[1] == w[0] + 1), "{po:?}");
         }
+    }
+
+    /// Krok o snímku pri pozastavení: ďalšia čakajúca bez ohľadu na hodiny, neprijatá sa vráti.
+    #[test]
+    fn krok_vpred_v_pauze() {
+        let p = Prehravanie::otvor(Box::new(Umely::novy(false, true)), &hdmi(), &VolbyPrehravania::default())
+            .unwrap();
+        let mut s = Simulacia::nova(p);
+        s.bez(1.0, None);
+        s.p.pauza(s.t);
+        let cas = s.p.stav(s.t).cas_ns;
+        let posledna = s.obsah[s.zobrazene.last().unwrap()];
+        let caka = s.p.cakajucich_snimok();
+        assert!(caka > 1);
+        for n in 1..=caka as u32 {
+            let v = s.p.krok_vpred();
+            assert!(s.p.vyber_neprijaty(&v));
+            assert_eq!(s.p.krok_vpred(), v, "neprijatá príde znova");
+            assert_eq!(s.obsah[&v.zobraz.unwrap()], posledna + n);
+            assert!(v.nahradena.is_some() && v.vynechane.is_empty());
+        }
+        assert_eq!(s.p.krok_vpred(), VyberSnimky::default());
+        assert_eq!(s.p.stav(s.t).cas_ns, cas, "hodiny stoja");
     }
 
     /// **H118:** posun počas pauzy – hodiny z prvého bloku zvuku po posune stoja až do pokračovania (prehrávač berie

@@ -121,6 +121,7 @@ impl Beh {
         p.prikaz(Prikaz::Posun(ciel));
         cakaj(&p, 5, |s| s.faza == Faza::Pozastavene && s.pocty.zobrazenych == videl + 1)?;
         let _ = writeln!(zapis, "posun v pauze ukázal snímku po {} ms", od.elapsed().as_millis());
+        strih(&p, ciel, zapis)?;
         // obraz sa musí vrátiť, aj keď ho treba vytvoriť znova (reštart ovládača karty) – v pauze aj počas filmu
         for pauza in [true, false] {
             p.prikaz(Prikaz::Pozastav(pauza));
@@ -153,6 +154,29 @@ impl Beh {
         let _ = writeln!(zapis, "obraz: {}", s.obraz.map(|o| o.to_string()).unwrap_or_default());
         Ok(())
     }
+}
+
+/// Krok o snímku a prehratie úseku v pozastavenom filme s 25 snímkami za sekundu; nakoniec sa vráti na `ciel`.
+fn strih(p: &Program, ciel: i64, zapis: &mut String) -> Result<(), String> {
+    let mut snimka = teraz(p).snimka_ns.ok_or("pozastavený film nepovie, ktorú snímku ukazuje")?;
+    for o in [1, 1, -1, -1, -1, 1, 10] {
+        let (od, ma_byt) = (Instant::now(), snimka + i64::from(o) * 40 * MS);
+        p.prikaz(Prikaz::Krok(o));
+        let sedi = |s: &Stav| s.snimka_ns.is_some_and(|n| (n - ma_byt).abs() <= MS);
+        cakaj(p, 20, |s| s.faza == Faza::Pozastavene && sedi(s))?;
+        snimka = p.stav().snimka_ns.unwrap_or(ma_byt);
+        let _ = writeln!(zapis, "krok {o}: snímka {} ms, trval {} ms", snimka / MS, od.elapsed().as_millis());
+    }
+    let po = ciel + 2_000 * MS;
+    p.prikaz(Prikaz::Usek(ciel + 1_000 * MS, po));
+    cakaj(p, 20, |s| s.faza == Faza::Pozastavene && s.poloha_ns >= po)?;
+    let posledna = teraz(p).snimka_ns.unwrap_or(0);
+    let _ = writeln!(zapis, "úsek skončil na snímke {} ms, koniec {} ms", posledna / MS, po / MS);
+    if !(po - 41 * MS..po).contains(&posledna) {
+        return Err("úsek neskončil na svojej poslednej snímke".into());
+    }
+    p.prikaz(Prikaz::Posun(ciel));
+    cakaj(p, 20, |s| s.faza == Faza::Pozastavene && s.snimka_ns.is_some_and(|n| n < po - 1_000 * MS))
 }
 
 /// Čerstvý stav (prehrávač ho ohlási na požiadanie).

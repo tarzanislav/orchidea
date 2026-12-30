@@ -18,11 +18,11 @@ fn subor() -> Box<dyn Kontajner> {
 }
 
 /// Časy snímok, ktoré majú byť vidno: dva úseky po 40 ms.
-fn viditelne() -> Vec<i64> {
+pub(super) fn viditelne() -> Vec<i64> {
     (0..86).map(|n| 98 + n * 40).chain((0..62).map(|n| 3_627 + n * 40)).collect()
 }
 
-struct Tok {
+pub(super) struct Tok {
     priprava: PripravaV4l2,
     miesta: Miesta,
     /// snímky vonku: miesto sa uvoľní, keď ich slučka zahodí
@@ -147,7 +147,7 @@ impl Dekoder for Tok {
     }
 }
 
-fn pokus(trvanie: i64) -> Pokus<Tok> {
+pub(super) fn pokus(trvanie: i64) -> Pokus<Tok> {
     Pokus::s_vyrobou(Box::new(subor), vec![true; 3], None, move |ponahla, teraz, _| {
         Tok::novy(ponahla, teraz, trvanie)
     })
