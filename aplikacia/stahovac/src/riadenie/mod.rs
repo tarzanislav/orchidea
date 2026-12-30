@@ -18,6 +18,7 @@
 
 mod akcie;
 mod filmy;
+mod karty;
 mod most;
 pub mod pc;
 mod prave_bezi;
@@ -261,6 +262,7 @@ pub struct Riadenie {
     okno_kedy: std::time::Instant,
     /// tituly servera Kinovna a porovnanie s TV programom
     kinovna: crate::kinovna::Kinovna,
+    karty: crate::karty::Karty,
     stiahnute: crate::stiahnute::Stiahnute,
     /// úlohy radu, ktoré už v zozname Stiahnuté sú
     stiahnute_ulohy: std::collections::HashSet<u64>,
@@ -411,6 +413,13 @@ impl Riadenie {
         let token_sluzby = (p.tajne.nacitaj)(&p.priecinok, crate::tajne::TOKEN_SLUZBY);
         let token_tmdb = (p.tajne.nacitaj)(&p.priecinok, crate::tajne::TOKEN_TMDB);
         rad.nastav_kniznicu(nastavenia.nazvoslovie, token_tmdb.clone());
+        let karty = crate::karty::Karty::nove(
+            &pamat,
+            token_tmdb.clone(),
+            p.hodiny,
+            std::sync::Arc::new(crate::tmdb::prenos_siete),
+            zobud.clone(),
+        );
         let obrazovka = match &p.ucet {
             Some(u) => {
                 pracovnik.poziadaj(Poziadavka::Over(u.clone()));
@@ -492,6 +501,7 @@ impl Riadenie {
             stiahnute_ulohy: std::collections::HashSet::new(),
             stiahnute_prehladane: false,
             kinovna,
+            karty,
             v_kinovni: crate::kinovna::Hladac::default(),
             stav_vecernice_kedy: None,
             priecinok: p.priecinok,
@@ -789,6 +799,7 @@ impl Riadenie {
             self.zmena = true;
         }
         self.zmena |= self.kinovna.vezmi_zmenu();
+        self.zmena |= self.karty.vezmi_zmenu();
         self.dopln_stiahnute();
         self.zmena |= self.stiahnute.vezmi_zmenu();
         self.zmena

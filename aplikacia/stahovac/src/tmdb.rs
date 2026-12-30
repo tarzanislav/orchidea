@@ -132,7 +132,7 @@ pub fn rozober_hladanie(telo: &str, serial: bool, nazov: &str, rok: Option<u32>)
     najdeny.cloned()
 }
 
-fn kluc_pamate(t: &TitulKniznice) -> String {
+pub(crate) fn kluc_pamate(t: &TitulKniznice) -> String {
     let druh = if t.serial() { "tv" } else { "movie" };
     match t.tmdb {
         Some(id) => format!("{druh}:{id}"),

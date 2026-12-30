@@ -376,6 +376,7 @@ impl Riadenie {
             self.sluzba_overena = None;
         } else {
             self.token_tmdb = hodnota.clone();
+            self.karty.nastav_token(hodnota.clone());
             self.rad.nastav_kniznicu(self.nastavenia.nazvoslovie, hodnota);
         }
     }

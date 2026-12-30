@@ -377,6 +377,15 @@ fn obrazky_sa_pytaju_raz() {
     }
     let kolko = |c: &str| s.server.zaznam.lock().unwrap().iter().filter(|p| p.cesta == c).count();
     assert_eq!((kolko("/plagat.png"), kolko("/nie-je.png"), kolko("/pozadie.png")), (1, 1, 1));
+
+    // karta vo fronte bez kľúča TMDB: čo o filme vie zoznam zo servera, s tým istým plagátom
+    s.ok(r#"{"prikaz":"vod_stiahni","kluc":"f1"}"#);
+    let o = s.ok(r#"{"prikaz":"stahovanie"}"#);
+    let k = pole(&o, "navrh")[0].kluc("karta").unwrap().clone();
+    assert!(cislo(&k, "rok") == Some(2001) && ano(&k, "plagat"), "{}", k.zapis());
+    let o = s.ok(r#"{"prikaz":"karty_obrazky","kluce":["vod:film:1","vod:film:2"]}"#);
+    assert!(text(&o, "vod:film:1").starts_with("data:image/png"), "{}", o.zapis());
+    assert_eq!(kolko("/plagat.png"), 1);
     let _ = std::fs::remove_dir_all(&s.d);
 }
 

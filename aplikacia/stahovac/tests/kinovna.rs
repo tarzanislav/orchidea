@@ -171,6 +171,7 @@ fn od_sparovania_po_znacky() {
     );
     let front = ok(&mut r, r#"{"prikaz":"stahovanie"}"#).kluc("navrh").unwrap().zapis();
     assert!(front.contains(r#""kinovna":"film""#), "{front}");
+    assert!(front.contains(r#""karta":{"rok":"#), "údaje z programu staníc: {front}");
 
     // vypínače
     ok(&mut r, r#"{"prikaz":"nastav","kluc":"kinovna_serialy","hodnota":"false"}"#);

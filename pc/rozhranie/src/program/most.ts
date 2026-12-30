@@ -33,7 +33,9 @@ export interface Stopa { id: number; druh: 'obraz' | 'zvuk' | 'titulky' | 'ine';
   /** „vzdy“ = na tejto stanici sa vynecháva vždy, „opis“ = zvukový opis podľa Nastavení, „da“ = dá sa tak nastaviť */
   vynechat: 'vzdy' | 'opis' | 'da' | null }
 export interface Co { nazov: string; stanica: string | null; od: number | null; dlzka_s: number | null }
-export interface Polozka { kluc: string; polozka: Co; stav: 'zistuje' | 'hotovo' | 'chyba' | 'odlozene'; sprava: string | null; stopy: Stopa[]; kinovna: VKinovni }
+export interface Polozka { kluc: string; polozka: Co; stav: 'zistuje' | 'hotovo' | 'chyba' | 'odlozene'; sprava: string | null; stopy: Stopa[]; kinovna: VKinovni; karta: KartaTitulu }
+/** Čo o titule vie TMDB, program staníc alebo zoznam filmov; `plagat` = obrázok dá príkaz `karty_obrazky`. */
+export interface KartaTitulu { rok: number | null; zanre: string[]; krajiny: string[]; minut: number | null; hodnotenie: number | null; popis: string | null; plagat: boolean }
 export interface Uloha { id: number; polozka: Co; stav: 'caka' | 'bezi' | 'pozastavena' | 'hotova' | 'chyba'; chyba: string | null; podiel: number | null; bajtov: number; bajtov_s: number; subor: string | null; trvanie_s: number | null; zvuk: string[] | null; titulky: string[] | null; stopy: Stopa[] }
 /** Súbor v záložke Stiahnuté; časy `od`, `kedy` v sekundách. */
 export interface StiahnutySubor {

@@ -212,7 +212,7 @@ fn mena(t: Option<&str>) -> Json {
 }
 
 /// TMDB má každý obrázok vo viacerých veľkostiach; stačí tá, ktorá sa zmestí na obrazovku.
-fn primerany_obrazok(adresa: &str, velkost: &str) -> String {
+pub(super) fn primerany_obrazok(adresa: &str, velkost: &str) -> String {
     const TMDB: &str = "image.tmdb.org/t/p/";
     let Some((zaciatok, zvysok)) = adresa.split_once(TMDB) else { return adresa.into() };
     match zvysok.split_once('/') {

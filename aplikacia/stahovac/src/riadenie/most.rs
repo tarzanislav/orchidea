@@ -200,6 +200,10 @@ impl Riadenie {
                 Ok(Json::Null)
             }
             "stahovanie" => Ok(self.most_stahovanie()),
+            "karty_obrazky" => {
+                let kluce = j.kluc("kluce").map(Json::prvky).unwrap_or_default();
+                Ok(self.obrazky_kariet(&kluce.into_iter().filter_map(Json::text).collect::<Vec<_>>()))
+            }
             "stiahnute" => Ok(self.most_stiahnute()),
             "strih" => {
                 let id = j.kluc("id").and_then(Json::cele).ok_or("chýba číslo súboru")?;
@@ -649,18 +653,15 @@ impl Riadenie {
     fn most_front(&mut self) -> Json {
         let zapnute = self.nastavenia.kinovna();
         self.v_kinovni.obnov(&self.kinovna.stav());
-        let v_kinovni: Vec<Option<&str>> = self
-            .navrh
-            .iter()
-            .map(|p| match &p.zaznam.zdroj {
-                Zdroj::Archiv { stream_id, zaciatok, .. } => self
-                    .program_tv
-                    .get(&format!("x{stream_id}"))
-                    .and_then(|v| v.iter().find(|r| r.od == *zaciatok))
-                    .and_then(|r| self.v_kinovni.najdi(r, zapnute))
-                    .map(slovo_kinovny),
-                _ => None,
+        let karty: Vec<_> = self.navrh.iter().map(|p| self.karta_polozky(&p.zaznam)).collect();
+        let relacie: Vec<_> = (self.navrh.iter().zip(&karty))
+            .map(|(p, k)| {
+                let program = self.relacia_polozky(&p.zaznam.zdroj).cloned();
+                program.into_iter().chain(crate::tituly::ako_relacia(&k.titul)).collect::<Vec<_>>()
             })
+            .collect();
+        let v_kinovni: Vec<Option<&str>> = (relacie.iter())
+            .map(|v| v.iter().find_map(|r| self.v_kinovni.najdi(r, zapnute)).map(slovo_kinovny))
             .collect();
         let v = self.navrh.iter().enumerate().map(|(i, p)| {
             let kluc = p.zaznam.kluc();
@@ -685,6 +686,7 @@ impl Riadenie {
                     }),
                 ),
                 ("kinovna", volitelny(v_kinovni[i])),
+                ("karta", karty[i].json()),
             ])
         });
         Json::Pole(v.collect())
