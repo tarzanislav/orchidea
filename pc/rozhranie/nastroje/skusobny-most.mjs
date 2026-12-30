@@ -1,12 +1,13 @@
 /* Náhrada programu na skúšanie obrazoviek: odpovedá na príkazy mosta vymyslenými údajmi. Nič nesťahuje; prehrávač len hlási stav, akoby hral
  * (opis je v pc/prehravanie/ROZHRANIE.md), obraz pod stránkou nie je.
- * npm run program && node nastroje/skusobny-most.mjs [port] [navrh] [vela] [bez] [skuska]   →   http://127.0.0.1:8099/program.html
+ * npm run program && node nastroje/skusobny-most.mjs [port] [navrh] [vela] [bez] [bezkn] [skuska]   →   http://127.0.0.1:8099/program.html
  * `navrh` = filmy a seriály tie isté ako v klikacom návrhu, aby sa obrazovky dali porovnať, a v TV programe relácie z návrhu o 20:24; inak je titulov päťtisíc.
- * `vela` = 3000 staníc ako v skutočnom účte, `bez` = bez IPTV, `skuska` = štítok skúšobné údaje. */
+ * `vela` = 3000 staníc ako v skutočnom účte, `bez` = bez IPTV, `bezkn` = bez Kinovny (skusobna-kinovna.mjs), `skuska` = štítok skúšobné údaje. */
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join, normalize } from 'node:path'
 import { createServer as vite } from 'vite'
+import { kinovna } from './skusobna-kinovna.mjs'
 /* Stanice sú tie isté ako v klikacom návrhu, aby sa obrazovky dali porovnať vedľa seba. */
 const v = await vite({ configFile: false, root: new URL('..', import.meta.url).pathname, server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true }, appType: 'custom', logLevel: 'error' })
 const U = await v.ssrLoadModule('/src/lib/udaje.ts'), { stanice: STANICE } = U, { kresli } = await v.ssrLoadModule('/src/lib/scena.ts')
@@ -57,6 +58,7 @@ const STRIH = {
   zrus: (x) => { x.strih = 'nic' }, inak: (x) => { x.strih = 'nic'; x.novy_ms = null }, dobre: (x) => Object.assign(x, { strih: 'nic', orezany: true, trvanie_ms: x.novy_ms, novy_ms: null }), odober: (x) => { SUBORY = SUBORY.filter((y) => y !== x) }, ukaz: () => null,
 }
 function dieloH(co) {
+  if (co.druh.startsWith('kn_')) return KN.dielo(co)
   if (co.druh === 'stanica') { const s = STANICE.find((x) => x.id === co.kluc), r = denStanice(co.kluc, 0).find((x) => x.od <= teraz() && x.do > teraz()); return { nazov: s.nazov, podnazov: r?.nazov ?? null, zivo: true, stopy: STOPYH(false) } }
   if (co.druh === 'relacia') { const r = najdiRelaciu(co.stanica, co.od), z = co.od - 300, k = Math.min(teraz(), co.do + 600); return { nazov: r.nazov, podnazov: STANICE.find((x) => x.id === co.stanica).nazov, trvanie_ms: (k - z) * 1000, relacia: { od_ms: 300000, do_ms: (co.do - z) * 1000 }, od: 300000, stopy: STOPYH(true) } }
   if (co.druh === 'film') { const { t } = najdi(co.kluc), ms = (t.x ? minuty(t.x.dlzka) : 5400) * 1000; return { nazov: t.nazov, podnazov: t.rok && String(t.rok), trvanie_ms: ms, od: (t.rozpozerane ?? 0) * ms, stopy: STOPYH(true), kapitoly: [[0, 'Úvod'], [0.17, 'Volanie z hmly'], [0.41, 'Príliv'], [0.66, 'Druhý breh'], [0.88, 'Ráno']].map(([x, nazov]) => ({ od_ms: x * ms, nazov })) } }
@@ -82,9 +84,10 @@ const PREHRAVAC = {
   /* len pre skúšky: nastaví ľubovoľné pole stavu */ skuska: ({ z }) => zmenH(z),
 }
 const svg = (k, w, h) => { const o = Math.floor(nahoda([...k].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) >>> 0) * 360); return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}"><rect width="${w}" height="${h}" fill="hsl(${o} 45% 38%)"/><circle cx="${w * 0.6}" cy="${h * 0.35}" r="${w * 0.2}" fill="hsl(${(o + 50) % 360} 70% 66%)"/><path d="M0 ${h * 0.75}L${w * 0.4} ${h * 0.5} ${w * 0.7} ${h * 0.72} ${w} ${h * 0.58}V${h}H0z" fill="hsl(${o} 50% 18%)"/></svg>`) }
+const KN = kinovna({ U, NAVRH, A, B, C, nahoda, cisty, kresli, svg, minuty, zmena, stopy: STOPYH })
 const bezKat = ({ kat, x, p, ...t }) => t
 const obrazok = (k, w, h) => { const { t } = najdi(k.replace('p', '')); return t.x ? 'data:image/svg+xml,' + encodeURIComponent(kresli(t.x.scena, t.x.paleta, k.includes('.') ? +k.split('.')[2] + 4 : 3).replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ')) : svg(k, w, h) }
-const NAST = { titulky_velkost: 100, dalsi_sam: true, titulky_kedy: 'auto', priecinok: 'D:\\Filmy', predstih_min: 5, presah_min: 10, jazyky: 'slk, ces', len_moje_zvuk: true, len_moje_titulky: true, zvukovy_opis: false, vynechane: [], tempo: 0, kapitoly: true, nazvoslovie: 0, tmdb: false, histra: false, histra_stav: '', kinovna: { server: null, sparovana: false, kod: null, sprava: null, nacitava: false, filmov: 0, serialov: 0 }, kinovna_filmy: true, kinovna_serialy: true, odporucania: false, stlmit_pozrete: false, vymena: null }
+const NAST = { titulky_velkost: 100, dalsi_sam: true, titulky_kedy: 'auto', priecinok: 'D:\\Filmy', predstih_min: 5, presah_min: 10, jazyky: 'slk, ces', len_moje_zvuk: true, len_moje_titulky: true, zvukovy_opis: false, vynechane: [], tempo: 0, kapitoly: true, nazvoslovie: 0, tmdb: false, histra: false, histra_stav: '', get kinovna() { return KN.stav() }, kinovna_filmy: true, kinovna_serialy: true, odporucania: false, stlmit_pozrete: false, vymena: null }
 const STOPY = () => [{ id: 1, druh: 'zvuk', meno: 'čeština', podrobnosti: 'AC-3 5.1', zapisatelna: true, dovod: null, oznacena: true, vynechat: null }, { id: 2, druh: 'titulky', meno: 'slovenčina', podrobnosti: '', zapisatelna: true, dovod: null, oznacena: true, vynechat: null }]
 /* TV program: relácie z návrhu; bez `navrh` celý deň dokola podľa skutočných hodín. */
 const zname = new Set(), pozriet = new Set(NAVRH ? [['orbis', 1140], ['luna', 1235], ['dunaj', 1275]].map(([s, m]) => `${s}|${POLNOC + m * 60}`) : []), nacitane = new Set(), oznacene = new Map(), SLOVA = { film: 'film', serial: 'seriál', sprava: 'spravodajstvo', sport: 'šport', deti: 'pre deti', dokument: 'dokument', zabava: 'zábava' }
@@ -97,9 +100,10 @@ const denStanice = (kluc, den) => {
 const najdiRelaciu = (kluc, od) => [-2, -1, 0, 1, 2].flatMap((d) => denStanice(kluc, d)).find((r) => r.od === od) ?? { nazov: 'Relácia', od, do: od + 3600 }
 const tip = (id, preco) => id.map((kluc, i) => ({ kluc, stanica: STANICE.find((s) => s.id === kluc).nazov, den: 0, preco: preco[i % preco.length], chod: null, relacia: denStanice(kluc, 0).filter((r) => r.do > teraz())[i % 2] })).filter((x) => x.relacia)
 const P = {
+  ...KN.prikazy,
   prehravac: ({ urob, ...v }) => { if (!urob) return stavH(); if (!PREHRAVAC[urob]) throw new Error(`Skúšobný prehrávač nevie ${urob}`); return PREHRAVAC[urob](v) ?? null },
   nastav: ({ kluc, hodnota }) => { NAST[kluc] = kluc === 'titulky_velkost' ? +hodnota : hodnota; zmena(); return NAST },
-  stav: () => ({ teraz: teraz(), pasmo_min: 60, ucet: !process.argv.includes('bez'), server: 'skuska', prihlasit: false, overuje: false, stanice: true, v_rade: ulohy.length, navrh: front.length, verzia: 'skúšobný most', moje_stanice: MOJE.join(), stranky: 0, stranky_nejdu: false, stlmit_pozrete: false, bez_spojenia: false, dalsi_sam: true, titulky_velkost: NAST.titulky_velkost, testovaci: false, zhliadnutie: pozriet.size, vod: true, skuska: process.argv.includes('skuska') }),
+  stav: () => ({ teraz: teraz(), pasmo_min: 60, ucet: !process.argv.includes('bez'), server: 'skuska', prihlasit: false, overuje: false, stanice: true, v_rade: ulohy.length, navrh: front.length, verzia: 'skúšobný most', moje_stanice: MOJE.join(), stranky: 0, stranky_nejdu: false, stlmit_pozrete: false, bez_spojenia: false, dalsi_sam: true, titulky_velkost: NAST.titulky_velkost, testovaci: false, zhliadnutie: pozriet.size, vod: true, kinovna: KN.stav().sparovana, skuska: process.argv.includes('skuska') }),
   stanice: () => ({ kategorie: [...new Set(STANICE.map((s) => s.skupina))].map((m) => ({ id: m, meno: m })), stanice: STANICE.map((s, i) => ({ kluc: s.id, meno: s.nazov, cislo: i + 1, archiv: s.archiv ?? 0, kategoria: s.skupina, logo: false, oblubena: MOJE.includes(s.id), poradie: MOJE.includes(s.id) ? MOJE.indexOf(s.id) : null })) }),
   oblubena: ({ stanica }) => { if (MOJE.includes(stanica)) MOJE.splice(MOJE.indexOf(stanica), 1); else MOJE.push(stanica); zmena(); return null },
   program: ({ stanice, den }) => { const nove = stanice.filter((k) => !nacitane.has(k)); if (nove.length) setTimeout(() => { for (const k of nove) nacitane.add(k); zmena() }, NAVRH ? 0 : 250); return { dnes: 0, den, teraz: teraz(), stanice: stanice.map((kluc) => ({ kluc, chyba: false, relacie: nacitane.has(kluc) ? denStanice(kluc, den) : null })) } },
@@ -136,7 +140,7 @@ createServer(async (q, o) => {
     let t = ''; for await (const c of q) t += c
     const daj = (v) => { o.setHeader('content-type', 'application/json'); o.end(JSON.stringify(v)) }
     if (cesta === '/udalost') { if (udalosti.length) return daj(udalosti.splice(0)); const c = setTimeout(() => daj([]), 20000); cakajuci.push((u) => { clearTimeout(c); daj(u) }); return }
-    try { const { prikaz, ...v } = JSON.parse(t); if (!P[prikaz]) throw new Error(`Skúšobný most nepozná príkaz ${prikaz}`); const r = P[prikaz](v); await new Promise((f) => setTimeout(f, prikaz.startsWith('vod_') || prikaz === 'plagaty' ? 60 : 0)); daj({ ok: r }) } catch (e) { daj({ chyba: e.message }) }
+    try { const { prikaz, ...v } = JSON.parse(t); if (!P[prikaz]) throw new Error(`Skúšobný most nepozná príkaz ${prikaz}`); const r = P[prikaz](v); await new Promise((f) => setTimeout(f, /^(vod_|kn_|plagaty)/.test(prikaz) ? 60 : 0)); daj({ ok: r }) } catch (e) { daj({ chyba: e.message }) }
     return
   }
   try { const s = await readFile(join(KOREN, cesta === '/' ? 'program.html' : cesta)); o.setHeader('content-type', TYPY[extname(cesta)] ?? 'text/html'); o.end(s) } catch { o.statusCode = 404; o.end() }
