@@ -105,6 +105,18 @@ fn dekoduj(t: &str) -> String {
 
 impl Server {
     pub fn spusti(obsluha: impl Fn(&Poziadavka, usize) -> Odpoved + Send + Sync + 'static) -> Server {
+        Server::novy(obsluha, 50)
+    }
+
+    /// Server, pri ktorom na počte súbežných spojení nezáleží; na koniec predošlého nečaká.
+    pub fn viac_spojeni(obsluha: impl Fn(&Poziadavka, usize) -> Odpoved + Send + Sync + 'static) -> Server {
+        Server::novy(obsluha, 0)
+    }
+
+    fn novy(
+        obsluha: impl Fn(&Poziadavka, usize) -> Odpoved + Send + Sync + 'static,
+        cakanie: usize,
+    ) -> Server {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let zaznam = Arc::new(Mutex::new(Vec::new()));
@@ -113,14 +125,14 @@ impl Server {
         let obsluha: Arc<Obsluha> = Arc::new(obsluha);
         let (z, n, nn) = (zaznam.clone(), naraz.clone(), naraz_najviac.clone());
         let prudov_najviac = Arc::new(AtomicUsize::new(0));
-        let prudy = Prudy { teraz: Arc::default(), najviac: prudov_najviac.clone() };
+        let prudy = Prudy { teraz: Arc::default(), najviac: prudov_najviac.clone(), cakanie };
         std::thread::spawn(move || {
             for s in l.incoming() {
                 let Ok(s) = s else { continue };
                 let (z, n, nn, o) = (z.clone(), n.clone(), nn.clone(), obsluha.clone());
                 // predošlé spojenie, ktoré klient práve zavrel, chvíľu počká na koniec (inak by sa rátalo
                 // ako súbežné); spojenie, ktoré klient drží otvorené, ostane otvorené aj po čakaní
-                for _ in 0..50 {
+                for _ in 0..cakanie {
                     if n.load(Ordering::SeqCst) == 0 {
                         break;
                     }
@@ -148,12 +160,13 @@ impl Server {
 struct Prudy {
     teraz: Arc<AtomicUsize>,
     najviac: Arc<AtomicUsize>,
+    cakanie: usize,
 }
 
 impl Prudy {
     fn zacni(&self) {
         // ako pri spojeniach: predošlý prúd, ktorý klient práve zavrel, má chvíľu na koniec
-        for _ in 0..50 {
+        for _ in 0..self.cakanie {
             if self.teraz.load(Ordering::SeqCst) == 0 {
                 break;
             }

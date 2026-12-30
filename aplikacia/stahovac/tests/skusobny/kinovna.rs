@@ -311,7 +311,11 @@ impl Svet {
             ["hls", ..] => {
                 let telo = vysielanie::hls(c, None).map(|t| match String::from_utf8(t) {
                     Ok(t) if t.starts_with("#EXTM3U") => {
-                        (t.replace("\n/hls/", "\n/api/v1/hls/x/") + "#EXT-X-ENDLIST\n").into_bytes()
+                        {
+                            // server ešte prekladá: zoznam rastie a koniec nemá
+                            let t = t.replace("\n/hls/", "\n/api/v1/hls/x/");
+                            t.replacen('\n', "\n#EXT-X-PLAYLIST-TYPE:EVENT\n", 1).into_bytes()
+                        }
                     }
                     Ok(t) => t.into_bytes(),
                     Err(e) => e.into_bytes(),
@@ -415,7 +419,7 @@ impl Kinovna {
     pub fn spusti(filmov: usize, serialov: usize) -> Kinovna {
         let svet = Arc::new(Mutex::new(Svet { filmov, serialov, ..Svet::default() }));
         let (s, naraz) = (svet.clone(), AtomicUsize::new(0));
-        let server = Server::spusti(move |p, _| {
+        let server = Server::viac_spojeni(move |p, _| {
             let obrazok = p.cesta.contains("/images/");
             if obrazok {
                 let teraz = naraz.fetch_add(1, Ordering::SeqCst) + 1;

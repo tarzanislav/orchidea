@@ -188,6 +188,8 @@ pub struct VolbyHls {
     /// adresám segmentov bez otázky pridať otázku adresy zoznamu (podpis) – \[H\] S3
     pub doplnit_otazku: bool,
     pub posun_mimo: Option<PosunMimo>,
+    /// H490: rastúci zoznam začať prvým segmentom, nie pri konci – server pripravil prúd od miesta, ktoré sa vypýtalo
+    pub od_prveho: bool,
     /// H52: koľkokrát stiahnuť znova prerušené telo zoznamu alebo segmentu
     pub opakovani: u32,
     /// H52: odstup pred prvým opakovaním (ďalšie dvojnásobné, najviac 8-násobok)
@@ -321,6 +323,7 @@ impl Default for VolbyHls {
             cakanie_na_segment: Duration::from_secs(60),
             doplnit_otazku: false,
             posun_mimo: None,
+            od_prveho: false,
             opakovani: 4,
             prvy_odstup: Duration::from_millis(500),
             zivy_bez_konca: true,
@@ -2256,7 +2259,9 @@ impl KontajnerHls {
                 Hls::Hlavny(_) => return Err(Chyba::PoskodeneData("HLS: zoznam sa zmenil na hlavný".into())),
             }
         }
+        let zaciatok = volby.od_prveho.then(|| zoznam.segmenty.first().map(|s| s.cislo)).flatten();
         let prvy = od
+            .or(zaciatok)
             .filter(|&c| Podavac::segment(&zoznam, c).is_some())
             .or_else(|| zoznam.segmenty.get(zoznam.prvy_segment()).map(|s| s.cislo))
             .ok_or_else(|| Chyba::Chybajuce("HLS: zoznam nemá segmenty".into()))?;

@@ -30,8 +30,13 @@ const DALEKO_NS: i64 = 15_000 * MS;
 /// Nová adresa sa po neúspechu skúša najskôr po tomto čase.
 const ADRESA_ZNOVA: Duration = Duration::from_secs(5);
 
+/// Keď človek skáče po filme rýchlo za sebou, plán sa pýta až pre miesto, na ktorom ostane.
+const SKACE: Duration = Duration::from_secs(2);
+const USTALENIE: Duration = Duration::from_millis(300);
+
 /// HLS sa presúva inam.
 enum Presun {
+    Ustaluje(Instant),
     Plan(Receiver<Vysledok>),
     Otvara(Box<OtvorenyPlan>, Box<Prehratelne>),
 }
@@ -63,6 +68,7 @@ pub(super) struct Prud {
     cas_ns: i64,
     zacate: bool,
     presun: Option<(Presun, i64)>,
+    presunute: Option<Instant>,
     /// po posune ešte neprišiel paket: chyba znamená, že prúd tam nesiaha
     po_posune: Option<i64>,
     ovladanie: Option<Ovladanie>,
@@ -112,6 +118,7 @@ impl Prud {
             cas_ns: 0,
             zacate: false,
             presun: None,
+            presunute: None,
             po_posune: None,
             ovladanie: None,
             adresa: None,
@@ -211,9 +218,14 @@ impl Prud {
     /// Server začne HLS pripravovať od iného miesta.
     fn presun_na(&mut self, ciel_ns: i64) {
         self.spojka.koniec_prudu(self.prud_servera.take());
+        let skace = self.presunute.replace(Instant::now()).is_some_and(|p| p.elapsed() < SKACE);
+        let p = if skace { Presun::Ustaluje(Instant::now()) } else { self.plan_od(ciel_ns) };
+        (self.presun, self.po_posune) = (Some((p, ciel_ns)), None);
+    }
+
+    fn plan_od(&self, ciel_ns: i64) -> Presun {
         let od = u64::try_from(ciel_ns / MS).unwrap_or(0);
-        let rx = self.spojka.vypytaj(&self.z, self.zvuk, Some(od));
-        (self.presun, self.po_posune) = (Some((Presun::Plan(rx), ciel_ns)), None);
+        Presun::Plan(self.spojka.vypytaj(&self.z, self.zvuk, Some(od)))
     }
 
     /// Posunie presun ďalej; `true` = ešte sa čaká.
@@ -221,6 +233,8 @@ impl Prud {
         let chyba = |t: String| Chyba::VstupVystup(format!("sieť: {t}"));
         let Some((p, ciel)) = self.presun.take() else { return Ok(false) };
         let dalej = match p {
+            Presun::Ustaluje(od) if od.elapsed() < USTALENIE => Presun::Ustaluje(od),
+            Presun::Ustaluje(_) => self.plan_od(ciel),
             Presun::Plan(rx) => match rx.try_recv() {
                 Err(TryRecvError::Empty) => Presun::Plan(rx),
                 Ok(Ok(p)) => {

@@ -161,8 +161,19 @@ fn hls_a_skok_inam() {
     let (_, cas) = citaj(&mut *k, |i, _, _| i == 0);
     assert!((2_998 * S..=3_001 * S).contains(&cas), "{cas}");
     assert_eq!(planov(&s), 3);
-    let od = s.k.svet().planov[2].kluc("start_ms").and_then(Json::cele);
-    assert_eq!(od, Some(3_000_000));
+    let od = |n: usize| s.k.svet().planov[n].kluc("start_ms").and_then(Json::cele);
+    assert_eq!(od(2), Some(3_000_000));
+    // človek skáče dopredu desaťkrát za sebou: server pripraví len miesto, na ktorom ostal
+    for n in 1..=10 {
+        k.posun((3_000 + n * 60) * S, Posun::Presny).unwrap();
+        for _ in 0..5 {
+            let _ = k.dalsi_paket().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let (_, cas) = citaj(&mut *k, |i, _, _| i == 0);
+    assert!((3_598 * S..=3_601 * S).contains(&cas), "{cas}");
+    assert_eq!((planov(&s), od(3)), (4, Some(3_600_000)));
     drop(k);
     drop(d);
     let ukoncene = || {
@@ -171,10 +182,10 @@ fn hls_a_skok_inam() {
         v.sort();
         v
     };
-    s.cakaj_server("koniec prúdov", |_| ukoncene().len() == 3);
+    s.cakaj_server("koniec prúdov", |_| ukoncene().len() == 4);
     assert_eq!(
         ukoncene(),
-        ["/api/v1/hls/r1", "/api/v1/hls/r2", "/api/v1/hls/r3"],
+        ["/api/v1/hls/r1", "/api/v1/hls/r2", "/api/v1/hls/r3", "/api/v1/hls/r4"],
         "server nič nepripravuje nadarmo"
     );
     s.uprac();

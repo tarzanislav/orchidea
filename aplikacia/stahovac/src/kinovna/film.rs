@@ -500,7 +500,15 @@ fn priamo(p: &Prehratelne, zvuk: u32) -> bool {
 
 fn otvor_prud(p: &Prehratelne) -> Result<lyra_prud::s3::OtvorenyPlan, String> {
     let u = UlohaS3::z_planu(&p.plan, &p.adresa).map_err(|e| e.to_string())?;
-    let hls = VolbyHls { cakanie_na_segment: CAKANIE_NA_USEK, ..VolbyHls::default() };
+    let hls = VolbyHls {
+        cakanie_na_segment: CAKANIE_NA_USEK,
+        // miesto, ktoré server ešte nepripravil: na nový plán od neho sa čaká kratšie než na dorastenie zoznamu
+        posun_mimo: Some(Arc::new(|_| {
+            Err(orchidea_jadro::Chyba::VstupVystup("HLS: mimo pripravenej časti".into()))
+        })),
+        od_prveho: true,
+        ..VolbyHls::default()
+    };
     otvor_ulohu(&u, overenie(&u.adresa), VolbyVlakna::default(), hls).map_err(|e| e.to_string())
 }
 

@@ -36,6 +36,11 @@ impl<T> Udaj<T> {
         *self = Udaj { hodnota: Some(hodnota), kedy, nacitava: false, chyba: None };
     }
 
+    /// Uložená odpoveď, ktorá už neplatí: ukáže sa, ale na novú sa ešte čaká.
+    pub fn stara(&mut self, hodnota: T, kedy: i64) {
+        *self = Udaj { hodnota: Some(hodnota), kedy, nacitava: true, chyba: None };
+    }
+
     pub fn neprisla(&mut self, chyba: String) {
         (self.nacitava, self.chyba) = (false, Some(chyba));
     }

@@ -19,7 +19,6 @@ fn dopozeraj(d: &Dielo) {
     let Zdroj::Siet(otvor) = &d.zdroj else { panic!("má byť zo siete") };
     let mut k = otvor(None).unwrap();
     assert!(k.dalsi_paket().unwrap().is_some());
-    // kým je film otvorený, skúšobný server na každé ďalšie spojenie chvíľu čaká
     drop(k);
     let mut kde = d.od_ms;
     while kde + 50_000 < DLZKA_MS {

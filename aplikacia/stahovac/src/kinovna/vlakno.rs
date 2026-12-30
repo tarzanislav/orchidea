@@ -1,7 +1,7 @@
 //! **Vlákno Kinovny:** jediný klient servera v programe. Povely vybavuje po jednom, najprv to, na čo človek čaká; keď
 //! nič nečaká, urobí najviac jeden krok zoznamu titulov a inak spí.
 
-use super::karta::{Co, Znacka};
+use super::karta::{Co, Udaj, Znacka};
 use super::obrazky::{Obrazky, Pristup};
 use super::pamat::{self, Pamat};
 use super::strazca::{PrenosSoStrazcom, Strazca};
@@ -53,6 +53,24 @@ pub struct Prehratelne {
 impl std::fmt::Debug for Prehratelne {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Prehratelne({}, titulkov {})", self.plan.metoda.text(), self.titulky.len())
+    }
+}
+
+/// Odkiaľ odpoveď je.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Odkial {
+    Server,
+    Disk,
+    /// uložená odpoveď, ktorej platnosť prešla; po nej príde nová zo servera
+    StaryDisk,
+}
+
+impl Odkial {
+    fn zapis<T>(self, u: &mut Udaj<T>, hodnota: T, kedy: i64) {
+        match self {
+            Odkial::StaryDisk => u.stara(hodnota, kedy),
+            _ => u.prisla(hodnota, kedy),
+        }
     }
 }
 
@@ -550,7 +568,8 @@ impl Vlakno {
             && let Some((kedy, j)) = self.pamat.nacitaj(druh, id)
         {
             let platne = (0..co.plati_s()).contains(&(teraz - kedy));
-            if self.prevezmi(co, &j.zapis(), kedy, true).is_ok() && platne {
+            let kde = if platne { Odkial::Disk } else { Odkial::StaryDisk };
+            if self.prevezmi(co, &j.zapis(), kedy, kde).is_ok() && platne {
                 return;
             }
         }
@@ -576,7 +595,7 @@ impl Vlakno {
         };
         let r = r.and_then(|b| {
             let text = String::from_utf8(b).map_err(|_| Chyba::Odpoved("odpoveď nie je text".into()))?;
-            self.prevezmi(co, &text, teraz, false)?;
+            self.prevezmi(co, &text, teraz, Odkial::Server)?;
             Ok(text)
         });
         match r {
@@ -590,7 +609,8 @@ impl Vlakno {
     }
 
     /// Rozloží odpoveď a dá ju karte.
-    fn prevezmi(&mut self, co: &Co, telo: &str, kedy: i64, ulozene: bool) -> Result<(), Chyba> {
+    fn prevezmi(&mut self, co: &Co, telo: &str, kedy: i64, kde: Odkial) -> Result<(), Chyba> {
+        let ulozene = kde != Odkial::Server;
         match co {
             Co::Prehlad => {
                 let d = rozober_domov(telo.as_bytes())?;
@@ -606,20 +626,22 @@ impl Vlakno {
                     if !ulozene {
                         s.karta.hrane.clear();
                     }
-                    s.karta.prehlad.prisla(ids, kedy);
+                    kde.zapis(&mut s.karta.prehlad, ids, kedy);
                 });
             }
             Co::Podrobnosti(id) => {
                 let d = rozober_detail(telo.as_bytes())?;
                 self.pridaj(vec![d.suhrn.clone()], ulozene);
                 let zanre = d.zanre.clone();
-                self.zmen(|s| s.karta.podrobnosti.entry(id.clone()).or_default().prisla(Arc::new(d), kedy));
+                self.zmen(|s| {
+                    kde.zapis(s.karta.podrobnosti.entry(id.clone()).or_default(), Arc::new(d), kedy)
+                });
                 self.dopln_zanre(id, zanre);
             }
             Co::Deti(id) => {
                 let v = rozober_deti(telo.as_bytes())?;
                 let ids = self.pridaj(v, ulozene);
-                self.zmen(|s| s.karta.deti.entry(id.clone()).or_default().prisla(ids, kedy));
+                self.zmen(|s| kde.zapis(s.karta.deti.entry(id.clone()).or_default(), ids, kedy));
             }
             Co::Zoznamy | Co::Obsah(_) => {}
         }
