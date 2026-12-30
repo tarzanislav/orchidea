@@ -224,3 +224,24 @@ mod windows {
         Some((PathBuf::from(String::from_utf16_lossy(&buf[..n])), druh))
     }
 }
+
+#[cfg(all(test, windows))]
+mod skusky {
+    use super::*;
+    use std::time::Duration;
+
+    /// CI vo Windows (`zostavenie.yml`): vedľa skúšky beží skutočný zberač a tento povel ho ukončí.
+    #[test]
+    #[ignore = "potrebuje bežiaci zberač"]
+    fn beziaci_zberac_pocuva_na_povely() {
+        let okno = (0..120).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(250));
+            OknoZberaca::najdi().filter(|o| o.povely() == POVELY)
+        });
+        let okno = okno.expect("bežiaci zberač, ktorý rozumie povelom");
+        let program = okno.program().expect("cesta programu");
+        assert!(program.ends_with("orchidea-zberac.exe"), "{program:?}");
+        assert!(okno.ukonci_a_pockaj(15_000), "zberač sa neukončil");
+        assert_eq!(OknoZberaca::najdi(), None);
+    }
+}
