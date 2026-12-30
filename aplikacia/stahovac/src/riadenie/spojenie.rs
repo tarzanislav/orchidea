@@ -83,6 +83,12 @@ impl Riadenie {
         Some(kedy.saturating_duration_since(Instant::now()))
     }
 
+    /// Najneskôr za koľko sa má hlavná slučka pozrieť, čo je nové.
+    pub fn dalsi_pohlad(&self) -> Option<Duration> {
+        let strih = self.stiahnute.reze().then_some(Duration::from_millis(400));
+        self.dalsi_pokus().into_iter().chain(strih).min()
+    }
+
     pub(super) fn skus_pripojit(&mut self) {
         if self.dalsi_pokus() == Some(Duration::ZERO)
             && let Some(u) = self.ucet.clone()

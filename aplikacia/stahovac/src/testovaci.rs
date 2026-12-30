@@ -45,7 +45,7 @@ const USEK_MIN: i64 = 120;
 const ZACIATOK_MIN: i64 = 300;
 
 /// Príkazy stránky, ktoré v testovacom režime smú ísť motoru. Čo tu nie je, siaha na skutočný účet, disk alebo server.
-const PRIKAZY: [&str; 21] = [
+const PRIKAZY: [&str; 22] = [
     "stav",
     "stanice",
     "program",
@@ -63,6 +63,7 @@ const PRIKAZY: [&str; 21] = [
     "odporucania",
     "stranky",
     "stahovanie",
+    "stiahnute",
     "oblubena",
     "moj_program",
     "vymena",

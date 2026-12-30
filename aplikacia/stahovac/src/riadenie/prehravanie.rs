@@ -35,10 +35,10 @@ const STAV_KAZDYCH_S: i64 = 15 * 60;
 type Vysledok = Result<Dielo, String>;
 
 /// Čo sa bude hrať, kým sa z toho stane [`Dielo`].
-struct Popis {
-    nazov: String,
-    podnazov: Option<String>,
-    co: Polozka,
+pub(super) struct Popis {
+    pub nazov: String,
+    pub podnazov: Option<String>,
+    pub co: Polozka,
 }
 
 fn podnazov_dielu(seria: u32, cislo: Option<u32>, meno: &str) -> Option<String> {
@@ -111,6 +111,10 @@ impl Riadenie {
                 let id = j.kluc("id").and_then(Json::cele).ok_or("chýba číslo položky")?;
                 self.stiahnute_na_prehratie(id, hlas)
             }
+            "subor" => {
+                let id = j.kluc("id").and_then(Json::cele).ok_or("chýba číslo súboru")?;
+                self.subor_na_prehratie(id, j.kluc("novy").and_then(Json::logicka) == Some(true), hlas)
+            }
             _ => Err("Toto zatiaľ program prehrať nevie.".into()),
         }
     }
@@ -130,7 +134,7 @@ impl Riadenie {
     }
 
     /// `historia` = film, seriál alebo stanica, ktorú treba ukázať v Histórii.
-    fn polozka(&self, kluc: &str, historia: Option<String>, titul: Option<Relacia>) -> Polozka {
+    pub(super) fn polozka(&self, kluc: &str, historia: Option<String>, titul: Option<Relacia>) -> Polozka {
         let ucet = self.predpona_uctu();
         // bez roka aj čísla TMDB sa titul nedá spoľahlivo priradiť
         let titul = titul.filter(|r| r.rok.is_some() || r.tmdb.is_some());
@@ -283,7 +287,7 @@ impl Riadenie {
         Ok(Dielo { predosly, dalsi, ..self.dielo(popis, Zdroj::Subor(subor), Arc::default(), hlas) })
     }
 
-    fn dielo(&self, p: Popis, zdroj: Zdroj, zrus: Arc<AtomicBool>, hlas: &Hlas) -> Dielo {
+    pub(super) fn dielo(&self, p: Popis, zdroj: Zdroj, zrus: Arc<AtomicBool>, hlas: &Hlas) -> Dielo {
         Dielo {
             nazov: p.nazov,
             podnazov: p.podnazov,

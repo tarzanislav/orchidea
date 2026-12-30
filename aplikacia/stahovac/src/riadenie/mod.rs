@@ -23,6 +23,7 @@ pub mod pc;
 mod prave_bezi;
 mod prehravanie;
 mod spojenie;
+mod stiahnute;
 mod tituly;
 mod tvprogram;
 mod ucty;
@@ -260,6 +261,10 @@ pub struct Riadenie {
     okno_kedy: std::time::Instant,
     /// tituly servera Kinovna a porovnanie s TV programom
     kinovna: crate::kinovna::Kinovna,
+    stiahnute: crate::stiahnute::Stiahnute,
+    /// úlohy radu, ktoré už v zozname Stiahnuté sú
+    stiahnute_ulohy: std::collections::HashSet<u64>,
+    stiahnute_prehladane: bool,
     v_kinovni: crate::kinovna::Hladac,
     stav_vecernice_kedy: Option<std::time::Instant>,
     /// hlásenie nad obrazovkou (zmizne pri ďalšom klávese)
@@ -483,6 +488,9 @@ impl Riadenie {
             historia: Miesta::nacitaj(&pamat, crate::miesta::HISTORIA),
             stav_miesta: None,
             odporucane: crate::odporucane::Odporucane::default(),
+            stiahnute: crate::stiahnute::Stiahnute::nove(&p.priecinok, zobud.clone()),
+            stiahnute_ulohy: std::collections::HashSet::new(),
+            stiahnute_prehladane: false,
             kinovna,
             v_kinovni: crate::kinovna::Hladac::default(),
             stav_vecernice_kedy: None,
@@ -579,6 +587,7 @@ impl Riadenie {
     pub fn pri_zatvoreni(&mut self) {
         self.rad.zastav_a_cakaj(std::time::Duration::from_secs(3));
         self.kinovna.ukonci(std::time::Duration::from_millis(500));
+        self.stiahnute.zrus();
         let teraz = self.teraz();
         // čo sa pošle na server, musí byť skôr na disku
         self.obnov_tituly();
@@ -780,6 +789,8 @@ impl Riadenie {
             self.zmena = true;
         }
         self.zmena |= self.kinovna.vezmi_zmenu();
+        self.dopln_stiahnute();
+        self.zmena |= self.stiahnute.vezmi_zmenu();
         self.zmena
     }
 

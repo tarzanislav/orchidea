@@ -12,7 +12,7 @@
 //! - Popis stôp, názov, značky a kapitoly ostanú, kapitoly sa posunú. Zdrojový súbor sa nemení.
 
 use crate::citanie;
-use crate::kapitoly::Kapitola;
+use crate::kapitoly::{Kapitola, PRESAH, ZACIATOK_RELACIE};
 use crate::mkv::{DruhMkv, PopisStopy, VolbyMkv, ZapisovacMkv};
 use crate::subory::{HLAVICKA_MKV, stopa_z_mkv};
 use orchidea_hevc::skrytie::{Skrytie, premenuj_na_bla};
@@ -23,7 +23,7 @@ use orchidea_media::zdroj::ZdrojBajtov;
 use orchidea_media::{Limity, Paket, Stopa};
 use std::io::{Seek, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 const MS: i64 = 1_000_000;
 /// O koľko skôr sa začne čítať, aby sa našiel titulok, ktorý už beží.
@@ -41,6 +41,29 @@ const NAJVIAC_ZNACIEK: u64 = 1 << 20;
 pub struct Usek {
     pub od_ms: i64,
     pub do_ms: i64,
+}
+
+/// Na čom strih je; číta a ruší sa z iného vlákna.
+#[derive(Debug, Default)]
+pub struct Priebeh {
+    pub zrusit: AtomicBool,
+    /// hotová časť v tisícinách
+    pub promile: AtomicU32,
+}
+
+/// Čo treba vedieť pred strihom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Podrobnosti {
+    pub nazov: Option<String>,
+    pub trvanie_ms: i64,
+    /// dĺžka jednej snímky
+    pub snimka_us: i64,
+    /// strihá sa na snímku presne a dajú sa vybrať aj úseky uprostred
+    pub presne: bool,
+    /// začiatok a koniec relácie podľa programu staníc (z kapitol, ktoré píše sťahovanie z archívu)
+    pub relacia: Option<Usek>,
+    /// súbor zapísala ORCHIDEA
+    pub nas: bool,
 }
 
 /// Ako sa úsek naozaj strihol.
@@ -161,7 +184,7 @@ impl Zdrojovy {
     }
 }
 
-fn otvor<Z: ZdrojBajtov + 'static>(zdroj: Z) -> Vysledok<(Zdrojovy, VolbyMkv)> {
+fn otvor<Z: ZdrojBajtov + 'static>(zdroj: Z) -> Vysledok<(Zdrojovy, VolbyMkv, bool)> {
     let zdroj = Arc::new(zdroj);
     let mut h = vec![0u8; zdroj.dlzka().min(HLAVICKA_MKV as u64) as usize];
     let n = zdroj.citaj_na(0, &mut h)?;
@@ -197,7 +220,28 @@ fn otvor<Z: ZdrojBajtov + 'static>(zdroj: Z) -> Vysledok<(Zdrojovy, VolbyMkv)> {
     if let Some(s) = &skrytie {
         popisy[video].privatne = s.konfiguracia().to_vec();
     }
-    Ok((Zdrojovy { k, stopy, popisy, video, os, skrytie }, volby))
+    let nas = hlavicka.writing_app.is_some_and(|a| a.starts_with("ORCHIDEA"));
+    Ok((Zdrojovy { k, stopy, popisy, video, os, skrytie }, volby, nas))
+}
+
+/// Prečíta hlavičku súboru; obsah filmu nie.
+pub fn podrobnosti<Z: ZdrojBajtov + 'static>(zdroj: Z) -> Vysledok<Podrobnosti> {
+    let (z, volby, nas) = otvor(zdroj)?;
+    let trvanie_ms = z.k.trvanie_ns().unwrap_or(0) / MS;
+    let kde = |meno: &str| {
+        let k = z.k.kapitoly().iter().find(|k| k.nazov.as_deref() == Some(meno))?;
+        Some((k.od_ns - z.os) / MS)
+    };
+    let od_ms = kde(ZACIATOK_RELACIE);
+    let relacia = od_ms.map(|od_ms| Usek { od_ms, do_ms: kde(PRESAH).unwrap_or(trvanie_ms) });
+    Ok(Podrobnosti {
+        nazov: volby.nazov,
+        trvanie_ms,
+        snimka_us: z.popisy[z.video].predvolene_trvanie_ns.map_or(40_000, |n| n as i64 / 1000),
+        presne: z.skrytie.is_some(),
+        relacia: relacia.filter(|r| r.do_ms > r.od_ms),
+        nas,
+    })
 }
 
 /// Celý prvok EBML s hlavičkou z polohy `na`; čo sa nedá prečítať, je prázdne.
@@ -224,7 +268,7 @@ pub fn strihaj<Z: ZdrojBajtov + 'static, W: Write + Seek>(
     zdroj: Z,
     vystup: W,
     useky: &[Usek],
-    zrusit: Option<&AtomicBool>,
+    priebeh: &Priebeh,
 ) -> Vysledok<(W, SuhrnStrihu)> {
     if useky.is_empty()
         || useky.iter().any(|u| u.od_ms < 0 || u.do_ms <= u.od_ms)
@@ -232,7 +276,8 @@ pub fn strihaj<Z: ZdrojBajtov + 'static, W: Write + Seek>(
     {
         return Err(Chyba::MimoRozsahu("strih: úseky musia ísť za sebou a nesmú byť prázdne".into()));
     }
-    let (mut z, volby) = otvor(zdroj)?;
+    let (mut z, volby, _) = otvor(zdroj)?;
+    let celkom: i64 = useky.iter().map(|u| (u.do_ms - u.od_ms) * MS).sum();
     if useky.len() > 1 && z.skrytie.is_none() {
         return Err(Chyba::Chybajuce("strih: vybrať úsek uprostred sa dá len pri obraze HEVC".into()));
     }
@@ -245,7 +290,7 @@ pub fn strihaj<Z: ZdrojBajtov + 'static, W: Write + Seek>(
         let Some(h) = z.hranice(u)? else { continue };
         // skryté snímky majú v novom súbore po milisekunde; za ten čas ich dekodér stihne spracovať
         let zac = na + h.pred * MS;
-        let po = prenes(&mut z, &mut zap, &h, na, &mut blokov, zrusit)?;
+        let po = prenes(&mut z, &mut zap, &h, na, &mut blokov, (priebeh, celkom))?;
         for (i, k) in z.k.kapitoly().iter().enumerate() {
             let t = k.od_ns - z.os;
             // kapitola, v ktorej sa súbor začína, patrí na začiatok
@@ -274,7 +319,7 @@ fn prenes<W: Write + Seek>(
     h: &Hranice,
     na: i64,
     blokov: &mut [u64],
-    zrusit: Option<&AtomicBool>,
+    (priebeh, celkom): (&Priebeh, i64),
 ) -> Vysledok<i64> {
     z.posun(h.od.min(h.kluc) - PRED_TITULOK_NS)?;
     let zac = na + h.pred * MS;
@@ -283,10 +328,14 @@ fn prenes<W: Write + Seek>(
     let mut obraz_hotovy = false;
     while let Some(mut p) = z.k.dalsi_paket()? {
         poradie = poradie.wrapping_add(1);
-        if poradie.is_multiple_of(256) && zrusit.is_some_and(|z| z.load(Ordering::Relaxed)) {
+        if priebeh.zrusit.load(Ordering::Relaxed) {
             return Err(Chyba::Limit("strih zrušený".into()));
         }
         let Some(t) = z.cas(&p).filter(|_| !p.data.is_empty()) else { continue };
+        if poradie.is_multiple_of(256) {
+            let hotove = (na + (t - h.od).clamp(0, h.po - h.od)) as i128 * 1000 / celkom.max(1) as i128;
+            priebeh.promile.store(hotove.min(1000) as u32, Ordering::Relaxed);
+        }
         let popis = &z.popisy[p.stopa];
         if popis.druh != DruhMkv::Titulky && t >= h.po + DOBEH_NS {
             break;

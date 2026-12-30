@@ -153,6 +153,10 @@ pub fn pre_zaznam(
     v.znacky.clone()
 }
 
+/// Mená značiek archívu; podľa nich strih predvyplní, kde sa relácia začína a končí.
+pub const ZACIATOK_RELACIE: &str = "Začiatok relácie";
+pub const PRESAH: &str = "Presah";
+
 /// Pevné značky archívu TV nahraného s predstihom a presahom (orezanie sa nepoužilo): od 0 „Pred reláciou“,
 /// „Začiatok relácie“ a „Presah“ (čo je nahraté po konci relácie podľa EPG).
 pub fn znacky_archivu(o: Orezanie) -> Vec<Kapitola> {
@@ -161,8 +165,8 @@ pub fn znacky_archivu(o: Orezanie) -> Vec<Kapitola> {
     if ms(o.zaciatok_s) >= 1000 {
         v.push(Kapitola::nova(0, "Pred reláciou"));
     }
-    v.push(Kapitola::nova(ms(o.zaciatok_s), "Začiatok relácie"));
-    v.push(Kapitola::nova(ms(o.koniec_s), "Presah"));
+    v.push(Kapitola::nova(ms(o.zaciatok_s), ZACIATOK_RELACIE));
+    v.push(Kapitola::nova(ms(o.koniec_s), PRESAH));
     v
 }
 

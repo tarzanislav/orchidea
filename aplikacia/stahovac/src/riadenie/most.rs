@@ -200,6 +200,16 @@ impl Riadenie {
                 Ok(Json::Null)
             }
             "stahovanie" => Ok(self.most_stahovanie()),
+            "stiahnute" => Ok(self.most_stiahnute()),
+            "strih" => {
+                let id = j.kluc("id").and_then(Json::cele).ok_or("chýba číslo súboru")?;
+                self.prikaz_strihu(
+                    &text("urob"),
+                    id,
+                    cislo("od_ms").unwrap_or(0),
+                    cislo("do_ms").unwrap_or(0),
+                )
+            }
             "uloha" => {
                 let id = cislo("id").and_then(|x| u64::try_from(x).ok()).ok_or("chýba číslo úlohy")?;
                 let i = self.rad.snimka().iter().position(|u| u.id == id).ok_or("úloha už nie je")?;

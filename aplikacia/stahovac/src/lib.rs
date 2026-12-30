@@ -71,6 +71,7 @@ pub mod siet;
 pub mod sledovac;
 pub mod sonda;
 pub mod stav_relacii;
+pub mod stiahnute;
 pub mod system;
 pub mod tajne;
 pub mod testovaci;

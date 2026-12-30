@@ -166,7 +166,7 @@ fn slucka(
         // čakajúca udalosť sa pošle najneskôr po odstupe
         let dokedy = match caka {
             Some(_) => ODSTUP_UDALOSTI.saturating_sub(posledna.elapsed()),
-            None => r.dalsi_pokus().map_or(TIK, |d| d.min(TIK)),
+            None => r.dalsi_pohlad().map_or(TIK, |d| d.min(TIK)),
         };
         match prijmi.recv_timeout(dokedy) {
             Ok(Sprava::Prikaz(t, odpoved)) => {

@@ -342,6 +342,52 @@ fn dalsi_stiahnuty_diel() {
     s.uprac();
 }
 
+/// Záložka Stiahnuté cez most: údaje pre editor, orezanie, prehratie výsledku a potvrdenie.
+#[test]
+fn stiahnute_a_orezanie() {
+    let s = Skuska::nova("orezanie");
+    s.cakaj(r#"{"prikaz":"vod_zoznam","druh":"serial"}"#, |o| !ano(o, "nacitava"));
+    s.cakaj(r#"{"prikaz":"vod_detail","kluc":"s77"}"#, |o| !ano(o, "nacitava"));
+    s.ok(r#"{"prikaz":"vod_stiahni","kluc":"d77.9001"}"#);
+    s.cakaj(r#"{"prikaz":"stahovanie"}"#, |o| o.kluc("navrh").unwrap().zapis().contains("9001"));
+    s.ok(r#"{"prikaz":"navrh","urob":"stiahnut","kluc":"vod:diel:9001"}"#);
+    const ZOZNAM: &str = r#"{"prikaz":"stiahnute"}"#;
+    let strih = |o: &Json| o.prvky().first().map(|p| text(p, "strih"));
+    let o = s.cakaj(ZOZNAM, |o| !o.prvky().is_empty());
+    let p = &o.prvky()[0];
+    let id = p.kluc("id").unwrap().zapis();
+    assert_eq!(
+        (text(p, "strih").as_str(), p.kluc("trvanie_ms").unwrap().zapis().as_str()),
+        ("nic", "120000")
+    );
+    assert!(p.kluc("bajtov").and_then(Json::cele).unwrap() > 4_000_000, "{}", p.zapis());
+
+    let urob = |u: &str| {
+        s.ok(&format!(r#"{{"prikaz":"strih","urob":"{u}","id":{id},"od_ms":20000,"do_ms":50000}}"#))
+    };
+    assert_eq!(urob("udaje").kluc("do_ms").unwrap().zapis(), "120000");
+    urob("orez");
+    s.cakaj(ZOZNAM, |o| strih(o).as_deref() == Some("hotovo"));
+    let hra = |novy: bool| {
+        let d = s.otvor(&format!(r#"{{"druh":"subor","id":{id},"novy":{novy}}}"#));
+        let Zdroj::Subor(c) = d.zdroj else { panic!("má byť z disku") };
+        c.metadata().unwrap().len()
+    };
+    let (povodny, novy) = (hra(false), hra(true));
+    assert!(novy < povodny / 3, "{novy} z {povodny}");
+    urob("dobre");
+    let o = s.ok(ZOZNAM);
+    assert!(
+        ano(o.prvky().first().unwrap(), "orezany") && strih(&o).as_deref() == Some("nic"),
+        "{}",
+        o.zapis()
+    );
+    assert_eq!(hra(false), novy);
+    urob("odober");
+    assert!(s.ok(ZOZNAM).prvky().is_empty());
+    s.uprac();
+}
+
 #[test]
 fn miesto_a_pozrete() {
     let mut s = Skuska::nova("miesto");

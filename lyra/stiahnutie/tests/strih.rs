@@ -2,7 +2,7 @@
 //! rovnakom mieste voči sebe. Film je vymyslený, vyrobí ho ffmpeg.
 #![cfg(not(target_family = "wasm"))]
 
-use lyra_stiahnutie::strih::{SkutocnyUsek, SuhrnStrihu, Usek, strihaj};
+use lyra_stiahnutie::strih::{Priebeh, SkutocnyUsek, SuhrnStrihu, Usek, strihaj};
 use orchidea_media::zdroj::SuborovyZdroj;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -78,7 +78,7 @@ fn strih(film: &Path, useky: &[(i64, i64)]) -> (PathBuf, SuhrnStrihu) {
     let kam = film.with_extension("strih.mkv");
     let useky: Vec<_> = useky.iter().map(|&(od_ms, do_ms)| Usek { od_ms, do_ms }).collect();
     let vystup = std::fs::File::create(&kam).unwrap();
-    let (_, s) = strihaj(SuborovyZdroj::otvor(film).unwrap(), vystup, &useky, None).unwrap();
+    let (_, s) = strihaj(SuborovyZdroj::otvor(film).unwrap(), vystup, &useky, &Priebeh::default()).unwrap();
     (kam, s)
 }
 
