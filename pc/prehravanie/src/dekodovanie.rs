@@ -34,6 +34,10 @@ pub trait Dekodovac {
         von: &mut Vec<(u64, Self::Snimka)>,
     ) -> Result<(), String>;
     fn koniec(&mut self, von: &mut Vec<(u64, Self::Snimka)>) -> Result<(), String>;
+    /// Pakety, ktorých obraz sa podľa toku nemá ukázať, od posledného zavolania.
+    fn skryte(&mut self) -> Vec<u64> {
+        Vec::new()
+    }
     fn posun(&mut self);
 }
 
@@ -52,6 +56,7 @@ pub struct Dvojica<S> {
 struct Front<S> {
     pakety: VecDeque<(PaketVidea, bool)>,
     snimky: VecDeque<(u64, S)>,
+    skryte: Vec<u64>,
     /// mení sa posunom; čo vzniklo pred ním, sa zahodí
     generacia: u64,
     koniec: bool,
@@ -130,6 +135,7 @@ impl<S: Send + 'static> VlaknoDekodera<S> {
             front: Mutex::new(Front {
                 pakety: VecDeque::new(),
                 snimky: VecDeque::new(),
+                skryte: Vec::new(),
                 generacia: 0,
                 koniec: false,
                 dokoncil: false,
@@ -268,10 +274,12 @@ impl<S: Send + 'static> Pracovnik<'_, S> {
                 Praca::Paket(p, len_prechod) => self.paket(p, len_prechod, &mut von)?,
             }
             let trvalo = od.elapsed().as_nanos() as u64;
+            let skryte = self.d.skryte();
             let mut f = self.z.front();
             f.praca = (f.praca.0 + trvalo, f.praca.1 + 1);
             if f.generacia == self.generacia {
                 f.snimky.extend(von.drain(..));
+                f.skryte.extend(skryte);
                 f.dokoncil |= koniec;
                 if f.ponahla || f.dokoncil {
                     drop(f);
@@ -302,6 +310,10 @@ impl<S: Send + 'static> Dekoder for VlaknoDekodera<S> {
         Some((id, Pozicana { snimka: Some(s), z: self.z.clone() }))
     }
 
+    fn skryte(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.z.front().skryte)
+    }
+
     fn koniec(&mut self) {
         self.z.front().koniec = true;
         self.z.zmena.notify_all();
@@ -317,6 +329,7 @@ impl<S: Send + 'static> Dekoder for VlaknoDekodera<S> {
             let mut f = self.z.front();
             f.generacia += 1;
             f.pakety.clear();
+            f.skryte.clear();
             f.koniec = false;
             f.dokoncil = false;
             std::mem::take(&mut f.snimky)

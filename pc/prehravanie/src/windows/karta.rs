@@ -81,10 +81,15 @@ impl Pamat {
         self.dekoder.is_none() || zamok(&self.miesta).volnych() > 0
     }
 
-    /// Miesto pre snímku, ktorá sa ide dekódovať (alebo zastúpi chýbajúcu).
+    /// Miesto pre snímku, ktorá sa ide dekódovať.
     pub fn vyhrad(&self, id: u32) -> Result<u8> {
         let plne = || Error::new(E_OUTOFMEMORY, "všetky snímky čakajú na zobrazenie");
         zamok(&self.miesta).vyhrad(id).ok_or_else(plne)
+    }
+
+    /// Miesto pre náhradu chýbajúcej predlohy, ak ho možno postrádať.
+    pub fn vyhrad_nahradu(&self, id: u32) {
+        let _ = zamok(&self.miesta).vyhrad_nahradu(id);
     }
 
     pub fn miesto(&self, id: u32) -> Option<u8> {

@@ -63,11 +63,11 @@ impl<D: Dekoder> Beh<D> {
         let Some((ukazana, cas)) = self.ukazana_ns.zip(self.p.stav(o.monotonny_ns).cas_ns) else {
             return false;
         };
+        let ma_byt_vidno = cas.saturating_add(oneskorenie_ns + o.perioda_ns / 2);
+        // po rade skrytých snímok nemusí byť na ceste žiadna viditeľná, a predsa ich dekodér ešte len dobieha
+        let poslane = || !self.koniec_videa && self.poslane_ns.is_some_and(|p| p <= ma_byt_vidno);
         self.p.cakajucich_snimok() == 0
-            && self
-                .casy
-                .values()
-                .any(|&c| c > ukazana && c <= cas.saturating_add(oneskorenie_ns + o.perioda_ns / 2))
+            && (self.casy.values().any(|&c| c > ukazana && c <= ma_byt_vidno) || poslane())
     }
 
     /// Prvá obnova obrazovky, pri ktorej môže byť čo ukázať. Dovtedy sa netreba budiť.
@@ -101,6 +101,14 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             } else {
                 b.casy.remove(&id);
             }
+        }
+        for id in d.skryte() {
+            b.casy.remove(&id);
+        }
+        // bez zásoby snímok by slučka dávala dekodéru prácu len v rytme obrazovky a pomalšie by dobiehal
+        let dosli = b.caka_prvu || !b.koniec_videa && b.p.cakajucich_snimok() == 0;
+        if std::mem::replace(&mut b.ponahla, dosli) != dosli {
+            d.ponahla(dosli);
         }
         // prvá snímka po začiatku alebo posune sa ukáže hneď, aj keď je pozastavené
         let hned = b.caka_prvu && b.p.cakajucich_snimok() > 0;
@@ -152,6 +160,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                     let len_prechod = b.p.prah_posunu().zip(p.pts_ns).is_some_and(|(prah, pts)| pts < prah);
                     if let Some(pts) = p.pts_ns {
                         b.casy.insert(p.id, pts);
+                        b.poslane_ns = b.poslane_ns.max(Some(pts));
                     }
                     d.posli(p, len_prechod || ubrat);
                 }
@@ -238,11 +247,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         // obraz si snímku skopíroval, dekodér môže miesto použiť znova
         b.snimky.remove(&id);
         self.pocty.zobrazenych += 1;
-        if std::mem::take(&mut b.caka_prvu)
-            && let Some(d) = &mut b.dekoder
-        {
-            d.ponahla(false);
-        }
+        b.caka_prvu = false;
         let pts = b.casy.remove(&id);
         let stav = b.p.stav(o.monotonny_ns);
         self.zdrzania.ukazana(t, stav.skokov_hodin);

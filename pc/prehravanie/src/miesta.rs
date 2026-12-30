@@ -33,6 +33,12 @@ impl Miesta {
         Some(m as u8)
     }
 
+    /// Miesto pre náhradu predlohy, ktorá v toku chýba. Posledné voľné patrí obrazu, ktorý sa ide dekódovať: bez
+    /// náhrady môže byť chybný, bez miesta by sa dekódovanie zastavilo.
+    pub fn vyhrad_nahradu(&mut self, snimka: u32) -> Option<u8> {
+        if self.volnych() > 1 { self.vyhrad(snimka) } else { None }
+    }
+
     pub fn miesto(&self, snimka: u32) -> Option<u8> {
         self.snimky.get(&snimka).copied()
     }
@@ -86,6 +92,13 @@ mod skusky {
         m.pust(0);
         assert_eq!(m.vyhrad(12), Some(0));
         assert_eq!(m.na_zobrazenie(99), None);
+    }
+
+    #[test]
+    fn nahrada_nevezme_posledne_miesto() {
+        let mut m = Miesta::nove(3);
+        assert_eq!((m.vyhrad_nahradu(1), m.vyhrad_nahradu(2)), (Some(0), Some(1)));
+        assert_eq!((m.vyhrad_nahradu(3), m.vyhrad(4)), (None, Some(2)));
     }
 
     #[test]

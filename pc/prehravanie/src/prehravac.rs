@@ -200,6 +200,10 @@ struct Beh<D: Dekoder> {
     snimky: HashMap<u64, D::Snimka>,
     /// čas zobrazenia snímok, ktoré sú v dekodéri alebo čakajú
     casy: HashMap<u64, i64>,
+    /// najneskorší čas snímky, ktorú už dostal dekodér
+    poslane_ns: Option<i64>,
+    /// dekodér má budiť slučku po každom pakete
+    ponahla: bool,
     /// čas poslednej ukázanej snímky a trvanie jednej snímky, keď je už známe
     ukazana_ns: Option<i64>,
     /// kedy na hodinách sa ukázala
@@ -438,6 +442,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             dekoder,
             snimky: HashMap::new(),
             casy: HashMap::new(),
+            poslane_ns: None,
+            ponahla: true,
             ukazana_ns: None,
             ukazana_o: None,
             obnovene_ns: None,
@@ -926,6 +932,7 @@ impl<D: Dekoder> Beh<D> {
         self.p.posun(ciel, Posun::Presny).map_err(|e| e.to_string())?;
         self.snimky.clear();
         self.casy.clear();
+        self.poslane_ns = None;
         (self.ukazana_ns, self.ukazana_o) = (None, None);
         self.obnovene_ns = None;
         self.meska_od = None;
@@ -946,6 +953,7 @@ impl<D: Dekoder> Beh<D> {
             d.posun();
             d.ponahla(true);
             self.caka_prvu = true;
+            self.ponahla = true;
         }
         if let Some(p) = &mut self.prud {
             p.zahod().map_err(|e| e.to_string())?;

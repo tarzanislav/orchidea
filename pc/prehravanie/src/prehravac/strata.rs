@@ -78,7 +78,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         b.snimky.clear();
         b.dekoder = None;
         match (self.vyroba)(tok, self.zlyhalo) {
-            Ok(d) => b.dekoder = Some(d),
+            Ok(d) => (b.dekoder, b.ponahla) = (Some(d), true),
             Err(e) if b.prud.is_some() => {
                 self.bez_obrazu = Some(e);
                 return self.znova(t, true);

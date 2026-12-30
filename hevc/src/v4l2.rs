@@ -445,6 +445,8 @@ pub fn posun_s_ochranou(telo: &[u8], rbsp_posun: usize) -> usize {
 pub struct ObrazV4l2 {
     /// identifikátor obrazu (= `timestamp` v `dpb` neskorších obrazov; pri `nal_s_id` = `id` paketu)
     pub id: u64,
+    /// `false` = obraz sa dekóduje, ale nikdy sa nevydá (`pic_output_flag` = 0): po strihu bez prekódovania
+    pub vystup: bool,
     pub parametre: ParametreDekodovania,
     /// jednotky NAL segmentov rezov (2-bajtová hlavička NAL + telo s ochrannými bajtmi, bez štartovacieho kódu)
     pub rezy_nal: Vec<Vec<u8>>,
@@ -589,7 +591,7 @@ impl PripravaV4l2 {
                             z.id,
                             z.poc,
                             z.irap_bez_rasl,
-                            z.bez_vystupu_predoslych,
+                            (z.vystup, z.bez_vystupu_predoslych),
                         );
                         self.sps_obrazu = Some(sps.clone());
                     }
@@ -642,7 +644,7 @@ impl PripravaV4l2 {
         id: u32,
         poc: i32,
         irap_bez_rasl: bool,
-        bez_vystupu: bool,
+        (vystup, bez_vystupu): (bool, bool),
     ) {
         let mut d = DekodovanieV4l2 {
             pic_order_cnt_val: poc,
@@ -693,6 +695,7 @@ impl PripravaV4l2 {
         d.num_poc_lt_curr = s.lt.len().min(DPB_MAX) as u8;
         self.aktualny = Some(ObrazV4l2 {
             id: self.von(id),
+            vystup,
             parametre: ParametreDekodovania {
                 sps: sps_v4l2(sps),
                 pps: pps_v4l2(pps),

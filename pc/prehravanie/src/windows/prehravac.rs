@@ -127,6 +127,9 @@ impl<D: Dekodovac<Snimka: Into<Snimka>>> Dekodovac for Ako<D> {
         vysledok
     }
 
+    fn skryte(&mut self) -> Vec<u64> {
+        self.0.skryte()
+    }
     fn posun(&mut self) {
         self.0.posun();
     }

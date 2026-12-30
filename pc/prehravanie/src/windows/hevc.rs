@@ -31,6 +31,8 @@ pub struct DekoderHevc {
     snimky: HashMap<u32, Vlastnosti>,
     hdr: MetadataSei,
     prenos: PlatnostPrenosu,
+    /// obrazy, ktoré sa podľa toku nemajú ukázať
+    skryte: Vec<u64>,
     chyb: u64,
     vie: KartaVie,
 }
@@ -83,6 +85,7 @@ impl DekoderHevc {
             snimky: HashMap::new(),
             hdr: MetadataSei::default(),
             prenos: PlatnostPrenosu::default(),
+            skryte: Vec::new(),
             chyb: 0,
             vie,
         }
@@ -96,7 +99,12 @@ impl DekoderHevc {
     fn vybav(&mut self, udalosti: Vec<UdalostV4l2>, von: &mut Vec<(u64, SnimkaKarty)>) -> Result<()> {
         for u in udalosti {
             match u {
-                UdalostV4l2::Dekoduj(o) => self.dekoduj(&o)?,
+                UdalostV4l2::Dekoduj(o) => {
+                    if !o.vystup {
+                        self.skryte.push(o.id);
+                    }
+                    self.dekoduj(&o)?;
+                }
                 UdalostV4l2::Vystup(id) => {
                     if let Some(v) = self.snimky.get(&kluc(id))
                         && let Some(s) = self.pamat.snimka(kluc(id), *v)
@@ -105,11 +113,7 @@ impl DekoderHevc {
                     }
                 }
                 // predloha, ktorá v toku chýba: karta potrebuje platné miesto, obsah je z predošlej snímky
-                UdalostV4l2::Vytvor { id, .. } => {
-                    if self.pamat.volno() {
-                        let _ = self.pamat.vyhrad(kluc(id));
-                    }
-                }
+                UdalostV4l2::Vytvor { id, .. } => self.pamat.vyhrad_nahradu(kluc(id)),
                 UdalostV4l2::Uvolni(id) => {
                     self.snimky.remove(&kluc(id));
                     self.pamat.uvolni(kluc(id));
@@ -198,12 +202,17 @@ impl Dekodovac for DekoderHevc {
         self.vybav(u, von).map_err(|e| e.to_string())
     }
 
+    fn skryte(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.skryte)
+    }
+
     /// Dekodér karty ostáva, len sa zabudnú predlohy; sady parametrov platia ďalej.
     fn posun(&mut self) {
         let sady = std::mem::take(&mut self.priprava.sady);
         self.priprava = PripravaV4l2::nova();
         self.priprava.sady = sady;
         self.snimky.clear();
+        self.skryte.clear();
         self.pamat.posun();
     }
 }

@@ -252,6 +252,31 @@ mod skusky {
     use orchidea_hevc::v4l2::{PripravaV4l2, UdalostV4l2};
     use std::mem::offset_of;
 
+    /// Skrytý obraz (súbor po strihu) má v hlavičke rezu bit navyše. Karta hlavičku číta sama, musí o ňom vedieť.
+    #[test]
+    fn skryty_obraz_ma_priznak_vystupu() {
+        use orchidea_media::zdroj::PametovyZdroj;
+        let subor = include_bytes!("../skusky/strih/hevc.mkv");
+        let k =
+            orchidea_media::otvor(std::sync::Arc::new(PametovyZdroj::novy(&subor[..])), Default::default())
+                .unwrap();
+        let mut p =
+            orchidea_media::prehravanie::Prehravanie::otvor(k, &Default::default(), &Default::default())
+                .unwrap();
+        let (mut pr, mut skrytych, mut vidno) = (PripravaV4l2::nova(), 0, 0);
+        while let Some(x) = p.dalsi_paket_videa().unwrap() {
+            let mut u: Vec<_> =
+                jednotky_annex_b(&x.data).iter().flat_map(|n| pr.nal_s_id(n, x.id).unwrap()).collect();
+            u.extend(pr.koniec_paketu());
+            for o in u.iter().filter_map(|u| if let UdalostV4l2::Dekoduj(o) = u { Some(o) } else { None }) {
+                let priznak = obraz_hevc(o, |_| Some(0), 1).unwrap().nastroje & bit::PRIZNAK_VYSTUPU != 0;
+                assert_eq!(priznak, !o.vystup);
+                *(if o.vystup { &mut vidno } else { &mut skrytych }) += 1;
+            }
+        }
+        assert_eq!((vidno, skrytych), (148, 188));
+    }
+
     /// Čísla z `sizeof` a `offsetof` prekladača C nad systémovou hlavičkou.
     #[test]
     fn rozlozenie_ako_v_jazyku_c() {

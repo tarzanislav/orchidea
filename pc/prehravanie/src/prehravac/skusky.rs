@@ -16,6 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+mod strih;
 mod zive;
 
 const S: i64 = 1_000_000_000;
@@ -364,8 +365,8 @@ impl Platno<(i64, Rc<()>)> for Zapis {
     }
 }
 
-struct Pokus {
-    s: Slucka<Hned, Zapis>,
+struct Pokus<D: Dekoder<Snimka = (i64, Rc<()>)> = Hned> {
+    s: Slucka<D, Zapis>,
     teraz: Rc<Cell<i64>>,
     karta: Rc<RefCell<Karta>>,
     /// dekodér zobudí slučku po každom pakete
@@ -385,6 +386,26 @@ impl Pokus {
         odpoji_sa: Option<i64>,
         (pokazi_sa, trvanie): (bool, i64),
     ) -> Self {
+        Self::s_vyrobou(
+            Box::new(move || Box::new(subor())),
+            karty,
+            odpoji_sa,
+            move |ponahla, teraz, zlyhalo| {
+                let pokazi_sa = pokazi_sa && zlyhalo == 0;
+                Hned { ponahla, teraz, trvanie, pokazi_sa, ..Hned::default() }
+            },
+        )
+    }
+}
+
+impl<D: Dekoder<Snimka = (i64, Rc<()>)> + 'static> Pokus<D> {
+    /// `vyrob` dostane značku, či slučka čaká na prvú snímku, čas skúšky a počet zlyhaní.
+    fn s_vyrobou(
+        subor: Box<dyn Fn() -> Box<dyn Kontajner> + Send>,
+        karty: Vec<bool>,
+        odpoji_sa: Option<i64>,
+        vyrob: impl Fn(Rc<Cell<bool>>, Rc<Cell<i64>>, u32) -> D + 'static,
+    ) -> Self {
         let teraz = Rc::new(Cell::new(100 * S));
         let mut zoznam = VecDeque::new();
         for (i, je) in karty.iter().enumerate() {
@@ -396,12 +417,11 @@ impl Pokus {
         let ponahla = Rc::new(Cell::new(false));
         let (pd, td) = (ponahla.clone(), teraz.clone());
         let mut s = Slucka::nova(
-            Box::new(move |_| Ok(Box::new(subor()) as Box<dyn Kontajner>)),
+            Box::new(move |_| Ok(subor())),
             Box::new(Vystupy { karty: zoznam, teraz: None }),
             Box::new(move |_, zlyhalo| {
                 pd.set(true);
-                let (ponahla, teraz, pokazi_sa) = (pd.clone(), td.clone(), pokazi_sa && zlyhalo == 0);
-                Ok(Hned { ponahla, teraz, trvanie, pokazi_sa, ..Hned::default() })
+                Ok(vyrob(pd.clone(), td.clone(), zlyhalo))
             }),
             Zapis::default(),
             VolbyPrehravania::default(),

@@ -153,6 +153,11 @@ pub trait Dekoder {
     /// `len_prechod` = snímka sa nezobrazí, treba ju len ako predlohu pre ďalšie (presný posun).
     fn posli(&mut self, p: PaketVidea, len_prechod: bool);
     fn vezmi(&mut self) -> Option<(u64, Self::Snimka)>;
+    /// Čísla paketov, ktorých obraz sa dekódoval, ale ukázať sa nemá, od posledného zavolania. Majú ich súbory po
+    /// strihu bez prekódovania; nie sú to vynechané snímky.
+    fn skryte(&mut self) -> Vec<u64> {
+        Vec::new()
+    }
     /// Ďalší paket už nepríde.
     fn koniec(&mut self);
     /// Všetko po [`Dekoder::koniec`] je dekódované a vybrané.
