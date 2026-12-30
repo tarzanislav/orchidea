@@ -343,6 +343,15 @@ name = "orchidea-zariadenie"
 version = "0.1.0"
 
 [[package]]
+name = "orchidea-zberac-okno"
+version = "0.1.0"
+dependencies = [
+ "orchidea-media",
+ "sklenik-korene",
+ "sklenik-merania",
+]
+
+[[package]]
 name = "sklenik-karta"
 version = "0.1.0"
 

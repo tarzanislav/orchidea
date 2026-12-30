@@ -606,7 +606,7 @@ jobs:
           printf '%s\r\ncommit %s\r\n' "$v" "${GITHUB_SHA::7}" > "$b/verzia.txt"
           echo "### ORCHIDEA pre Windows (H469): $v · ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Zberač meraní – prenos cez slučku IPv6 vo Windows (R247)
-        run: cargo test --locked --release -p sklenik-zberac -p sklenik-korene
+        run: cargo test --locked --release -p sklenik-zberac -p sklenik-korene -p sklenik-merania -p orchidea-zberac-okno
       - name: Okno zberača – prvé spustenie, 6 kariet (grafy, server zberača), tmavý a svetlý vzhľad, krížik, spotreba limitu (vymyslené údaje)
         shell: bash
         run: |

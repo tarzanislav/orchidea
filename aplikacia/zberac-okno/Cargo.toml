@@ -1,0 +1,29 @@
+[package]
+name = "orchidea-zberac-okno"
+description = "Motor okna zberača v programe ORCHIDEA pre Windows (H491) – prírastkové čítanie priečinka meraní, pravidlá stavu krabičiek (čo treba urobiť, čo je len na vedomie), most JSON pre stránku a povely zberaču; vlastný kód, bez cudzích knižníc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# profil ako aplikacia/stahovac: skladá schopnosti (vrstva 2) do okna; zberač od neho nezávisí
+vrstva = 4
+
+[features]
+# vymyslený priečinok meraní na skúšanie stránky (examples/zberac_server.rs)
+ukazky = []
+
+[dependencies]
+sklenik-merania.workspace = true
+sklenik-korene.workspace = true
+orchidea-media.workspace = true
+
+[[example]]
+name = "zberac_server"
+required-features = ["ukazky"]
+
+[lints]
+workspace = true
