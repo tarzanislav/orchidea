@@ -403,6 +403,7 @@ pub fn prenes_zo_suboru_s(
         },
         Ok(_) => None,
     };
+    let neuspechov = crate::karta_pripojenie::neuspechov();
     // 2. tokeny, potom ďalšie (overenie a zápis)
     if let (None, Ok(zmeny)) = (chyba, &zmeny) {
         for z in zmeny {
@@ -464,6 +465,14 @@ pub fn prenes_zo_suboru_s(
             vysledky.retain(|x| x.id != id);
             vysledky.extend(v);
         }
+    }
+    // H489: neuložilo sa preto, že kartu mal práve iný proces – súbor ostáva aj s hodnotami a prenos sa zopakuje
+    // (predtým by sa prepísal bez nich a zadané tokeny by sa stratili)
+    if chyba.is_some() && crate::karta_pripojenie::neuspechov() != neuspechov {
+        zaznam.push(format!("{KARTA_ZANEPRAZDNENA} – súbor {SUBOR_TOKENOV} ostáva, prenos sa zopakuje"));
+        zaznam.push(riadok_s3(false, "karta_zaneprazdnena"));
+        zaznam.push("API_TOKENY prenos=chyba dovod=karta_zaneprazdnena polia=?".into());
+        return zaznam;
     }
     // dôvod, keď pole nemá vlastný výsledok (chyba inde pred overením)
     let ina = match chyba {
@@ -589,9 +598,13 @@ fn precitaj_subor(m: &dyn MiestoS3) -> Result<(&'static str, Result<String, &'st
 /// pripojený len na čítanie); volajúci skúsi prenos znova ([`treba_skusit_znova`]).
 pub const CHYBA_PRIPOJENIA: &str = "1. oddiel karty sa nedá pripojiť";
 
-/// **H372:** prenos sa nespustil, lebo 1. oddiel sa nedal pripojiť – súbor ostal nedotknutý, treba skúsiť znova.
+/// **H489:** začiatok riadka, keď sa hodnoty nedali uložiť, lebo kartu mal práve iný proces.
+const KARTA_ZANEPRAZDNENA: &str = "karta je zaneprázdnená";
+
+/// **H372:** prenos sa nespustil, lebo 1. oddiel sa nedal pripojiť (H489: alebo sa hodnoty nedali uložiť na
+/// zaneprázdnenú kartu) – súbor ostal nedotknutý, treba skúsiť znova.
 pub fn treba_skusit_znova(zaznam: &[String]) -> bool {
-    zaznam.iter().any(|r| r.starts_with(CHYBA_PRIPOJENIA))
+    zaznam.iter().any(|r| r.starts_with(CHYBA_PRIPOJENIA) || r.starts_with(KARTA_ZANEPRAZDNENA))
 }
 
 /// **H372:** riadky denníka pri súbore bez hodnôt (vzor, po prenose).
@@ -2301,6 +2314,36 @@ mod skusky {
         std::fs::write(koren.join(SUBOR_TOKENOV), "s3_adresa=http://\r\ntmdb=\r\n").unwrap();
         let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut nove);
         assert!(r.contains(&"S3_ADRESA zdroj=ziadna dovod=zly_tvar".to_string()), "{r:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// **H489:** kartu má pri ukladaní iný proces (`EBUSY` aj po čakaní) – súbor s hodnotami ostane a prenos sa zopakuje;
+    /// predtým sa prepísal bez nich a zadaný kľúč sa stratil.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h489_subor_tokenov_prezije_zaneprazdnenu_kartu() {
+        let d = docasny("h489-zaneprazdnena");
+        std::fs::create_dir_all(&d).unwrap();
+        let k = crate::karta_pripojenie::skusobne_jadro::Karta::nova("tokeny");
+        let sledovanie = crate::pozrete::KartaSledovania(k.oddiely());
+        let subor = d.join(SUBOR_TOKENOV);
+        std::fs::write(&subor, format!("tmdb={KLUC}\r\n")).unwrap();
+        let m = crate::s3::Priecinok(d.clone());
+        let mut uloz = |z: &Zmena| {
+            let n = sklenik_korene::sledovanie::Nastavenie::so_zmenou(None, z, 1_796_472_000);
+            crate::pozrete::uloz_na_kartu(&sledovanie, &n, None).map_err(|e| format!("{:?}", e.kind()))
+        };
+        k.zaneprazdni(u32::MAX);
+        let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut || None);
+        assert!(treba_skusit_znova(&r), "{r:?}");
+        assert!(r.iter().all(|x| !x.contains(KLUC)), "{r:?}");
+        assert!(std::fs::read_to_string(&subor).unwrap().contains(KLUC), "hodnota v súbore ostala");
+        k.uvolni();
+        let r = prenes_zo_suboru_s(&m, None, &mut uloz, &mut || None);
+        assert!(!treba_skusit_znova(&r), "{r:?}");
+        assert!(!std::fs::read_to_string(&subor).unwrap().contains(KLUC), "po prenose bez hodnoty");
+        let n = crate::pozrete::nastavenie_na_karte(&sledovanie).unwrap().unwrap();
+        assert_eq!(n.kluc_tmdb(), Some(KLUC));
         let _ = std::fs::remove_dir_all(&d);
     }
 

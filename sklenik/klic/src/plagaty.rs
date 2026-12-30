@@ -185,6 +185,8 @@
 //! nečinnosti ustúpi viditeľnému plagátu; pri konci procesu Domova zvyšok na kartu najviac 2 s
 //! ([`dopis_pri_konci`]); vlákna služby z prítomných jadier (aj zaparkovaných – [`pocet_vlakien`]).
 
+mod karta_znova;
+use karta_znova::vypni_kartu;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
@@ -1959,8 +1961,9 @@ struct StavKarty {
     /// **H149 D1:** práve niektoré vlákno kóduje a zapisuje na kartu – najviac jedno naraz ([`vezmi_zapis`],
     /// [`ZapisBezi`]); ostatné medzitým berú viditeľné plagáty
     zapis_bezi: bool,
-    /// karta nejde – do konca behu bez nej
+    /// karta nejde – do konca behu bez nej; H489: zaneprázdnená len do `znova` ([`karta_znova`])
     vypnuta: bool,
+    znova: Option<Instant>,
     /// **H152 (nález H150 D3):** koniec procesu – termín [`Plagaty::dopis`]; platí pre každý zápis na kartu (aj
     /// vlákna služby, ktorý práve beží) do konca procesu – žiadny zápis po ňom (SIGTERM / koniec procesu počas
     /// `fs::write` by nechal neúplný súbor)
@@ -3074,6 +3077,7 @@ impl Plagaty {
         let jazyk = self.jazyk_aktivny(druh);
         {
             let mut s = self.v.stav();
+            karta_znova::skus_zapnut(&mut s.karta);
             s.dorucenie.insert(skupina, dorucenie.clone());
             let ostatne: VecDeque<Uloha> =
                 std::mem::take(&mut s.fronta).into_iter().filter(|u| u.skupina != skupina).collect();
@@ -5900,23 +5904,9 @@ fn zapis_stav_ak_treba(v: &Vnutro, priecinok: &Path) {
     }
 }
 
-/// Karta nejde (nepripojí sa, plná, len na čítanie) – do konca behu len RAM; jeden riadok do záznamu.
-fn vypni_kartu(v: &Vnutro, e: &io::Error) {
-    let mut s = v.stav();
-    // H78: ani držaný oddiel (čítanie bez zámku) – uvoľní sa mimo zámku stavu
-    let drzana = s.drzana.take();
-    if !s.karta.vypnuta {
-        s.karta.vypnuta = true;
-        s.karta.na_zapis.clear();
-        s.karta.na_kodovanie.clear();
-        drop(s);
-        drop(drzana);
-        (v.zaznam)(format!("plagáty: karta nejde ({:?}) – len pamäť RAM", e.kind()));
-    }
-}
-
 #[cfg(test)]
 mod skusky {
+    mod h489;
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

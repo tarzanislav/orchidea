@@ -141,6 +141,7 @@ use std::time::Duration;
 mod dlazdica_s2;
 // fronta C (25. 12.): časovač vypnutia, ukazovateľ hlasitosti, predpoveď počasia, Čo je nové – zapojenie do Domova
 mod fronta_c;
+mod karta_znova; // H489: nastavenia Domova po zaneprázdnenej karte
 // H424: LÝRA – Moje médiá (vlastné fotky, videá a hudba z USB, karty a krabičky)
 mod lyra_media;
 // H318: otázka správcu systému (klon karty) – panel s tlačidlami, odpoveď KLÍČU
@@ -176,6 +177,8 @@ enum Vstup {
     /// **H337:** miesto domácnosti zo zberača sa má použiť ako voľba počasia (miesto a odtlačok zápisu) – rozhodlo
     /// vlákno `domov-zberac` podľa karty; Domov ho pošle vláknu počasia (to ho uloží) a samé otvorené okno zavrie
     PocasieDomacnosti(pd::MiestoPocasia, String),
+    /// H489: karta, ktorá bola pri štarte (alebo ukladaní) zaneprázdnená, sa uvoľnila – prečítať a uložiť voľby
+    KartaVolna,
     /// A8 (4. 12. 2026): stav obrazu od správcu systému (`OBRAZ …`) – zhasínanie ako pri stavovej obrazovke;
     /// H101: `OBRAZ cierny` vždy zhasne rovinu (aj počas šetriča)
     Obraz(StavObrazu),
@@ -795,8 +798,11 @@ fn domov_zberaca_vo_vlakne(pri_starte: bool, odosli: mpsc::Sender<Vstup>) {
     use crate::domov_zberaca as dz;
     let _ = std::thread::Builder::new().name("domov-zberac".into()).spawn(move || {
         let _ = sys::nizka_priorita();
-        let _zamok = PREVZATIE_ZBERACA.lock().unwrap_or_else(|e| e.into_inner());
         let karta = pd::karta();
+        if let Some(k) = karta.as_ref().filter(|_| pri_starte) {
+            crate::karta_pripojenie::pockaj_na_kartu(&k.0); // H489
+        }
+        let _zamok = PREVZATIE_ZBERACA.lock().unwrap_or_else(|e| e.into_inner());
         // H206: pravidlá tematických zoznamov S3 – samostatne od balíka (vlastné sloty na karte, `/run`); relácia S3 ich
         // vezme pri otvorení či otvorení ľavého menu; do denníka len veľkosť, odtlačok a čísla chybných riadkov
         let prijate_t = Path::new(dz::PRIJATE_TEMATICKE);
@@ -3193,6 +3199,12 @@ pub fn prikaz() -> i32 {
     crate::plagaty::dopis_pri_konci();
     // H73: čakajúca zmena hlasitosti na kartu
     crate::hlasitost::dokonci_domov();
+    // H489: stav strážcu požiadaviek a rozpracovaná práca vlákna s kartou (koniec šetriča ukladá poradie obrázkov) –
+    // inak by oddiel ostal po konci procesu pripojený
+    crate::s3_strazca::uloz_do_run();
+    if !crate::karta_pripojenie::zamkni_pri_konci(std::time::Duration::from_secs(2)) {
+        println!("TV karta: koniec procesu s otvorenou kartou – zvyšok uprace ďalší proces (H489)");
+    }
     kod
 }
 
@@ -5034,6 +5046,7 @@ fn prehraj_s3(
             Ok(
                 x @ (Vstup::Pocasie(_)
                 | Vstup::PocasieDomacnosti(..)
+                | Vstup::KartaVolna
                 | Vstup::Obraz(_)
                 | Vstup::Setric
                 | Vstup::Iptv(_)
@@ -5390,17 +5403,21 @@ struct VolbyTv {
     jazyk_karty: Option<String>,
     kalendar_karty: Option<String>,
     wifi: Option<String>,
+    /// H489: karta bola zaneprázdnená – voľby neprečítané alebo neuložené
+    dlh: karta_znova::DlhKarty,
 }
 
 impl VolbyTv {
     fn nacitaj(nastavenie: &sklenik_karta::NastavenieZariadenia, karta: Option<pd::KartaDomova>) -> VolbyTv {
+        let mut dlh = karta_znova::DlhKarty::default();
         let ulozene = match karta.as_ref().map(nt::citaj) {
             Some(Ok(u)) => {
                 println!("TV nastavenia: {}", u.popis());
                 u
             }
             Some(Err(e)) => {
-                println!("TV nastavenia: karta sa nedá čítať ({e}) – predvolené");
+                println!("TV nastavenia: karta sa nedá čítať ({e}) – zatiaľ predvolené, prečítajú sa neskôr");
+                dlh.neprecitane = true;
                 nt::UlozeneNastavenia::default()
             }
             None => {
@@ -5416,13 +5433,16 @@ impl VolbyTv {
         nt::nastav_vzhlad(ulozene.vzhlad);
         // H208: okraje TV tiež (stupnica obrazoviek, `/api/nastavenia`)
         nt::nastav_okraje(ulozene.okraje_tv);
-        VolbyTv {
+        let mut v = VolbyTv {
             ulozene,
             karta,
             jazyk_karty: nastavenie.jazyk.clone(),
             kalendar_karty: nastavenie.kalendar_mien.clone(),
             wifi: nastavenie.wifi.clone(),
-        }
+            dlh,
+        };
+        v.pockaj_na_kartu();
+        v
     }
 
     /// Jazyk: z Nastavení, inak `jazyk=` zo `SKLENIK.TXT`, inak predvolený.
@@ -5472,6 +5492,10 @@ impl VolbyTv {
 
     /// Uloží voľby na kartu (oddiel pripojený len na čas zápisu); výsledok do záznamu.
     fn uloz(&mut self) {
+        // H489: voľby na karte ešte nepoznáme – najprv ich prečítať, inak by ich prepísali predvolené
+        if !self.docitaj() {
+            return self.odloz_ulozenie("karta sa ešte neprečítala");
+        }
         // H89: šetrič mohol medzitým prísť z telefónu alebo PC (`/api/nastavenia` – `nt::uloz_setric`) – neprepísať
         if let Some(s) = nt::setric_ulozeny() {
             self.ulozene.setric = Some(s);
@@ -5485,6 +5509,9 @@ impl VolbyTv {
         match &self.karta {
             Some(k) => match nt::uloz(k, &self.ulozene) {
                 Ok(()) => println!("TV nastavenia: uložené ({})", self.ulozene.popis()),
+                Err(e) if crate::karta_pripojenie::je_zaneprazdnena(&e) => {
+                    self.odloz_ulozenie(&e.to_string())
+                }
                 Err(e) => println!("TV nastavenia: neuložené ({e})"),
             },
             None => println!("TV nastavenia: karta nedostupná – voľba platí len do reštartu"),
@@ -7838,20 +7865,16 @@ fn beh(
         let prvy = karta_domova.as_ref()?.0.oddiely.last()?.clone();
         pd::poloha_z_kluca(&crate::api_tokeny::KorenOddielu(crate::s3::OddielKarty { oddiely: vec![prvy] }))
     });
-    let volba = karta_domova.as_ref().and_then(|k| {
-        let (v, riadok) = pd::citaj_pri_starte(k, domacnost.as_ref(), zdroj, OBCE).ok()?;
-        if let Some(r) = riadok {
-            println!("TV {r}");
-        }
-        Some(v)
-    });
-    if let (Some(_), Some((_, o))) = (karta_domova.as_ref(), domacnost) {
+    let odtlacok = domacnost.as_ref().map(|d| d.1.clone());
+    // H489: karta zaneprázdnená – voľbu prečíta vlákno počasia, keď sa uvoľní (`znova`)
+    let (volba, znova) = karta_znova::volba_pocasia(karta_domova.as_ref(), domacnost, zdroj);
+    if let (Some(_), Some(o)) = (karta_domova.as_ref(), odtlacok) {
         *ODTLACOK_POLOHY.lock().unwrap_or_else(|e| e.into_inner()) = o;
     }
     println!("TV počasie: {}", pd::popis_volby(volba.as_ref().map(Option::as_ref)));
     // H340: obraz u používateľa – pri štarte žiadne okno (počasie z POLOHA.TXT zo Zapisovača; bez nej sa miesto
     // vyberie až na dlaždici Počasia)
-    let prve_spustenie = matches!(volba, Some(None)) && !nastavenie.pouzivatel;
+    let prve_spustenie = matches!(volba, Some(None)) && !nastavenie.pouzivatel && volby.docitaj();
     let miesto = match volba {
         Some(Some(VolbaPocasia::Miesto(m))) => Some(m),
         _ => None,
@@ -7862,6 +7885,7 @@ fn beh(
     let pocasie_vlakno = match pd::spusti_vlakno(
         karta_domova,
         miesto,
+        znova,
         Box::new(move |p| {
             let _ = tx_pocasie.send(Vstup::Pocasie(p));
         }),
@@ -7936,6 +7960,7 @@ fn beh(
     let _ = std::thread::Builder::new().name("s3-skuska".into()).spawn(move || {
         let Some(disk) = crate::s3::disk_karty() else { return };
         let Ok(miesto) = crate::s3::OddielKarty::spustacieho_disku(&disk) else { return };
+        crate::karta_pripojenie::pockaj_na_kartu(&miesto); // H489: prihlásenie S3 nie je „nič“, keď je karta zaneprázdnená
         // C 35cf3f7: voľba ľavého menu (ikony / ikony s názvami) – spoločná pre S3, IPTV a doplnky
         crate::s3::nacitaj_lave_menu(&miesto);
         // vlastník 6. 12.: meno a ikona dlaždice servera médií z karty (S3/APLIKACIA.TXT, S3/IKONA.PNG) – do
@@ -8325,6 +8350,10 @@ fn beh(
                         kresli_domov_s_temou(&mut o, &d, &mut v);
                     }
                 }
+            }
+            Ok(Vstup::KartaVolna) => {
+                let volno = s3.is_none() && okno.is_none() && o.obraz() == StavObrazu::Zapnuty && !o.setric;
+                karta_znova::karta_volna(&mut volby, (&mut o, &mut d, &mut v, &mut st), &pocasie, volno);
             }
             // H337: miesto domácnosti zo zberača – vlákno počasia ho uloží na kartu (so značkou) a hneď sa pýta; Domov
             // ukáže obec ako „čaká“; okno výberu, ktoré sa otvorilo samo, sa zavrie (miesto je zadané)
@@ -9155,6 +9184,7 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
             Ok(
                 x @ (Vstup::Pocasie(_)
                 | Vstup::PocasieDomacnosti(..)
+                | Vstup::KartaVolna
                 | Vstup::Obraz(_)
                 | Vstup::Setric
                 | Vstup::Iptv(_)
@@ -10022,6 +10052,7 @@ impl RiadenieTv {
                                 self.restart_tepom = Some(dovod);
                             }
                         }
+                        crate::karta_pripojenie::uprac_po_domove(); // H489
                         // H48: Domov končil kvôli aplikácii hybridu – hybrid sa spustí (Domov až po ňom)
                         if self.odovzdaj_hybridu(&mut h) {
                             (FazaTv::Caka, Krok::ObnovObrazovku)
@@ -10081,6 +10112,7 @@ impl RiadenieTv {
                     signal_skupine(skupina, crate::sys::SIGKILL);
                     h.push(format!("TV (A8): po Domove ostali jeho procesy ({}) – SIGKILL", zive.len()));
                 }
+                crate::karta_pripojenie::uprac_po_domove(); // H489
                 // H37: Domov skončil kvôli aplikácii hybridu – nie pád; stavová obrazovka ukáže prípravu hybridu
                 if self.odovzdaj_hybridu(&mut h) {
                     (FazaTv::Caka, Krok::ObnovObrazovku)

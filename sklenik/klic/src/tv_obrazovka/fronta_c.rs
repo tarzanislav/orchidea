@@ -548,7 +548,7 @@ pub(super) fn na_starte(
     if prve_spustenie && volby.ulozene.novinky.is_none() {
         volby.ulozene.novinky = orchidea_tv::novinky::najnovsie().map(str::to_string);
         volby.uloz();
-    } else if mozno {
+    } else if mozno && !volby.dlh.neprecitane {
         fc.oznam_noviniek(volby, o, v, d.stupnica());
     }
     fc

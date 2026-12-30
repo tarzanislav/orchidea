@@ -447,6 +447,10 @@ mod radia_zberaca;
 // v `ORCHIDEA/NASTAVENIA/` – prechod zo starých priečinkov (`.presunute`), záložná cesta na 1. oddiele
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod nastavenia_oddiel;
+// H489 (A, 30. 12. 2026): oddiel karty na čas práce – vlastný bod pripojenia každého procesu, zvyšky po skončených
+// procesoch, zaneprázdnená karta (EBUSY) sa skúsi znova
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod karta_pripojenie;
 // H79 (A, 8. 12. 2026): ďalšie nastavenia z telefónu alebo PC (stránka H68, Zapisovač H69, API-TOKENY.TXT) – S3,
 // IPTV, počasie, doplnky, poradie jazykov, Wi-Fi
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
