@@ -29,6 +29,10 @@ pub enum CisloPcm {
     BezZnamienka,
     /// IEEE 754 – 32 alebo 64 bitov.
     Plavajuce,
+    /// Telefónne kódovanie ITU-T G.711, zákon A: 8 bitov v súbore, 16 po rozbalení.
+    ZakonA,
+    /// ITU-T G.711, zákon μ.
+    ZakonMi,
 }
 
 /// Popis vzoriek PCM v kontajneri.

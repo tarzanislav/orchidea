@@ -18,6 +18,7 @@ impl PcmDekoder {
     pub fn novy(popis: PopisPcm, parametre: ParametreZvuku) -> Vysledok<PcmDekoder> {
         let ok = match popis.cislo {
             CisloPcm::Plavajuce => matches!((popis.bitov, popis.bajtov), (32, 4) | (64, 8)),
+            CisloPcm::ZakonA | CisloPcm::ZakonMi => (popis.bitov, popis.bajtov) == (16, 1),
             _ => (1..=4).contains(&popis.bajtov) && (1..=popis.bajtov * 8).contains(&popis.bitov),
         };
         if !ok || parametre.kanalov == 0 || parametre.rozlozenie.kanalov() != parametre.kanalov as u32 {
@@ -28,6 +29,19 @@ impl PcmDekoder {
         }
         Ok(PcmDekoder { popis, parametre })
     }
+}
+
+/// Vzorka G.711 na 16 bitov: znamienko, 3 bity exponentu, 4 bity mantisy; stred kroku.
+fn g711(x: u8, zakon_a: bool) -> i32 {
+    let x = i32::from(if zakon_a { x ^ 0x55 } else { !x });
+    let (e, m) = (x >> 4 & 7, x & 15);
+    let v = match (zakon_a, e) {
+        (true, 0) => (m << 4) + 8,
+        (true, _) => ((m << 4) + 0x108) << (e - 1),
+        (false, _) => (((m << 3) + 0x84) << e) - 0x84,
+    };
+    // zákon A má pri kladných číslach najvyšší bit 1, μ (po obrátení) 0
+    if (x & 0x80 != 0) == zakon_a { v } else { -v }
 }
 
 impl DekoderZvuku for PcmDekoder {
@@ -80,11 +94,12 @@ impl DekoderZvuku for PcmDekoder {
                 data.clear();
                 data.resize(n * k, 0);
                 let siroke = 8 * b as u32;
-                let posun = siroke - p.bitov as u32;
+                let posun = siroke.saturating_sub(p.bitov.into());
                 for (i, s) in paket.data.chunks_exact(b).enumerate() {
                     let u = precitaj(s);
                     let v = match cislo {
                         CisloPcm::BezZnamienka => u as i64 - (1i64 << (siroke - 1)),
+                        CisloPcm::ZakonA | CisloPcm::ZakonMi => g711(s[0], cislo == CisloPcm::ZakonA).into(),
                         _ => ((u << (64 - siroke)) as i64) >> (64 - siroke),
                     };
                     data[(i % k) * n + i / k] = (v >> posun) as i32;
@@ -124,6 +139,16 @@ mod skusky {
         match b.vzorky {
             VzorkyZvuku::Cele { data, .. } => data,
             _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn telefonne_kodovanie() {
+        for (zakon, bajty, ocak) in [
+            (CisloPcm::ZakonA, [0xD5, 0x55, 0xAA, 0x2A], [8, -8, 32_256, -32_256]),
+            (CisloPcm::ZakonMi, [0xFF, 0x7F, 0x80, 0x00], [0, 0, 32_124, -32_124]),
+        ] {
+            assert_eq!(cele(&mut dek(16, 1, PoradieBajtov::MaloKoncove, zakon, 1), &bajty), ocak);
         }
     }
 

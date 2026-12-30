@@ -36,6 +36,10 @@ pub enum FormatKontajnera {
     },
     /// Surový tok AAC v rámcoch ADTS (`.aac`, internetové rádio AAC).
     Adts,
+    /// Nekomprimovaný zvuk Microsoftu (`.wav`), aj RF64 nad 4 GB.
+    Wav,
+    /// Nekomprimovaný zvuk Apple (`.aiff`, `.aif`, `.aifc`).
+    Aiff,
 }
 
 impl FormatKontajnera {
@@ -53,6 +57,8 @@ impl FormatKontajnera {
             FormatKontajnera::Ac3 { eac3: false } => "AC-3",
             FormatKontajnera::Ac3 { eac3: true } => "E-AC-3",
             FormatKontajnera::Adts => "AAC (ADTS)",
+            FormatKontajnera::Wav => "WAV",
+            FormatKontajnera::Aiff => "AIFF",
         }
     }
 }
@@ -70,6 +76,9 @@ pub fn rozpoznaj(zaciatok: &[u8]) -> Option<FormatKontajnera> {
     // Ogg: stránka „OggS“ verzie 0 so začiatkom logického toku (RFC 3533)
     if zaciatok.len() >= 6 && zaciatok.starts_with(b"OggS") && zaciatok[4] == 0 && zaciatok[5] & 2 != 0 {
         return Some(FormatKontajnera::Ogg);
+    }
+    if let Some(f) = crate::pcm_subor::rozpoznaj(zaciatok) {
+        return Some(f);
     }
     // FLAC: „fLaC“, alebo tok začínajúci rámcom s platnou hlavičkou (CRC-8)
     if zaciatok.starts_with(b"fLaC") || crate::flac::hlavicka_ramca(zaciatok, None).is_some() {
@@ -367,6 +376,9 @@ pub fn otvor<Z: ZdrojBajtov + 'static>(zdroj: Z, limity: Limity) -> Vysledok<Box
         Some(FormatKontajnera::Ogg) => Ok(Box::new(crate::ogg::Ogg::otvor(zdroj, limity)?)),
         Some(FormatKontajnera::Ac3 { .. }) => Ok(Box::new(crate::ac3_subor::SuborAc3::otvor(zdroj, limity)?)),
         Some(FormatKontajnera::Adts) => Ok(Box::new(crate::adts_subor::SuborAdts::otvor(zdroj, limity)?)),
+        Some(FormatKontajnera::Wav | FormatKontajnera::Aiff) => {
+            Ok(Box::new(crate::pcm_subor::SuborPcm::otvor(zdroj, limity)?))
+        }
         // posledný pokus: tok FLAC s neparsovateľnými údajmi na začiatku (rámec overí CRC-8 aj CRC-16)
         None => {
             let zdroj = std::sync::Arc::new(zdroj);
@@ -438,7 +450,9 @@ mod skusky {
         assert_eq!(rozpoznaj(&ts(204, 0, 4)), Some(FormatKontajnera::MpegTs { velkost_paketu: 204 }));
         // jeden synchronizačný bajt nestačí
         assert_eq!(rozpoznaj(&[0x47, 0, 0, 0]), None);
-        assert_eq!(rozpoznaj(b"RIFF\0\0\0\0WAVE"), None);
+        assert_eq!(rozpoznaj(b"RIFF\0\0\0\0AVI "), None);
+        assert_eq!(rozpoznaj(b"RIFF\0\0\0\0WAVEfmt "), Some(FormatKontajnera::Wav));
+        assert_eq!(rozpoznaj(b"FORM\0\0\0\0AIFCFVER"), Some(FormatKontajnera::Aiff));
         // box so zlou veľkosťou nie je MP4
         assert_eq!(rozpoznaj(b"\0\0\0\x04ftypisom"), None);
         for n in 0..12 {

@@ -22,7 +22,7 @@ Použitie: over_media.py <cesta k media_pakety> <pracovný priečinok> [cesta k 
 S tretím argumentom sa súbory Ogg aj dekódujú (`kontajner::otvor` + `DekoderZvuku`, príklad `media_mpa
 --kontajner`) a porovnajú s dekódovaním FFmpeg: počet vzoriek po pre-skip a orezaní stránkou EOS (RFC 7845 §4.1,
 §4.5) presne ako rozhodca, FLAC bit po bite, Opus s odstupom signálu od rozdielu ≥ 100 dB (dekodér FFmpeg nie je
-bitovo zhodný s libopus; bitovú presnosť proti libopus overuje over_opus.py). Vorbis sa nedekóduje.
+bitovo zhodný s libopus; bitovú presnosť proti libopus overuje over_opus.py). Vorbis podrobne over_vorbis.py.
 Návratový kód 0 = všetko sedí. Výsledok je tabuľka v Markdowne (pre súhrn CI).
 """
 
@@ -90,7 +90,7 @@ VARIANTY = [
      + ["sine=frequency=440:sample_rate=48000:duration=20", "-ac", "2", "-c:v", "libx264", "-preset", "ultrafast",
         "-b:v", "6M", "-c:a", "aac", "-mpegts_flags", "+resend_headers"]),
     ("av1_opus", "mkv", OBRAZ + ZVUK + ["-c:v", "libaom-av1", "-cpu-used", "8", "-g", "10", "-c:a", "libopus"]),
-    # Ogg (RFC 3533, RFC 7845): Opus s pre-skip a orezaním konca, 5.1, 20 ms aj 60 ms, FLAC v Ogg, Vorbis (bez časov)
+    # Ogg (RFC 3533, RFC 7845): Opus s pre-skip a orezaním konca, 5.1, 20 ms aj 60 ms, FLAC v Ogg, Vorbis
     ("ogg_opus", "opus", ZVUK + ["-c:a", "libopus"]),
     ("ogg_opus_mono_60ms", "opus", ZVUK44 + ["-ac", "1", "-c:a", "libopus", "-frame_duration", "60"]),
     ("ogg_opus_51", "opus", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
@@ -242,10 +242,10 @@ def porovnaj(meno, cesta):
             poznamky.append(f"stopa {stopa}: tok {n} B bit po bite, {posunutych} paketov s nulovým bajtom zero_byte "
                             "na začiatku (H.26x príloha B), FFmpeg ho dáva na koniec predošlého")
             a_s = [dict(a, md5=b["md5"], velkost=b["velkost"]) for a, b in zip(a_s, b_s)]
-        if cesta.endswith(".ogg") and kodeky.get(stopa) == "vorbis" and all(a["pts"] is None for a in a_s):
-            # Vorbis v Ogg: media ho nedekóduje, časy paketov by vyžadovali rozbor hlavičky setup – porovná sa obsah
-            a_s = [dict(a, pts=b["pts"], trvanie=None) for a, b in zip(a_s, b_s)]
-            poznamky.append(f"stopa {stopa}: Vorbis bez časov paketov (obsah, veľkosť, kľúčovosť porovnané)")
+        if cesta.endswith(".ogg") and kodeky.get(stopa) == "vorbis" and b_s[0]["trvanie"]:
+            # prvý paket Vorbis nedá žiadny zvuk: u nás trvá 0, FFmpeg mu dá čas pred začiatkom
+            b_s = [dict(b_s[0], pts=b_s[0]["pts"] + b_s[0]["trvanie"], trvanie=0), *b_s[1:]]
+            poznamky.append(f"stopa {stopa}: prvý paket Vorbis bez zvuku (FFmpeg mu dáva čas pred začiatkom)")
         zaokruhlenych = trvani_zaokruhlenych = trvani_zo_suboru = 0
         predosly_blok = None
         for i, (a, b) in enumerate(zip(a_s, b_s)):
@@ -307,7 +307,7 @@ def porovnaj(meno, cesta):
 
 
 def dekodovanie_ogg(subory):
-    """Dekódovanie súborov Ogg (Opus, FLAC) cez kontajner a DekoderZvuku proti dekódovaniu FFmpeg."""
+    """Dekódovanie súborov Ogg (Opus, FLAC, Vorbis) cez kontajner a DekoderZvuku proti dekódovaniu FFmpeg."""
     import numpy as np
     print("\n| Ogg – dekódovanie | kodek | kanálov | vzoriek | vzoriek rozhodcu | SNR rozdielu | výsledok |")
     print("|---|---|---|---|---|---|---|")
@@ -413,7 +413,7 @@ def main():
             RIADKY.append(f"| {meno} | – | – | ⏭ zapisovač FFmpeg nevie ({chyba}) |")
             continue
         porovnaj(meno, cesta)
-        if DEKODER and meno.startswith("ogg_") and "vorbis" not in meno:
+        if DEKODER and meno.startswith("ogg_"):
             na_dekodovanie.append((meno, cesta))
         if mkvmerge and pripona == "mkv":
             druhy = os.path.join(PRAC, f"{meno}_mkvmerge.mkv")

@@ -547,6 +547,14 @@
       "posudenie_charty": "slobodné nástroje len ako rozhodcovia; žiadny ich kód nie je v ORCHIDEI"
     },
     {
+      "meno": "WAV (RIFF, IBM a Microsoft 1991, doplnok 1994; RF64 podľa EBU Tech 3306), AIFF 1.3 a AIFF-C (Apple 1989 a 1991) a ITU-T G.711",
+      "trieda": "B",
+      "licencia": "verejne dostupné opisy formátov – nič sa neprevzalo (len význam polí a výpočet G.711)",
+      "kde": "nie sú v repozitári ani v programe – vlastný kód v media/src/pcm_subor.rs a media/src/pcm.rs",
+      "ucel": "čítanie nekomprimovaného zvuku WAV a AIFF; správnosť overuje FFmpeg vzorka po vzorke (media/nastroje/over_pcm.py)",
+      "posudenie_charty": "bežné formáty zvuku bez vojenského účelu a bez patentov"
+    },
+    {
       "meno": "ITU-T H.262 (02/2000) | ISO/IEC 13818-2 – Generic coding of moving pictures and associated audio information: Video; ISO/IEC 11172-2 (MPEG-1 video)",
       "trieda": "B",
       "licencia": "odporúčanie ITU-T, vydanie 2000 voľne na stiahnutie na itu.int – nič sa neprevzalo (len znalosť syntaxe, kódov a výpočtov)",
