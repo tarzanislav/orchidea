@@ -31,6 +31,31 @@ pub trait Zberac {
     fn program(&self) -> Option<PathBuf>;
 }
 
+/// Zberač, ktorý nebeží (mimo Windows ho niet).
+#[derive(Debug, Clone, Copy)]
+pub struct Ziadny;
+
+impl Zberac for Ziadny {
+    fn bezi(&self) -> bool {
+        false
+    }
+    fn rozumie(&self) -> bool {
+        false
+    }
+    fn nainstaluj(&self) -> bool {
+        false
+    }
+    fn ukonci(&self) -> bool {
+        false
+    }
+    fn ukonci_hned(&self) -> bool {
+        false
+    }
+    fn program(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
 /// Program zberača z príkazu v priečinku Po spustení (`start "…" "<cesta>" --skryte`).
 pub fn program_z_prikazu(text: &str) -> Option<PathBuf> {
     let r = text.lines().find(|r| r.trim_start().starts_with("start "))?;

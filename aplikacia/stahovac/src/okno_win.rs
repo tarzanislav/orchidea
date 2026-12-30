@@ -564,9 +564,12 @@ unsafe extern "system" fn vyber_priecinka_init(hwnd: Hwnd, m: u32, _lp: isize, d
     0
 }
 
-/// Výber priečinka sťahovania (dialóg Windows).
-pub fn vyber_priecinok(hwnd: Hwnd, zaciatok: &Path) -> Option<PathBuf> {
-    let titulok = w("Vyber priečinok, kam sa budú sťahovať filmy, seriály a relácie");
+/// Otázka pri výbere priečinka sťahovania.
+pub const KAM_STAHOVAT: &str = "Vyber priečinok, kam sa budú sťahovať filmy, seriály a relácie";
+
+/// Výber priečinka (dialóg Windows) s otázkou `nadpis`.
+pub fn vyber_priecinok(hwnd: Hwnd, zaciatok: &Path, nadpis: &str) -> Option<PathBuf> {
+    let titulok = w(nadpis);
     let z = w(&zaciatok.display().to_string());
     let mut meno = vec![0u16; 260];
     let b = VyberPriecinkaW {
@@ -599,7 +602,7 @@ fn vybav_ziadosti(hwnd: Hwnd) {
             ZiadostOkna::UkazSubor(p) => ukaz_subor(hwnd, &p),
             ZiadostOkna::Kopiruj(t) => nastav_schranku(hwnd, &t),
             ZiadostOkna::VyberPriecinok(p) => {
-                if let Some(novy) = vyber_priecinok(hwnd, &p) {
+                if let Some(novy) = vyber_priecinok(hwnd, &p, KAM_STAHOVAT) {
                     s_stavom(|s| {
                         s.riadenie.vybrany_priecinok(novy);
                         po_zmene(s);

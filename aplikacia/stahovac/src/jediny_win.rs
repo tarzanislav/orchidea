@@ -30,7 +30,7 @@ fn w(s: &str) -> Vec<u16> {
 /// Smie sa program spustiť? `false` = už beží (jeho okno sa ukázalo dopredu) alebo je otvorené staré okno.
 /// `titulok` je názov okna nového programu.
 pub fn smie_bezat(titulok: &str) -> bool {
-    let (trieda, meno, nase) = (w(TRIEDA_STAREHO), w(MENO_ZAMKU), w(titulok));
+    let trieda = w(TRIEDA_STAREHO);
     // SAFETY: všetky texty sú UTF-16 zakončené nulou a žijú počas volaní; zámok drží proces až do konca
     unsafe {
         let stare = FindWindowW(trieda.as_ptr(), std::ptr::null());
@@ -39,6 +39,16 @@ pub fn smie_bezat(titulok: &str) -> bool {
             SetForegroundWindow(stare);
             return false;
         }
+    }
+    jedine_okno(MENO_ZAMKU, titulok)
+}
+
+/// Beží s týmto zámkom len jedno okno: druhé spustenie ukáže to otvorené. Vlastný zámok má aj okno zberača, ktoré
+/// s účtom ani frontou nepracuje a smie byť otvorené popri programe.
+pub fn jedine_okno(zamok: &str, titulok: &str) -> bool {
+    let (meno, nase) = (w(zamok), w(titulok));
+    // SAFETY: všetky texty sú UTF-16 zakončené nulou a žijú počas volaní; zámok drží proces až do konca
+    unsafe {
         CreateMutexW(std::ptr::null(), 0, meno.as_ptr());
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return true;

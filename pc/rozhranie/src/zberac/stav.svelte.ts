@@ -66,8 +66,10 @@ export function obnovuj() {
   const zisti = () => { if (!document.hidden && !caka) void nacitaj() }
   const c = setInterval(zisti, OBNOVA_MS)
   document.addEventListener('visibilitychange', zisti)
+  /* zmenšené okno program nečíta; po návrate sa obnoví hneď */
+  window.addEventListener('focus', zisti)
   void nacitaj()
-  return () => { clearInterval(c); document.removeEventListener('visibilitychange', zisti) }
+  return () => { clearInterval(c); document.removeEventListener('visibilitychange', zisti); window.removeEventListener('focus', zisti) }
 }
 export function chod(strana: Strana, kr: number | null = null) {
   if (strana === 'krabicka' && okno.strana !== 'krabicka') okno.odkial = okno.strana

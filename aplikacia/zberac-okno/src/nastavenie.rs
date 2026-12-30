@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 const SUBOR: &str = "zberac.txt";
 const NEPOUZIVANE: &str = "nepouzivane";
 
-/// Je zberač na tomto počítači nastavený? Bez neho sa okno zberača nikde neponúka.
-pub fn je_nastaveny() -> bool {
-    sklenik_korene::zber::priecinok_nastavenia().is_some_and(|p| priecinok(&citaj(&p)).is_some())
+/// Priečinok nastavenia, keď je zberač na tomto počítači nastavený. Bez neho sa okno zberača nikde neponúka.
+pub fn nastaveny() -> Option<PathBuf> {
+    sklenik_korene::zber::priecinok_nastavenia().filter(|p| priecinok(&citaj(p)).is_some())
 }
 
 pub fn citaj(nastavenia: &Path) -> String {
