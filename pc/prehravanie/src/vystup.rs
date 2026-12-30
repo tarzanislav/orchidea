@@ -108,16 +108,19 @@ pub struct Ukazovany {
     pub rozmer: (u32, u32),
     pub bitov: u8,
     pub farby: Farby,
+    /// ide na obrazovku so zapnutým HDR s týmto najväčším jasom (cd/m²); inak sa HDR prevádza na bežný obraz
+    pub na_hdr: Option<u32>,
 }
 
 impl fmt::Display for Ukazovany {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} × {}, {} bitov", self.rozmer.0, self.rozmer.1, self.bitov)?;
         match self.farby {
-            Farby::Bezne => Ok(()),
-            Farby::Hdr10 { jas } => write!(f, ", HDR10 ({jas} cd/m²)"),
-            Farby::Hlg => f.write_str(", HLG"),
+            Farby::Bezne => {}
+            Farby::Hdr10 { jas } => write!(f, ", HDR10 ({jas} cd/m²)")?,
+            Farby::Hlg => f.write_str(", HLG")?,
         }
+        self.na_hdr.map_or(Ok(()), |jas| write!(f, " na HDR obrazovku ({jas} cd/m²)"))
     }
 }
 

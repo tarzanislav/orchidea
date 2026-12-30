@@ -16,6 +16,7 @@ use orchidea_prehravanie::prehravac::{Faza, Povod, Stav, zisk};
 use orchidea_prehravanie::umiestnenie::{Obdlznik, Tvar};
 use orchidea_prehravanie::windows::HWND;
 use orchidea_prehravanie::windows::grafika::Grafika;
+use orchidea_prehravanie::windows::obrazovka::NaHdr;
 use orchidea_prehravanie::windows::plocha::{Plocha, Sposob};
 use orchidea_prehravanie::windows::prehravac::{Nastavenie, Prehravac, Prikaz};
 use orchidea_prehravanie::windows::zataz::{Skupina, Spotreba};
@@ -52,6 +53,7 @@ pub struct Program {
     zataz_karty: Mutex<Option<Option<ZatazKarty>>>,
     /// v čom karta prešla skúškou; kým sa nezistí, dekóduje procesor
     karta: Mutex<KartaVie>,
+    na_hdr: NaHdr,
     /// stránka je načítaná a počúva
     pub pripravena: AtomicBool,
     /// obraz je zmenšený v rohu okna
@@ -122,6 +124,7 @@ impl Program {
             grafika: g,
             plocha: plocha.clone(),
             karta: *zamok(&self.karta),
+            na_hdr: self.na_hdr,
         };
         let (o, stav) = (okno.clone(), self.stav.clone());
         let prehravac = Prehravac::spusti(n, move |s| {
@@ -359,6 +362,7 @@ pub fn spusti() {
             zataz: Mutex::new(None),
             zataz_karty: Mutex::new(None),
             karta: Mutex::default(),
+            na_hdr: bez_cloveka.as_ref().map_or(NaHdr::PodlaObrazovky, |b| b.na_hdr),
             pripravena: AtomicBool::new(false),
             v_rohu: AtomicBool::new(false),
         })

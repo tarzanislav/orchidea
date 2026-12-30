@@ -21,12 +21,14 @@ use windows::Win32::Graphics::DirectComposition::{
     IDCompositionDevice, IDCompositionTarget, IDCompositionTransform, IDCompositionVisual,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_ALPHA_MODE_IGNORE, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM,
+    DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_WINDOW_CHANGES, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIOutput, IDXGISwapChain2,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIOutput, IDXGISwapChain2, IDXGISwapChain3,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -51,6 +53,8 @@ enum Hostenie {
 /// Čo zanikne s grafickou kartou.
 struct Vnutro {
     retaz: IDXGISwapChain2,
+    /// snímky sú pre obrazovku so zapnutým HDR
+    hdr: bool,
     hostenie: Hostenie,
 }
 
@@ -180,14 +184,31 @@ impl Plocha {
             m.zobrazene = zobrazene;
             zmena
         };
-        if zmena {
-            let priznaky = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-            if let Some(v) = &*self.vnutro() {
-                // SAFETY: rovnaké príznaky ako pri vytvorení; nikto nedrží snímku reťaze (vyžaduje opis)
-                unsafe { v.retaz.ResizeBuffers(0, video.0, video.1, DXGI_FORMAT_UNKNOWN, priznaky)? };
-            }
+        if zmena && let Some(v) = &*self.vnutro() {
+            v.nastav_snimky(video, v.hdr)?;
         }
         self.prepocitaj()
+    }
+
+    /// Snímky budú pre obrazovku so zapnutým HDR (signál PQ, farby BT.2020, 10 bitov) alebo zase bežné. Volať za
+    /// rovnakých podmienok ako [`Self::zmen_video`]. Pri chybe ostanú bežné.
+    pub fn nastav_hdr(&self, ano: bool) -> Result<()> {
+        let video = self.video();
+        let mut vnutro = self.vnutro();
+        let Some(v) = vnutro.as_mut().filter(|v| v.hdr != ano) else { return Ok(()) };
+        let vysledok = v.nastav_snimky(video, ano);
+        v.hdr = ano && vysledok.is_ok();
+        if ano && vysledok.is_err() {
+            v.nastav_snimky(video, false)?;
+        }
+        vysledok
+    }
+
+    /// Okno programu (alebo vlastné podokno), podľa ktorého sa pozná obrazovka.
+    pub fn okno(&self) -> HWND {
+        match self.okna {
+            Okna::Program(h) | Okna::Podokno(h) => h,
+        }
     }
 
     fn prepocitaj(&self) -> Result<()> {
@@ -325,7 +346,28 @@ impl Vnutro {
         let retaz: IDXGISwapChain2 = retaz.cast()?;
         // SAFETY: reťaz má príznak čakania; dve pripravené snímky pokryjú krátke zaváhanie procesora
         unsafe { retaz.SetMaximumFrameLatency(2)? };
-        Ok(Self { retaz, hostenie })
+        Ok(Self { retaz, hdr: false, hostenie })
+    }
+}
+
+impl Vnutro {
+    /// Rozmer a druh snímok reťaze. Nikto nesmie držať žiadnu jej snímku.
+    fn nastav_snimky(&self, video: (u32, u32), hdr: bool) -> Result<()> {
+        let (format, farby) = if hdr {
+            (DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+        } else {
+            (DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709)
+        };
+        let priznaky = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        // SAFETY: rovnaké príznaky ako pri vytvorení; že nikto nedrží snímku reťaze, vyžaduje opis
+        unsafe { self.retaz.ResizeBuffers(0, video.0, video.1, format, priznaky)? };
+        match self.retaz.cast::<IDXGISwapChain3>() {
+            // SAFETY: platná reťaz
+            Ok(r) => unsafe { r.SetColorSpace1(farby) }.or_else(|e| if hdr { Err(e) } else { Ok(()) }),
+            // staršie Windows iné než bežné farby nemajú
+            Err(e) if hdr => Err(e),
+            Err(_) => Ok(()),
+        }
     }
 }
 

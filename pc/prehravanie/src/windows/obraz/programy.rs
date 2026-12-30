@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Programy grafickej karty na kreslenie videa.
 
+use crate::farby::DruhHdr;
 use crate::windows::grafika::Grafika;
 use crate::windows::shader;
 use windows::Win32::Graphics::Direct3D11::{
@@ -77,8 +78,8 @@ float4 bod(float4 poloha : SV_Position) : SV_Target {
 }
 ";
 
-/// HDR na bežnú obrazovku; výpočet a tabuľky sú z `farba::hdr`, tu je len ich použitie. Druhá časť je v [`HDR10`]
-/// alebo [`HLG`].
+/// HDR; výpočet a tabuľky sú z `farba::hdr`, tu je len ich použitie. Odkiaľ svetlo ide, hovorí [`HDR10`] alebo
+/// [`HLG`], kam ide, [`NA_BEZNU`] alebo [`NA_HDR`].
 const HDR: &str = r"
 Texture1D<float> svetlo : register(t3);  // signal na svetlo
 Texture1D<float> faktor : register(t4);  // najvacsia zlozka na nasobok jasu
@@ -89,12 +90,18 @@ float z_tabulky(Texture1D<float> t, float e) {
     return lerp(t.Load(int2(i, 0)), t.Load(int2(i + 1, 0)), x - i);
 }
 
-// svetlo pre beznu obrazovku (1 = biela) v BT.2020
-float3 na_sdr(float3 signal);
+// svetlo v BT.2020, 1 = najviac, co obrazovka ukaze (na beznej biela)
+float3 svetlo_bodu(float3 signal);
 
-float4 bod(float4 poloha : SV_Position) : SV_Target {
+float3 z_videa(float4 poloha) {
     float2 u = zaciatok + poloha.xy * mierka;
-    float3 l = na_sdr(saturate(rgb(jas.Sample(linearne, u), farba.Sample(linearne, u + posun_farby)).rgb));
+    return svetlo_bodu(saturate(rgb(jas.Sample(linearne, u), farba.Sample(linearne, u + posun_farby)).rgb));
+}
+";
+
+const NA_BEZNU: &str = r"
+float4 bod(float4 poloha : SV_Position) : SV_Target {
+    float3 l = z_videa(poloha);
     float3 c = float3(dot(gamut_r.rgb, l), dot(gamut_g.rgb, l), dot(gamut_b.rgb, l));
     // farby mimo BT.709: prilis svetla sa stmavi, zaporna sa odsyti k jasu
     c /= max(1, max(c.r, max(c.g, c.b)));
@@ -105,9 +112,24 @@ float4 bod(float4 poloha : SV_Position) : SV_Target {
 }
 ";
 
+/// Svetlo (1 = 10 000 cd/m²) na signál PQ (SMPTE ST 2084).
+pub const PQ: &str = r"
+float3 pq(float3 l) {
+    float3 x = pow(saturate(l), 2610.0 / 16384);
+    return pow((3424.0 / 4096 + 2413.0 / 128 * x) / (1 + 2392.0 / 128 * x), 2523.0 / 32);
+}
+";
+
+/// Obrazovka so zapnutým HDR; `gamut_r.w` je jej najväčší jas v desaťtisícoch cd/m².
+const NA_HDR: &str = r"
+float4 bod(float4 poloha : SV_Position) : SV_Target {
+    return float4(pq(z_videa(poloha) * gamut_r.w), 1);
+}
+";
+
 /// Signál PQ: svetlo v cd/m², násobok podľa signálu najväčšej zložky.
 const HDR10: &str = r"
-float3 na_sdr(float3 e) {
+float3 svetlo_bodu(float3 e) {
     return float3(z_tabulky(svetlo, e.r), z_tabulky(svetlo, e.g), z_tabulky(svetlo, e.b))
         * z_tabulky(faktor, max(e.r, max(e.g, e.b)));
 }
@@ -115,7 +137,7 @@ float3 na_sdr(float3 e) {
 
 /// Signál HLG: svetlo scény, z neho svetlo obrazovky (gama 1,2 podľa jasu), násobok podľa jeho štvrtej odmocniny.
 const HLG: &str = r"
-float3 na_sdr(float3 e) {
+float3 svetlo_bodu(float3 e) {
     float3 s = float3(z_tabulky(svetlo, e.r), z_tabulky(svetlo, e.g), z_tabulky(svetlo, e.b));
     s *= pow(saturate(dot(s, float3(0.2627, 0.6780, 0.0593))), 0.2);
     return s * z_tabulky(faktor, sqrt(sqrt(max(s.r, max(s.g, s.b)))));
@@ -132,7 +154,7 @@ pub struct Hodnoty {
     pub pole: f32,
     pub porovnat: f32,
     pub rozmer: [f32; 4],
-    /// BT.2020 → BT.709 v lineárnom svetle (len pri HDR)
+    /// BT.2020 → BT.709 v lineárnom svetle; na HDR obrazovku namiesto toho jej jas (len pri HDR)
     pub gamut: [[f32; 4]; 3],
 }
 
@@ -168,10 +190,19 @@ impl Kreslenie {
             g: g.clone(),
             cela: shader::program(g, &format!("{HODNOTY}{CELA}"))?,
             polia: shader::program(g, &format!("{HODNOTY}{POLIA}"))?,
-            hdr10: shader::program(g, &format!("{HODNOTY}{HDR}{HDR10}"))?,
-            hlg: shader::program(g, &format!("{HODNOTY}{HDR}{HLG}"))?,
+            hdr10: shader::program(g, &format!("{HODNOTY}{HDR}{HDR10}{NA_BEZNU}"))?,
+            hlg: shader::program(g, &format!("{HODNOTY}{HDR}{HLG}{NA_BEZNU}"))?,
             hodnoty: shader::hodnoty::<Hodnoty>(g)?,
             vzorkovac: vzorkovac.ok_or_else(Error::empty)?,
         })
+    }
+
+    /// Program pre obrazovku so zapnutým HDR; pripraví sa, až keď ho treba, väčšina počítačov taký film nikdy nepustí.
+    pub(super) fn na_hdr(&self, druh: DruhHdr) -> Result<Program> {
+        let odkial = match druh {
+            DruhHdr::Hdr10 => HDR10,
+            DruhHdr::Hlg => HLG,
+        };
+        shader::program(&self.g, &format!("{HODNOTY}{HDR}{odkial}{PQ}{NA_HDR}"))
     }
 }

@@ -78,6 +78,8 @@ pub struct Dielo {
     pub jazyky: Vec<String>,
     /// kedy sa titulky zapnú samy, pozri [`titulky_k_zvuku`]
     pub titulky: KedyTitulky,
+    /// na obrazovku so zapnutým HDR ho poslať bez prevodu
+    pub na_hdr: bool,
     pub predosly: Option<Sused>,
     pub dalsi: Option<Sused>,
     pub pozeranie: Pozeranie,
@@ -96,6 +98,7 @@ impl Dielo {
             zdroj: Zdroj::Subor(cesta),
             jazyky: Vec::new(),
             titulky: KedyTitulky::default(),
+            na_hdr: false,
             predosly: None,
             dalsi: None,
             pozeranie,

@@ -9,7 +9,7 @@
 
 use crate::vystup::{ChybaZvuku, Dekoder, ObrazoveTitulky, Platno, Prud, Ukazovany, Zvukovka};
 use kapitoly::Kapitoly;
-use krok::Krok;
+use krok::{KoniecUseku, Krok};
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania};
 use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea, ZvukHdmi};
@@ -272,7 +272,7 @@ pub struct Slucka<D: Dekoder, P> {
     faza: Faza,
     krok: Krok,
     /// koniec úseku, na ktorom sa má pozastaviť
-    zastav_na: Option<i64>,
+    zastav_na: Option<KoniecUseku>,
     pocty: Pocty,
     /// koľko dekodérov videa zlyhalo
     zlyhalo: u32,

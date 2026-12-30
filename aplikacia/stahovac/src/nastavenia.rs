@@ -9,7 +9,7 @@
 //! `2` = názvoslovie č. 2 s bodkami – predvolené, `1` = č. 1 Jellyfin; priečinky ostávajú „Názov (rok)“).
 //! `tempo=` (najviac toľkonásobok rýchlosti pozerania pri archíve, predvolene 4; 0 = naplno).
 //! `vzhlad=` (vzhľad okna PC – [`VZHLADY`], predvolene svetlý), `titulky_kedy=` (`auto` – k cudziemu zvuku,
-//! `vzdy`, `nikdy`). Neznáme riadky sa ignorujú.
+//! `vzdy`, `nikdy`), `hdr_obrazovka=` (1 = film v HDR posielať na obrazovku so zapnutým HDR bez prevodu). Neznáme riadky sa ignorujú.
 
 use crate::prehravanie::KedyTitulky;
 use crate::system::predvoleny_priecinok_stahovania;
@@ -59,6 +59,9 @@ pub struct Nastavenia {
     pub titulky_velkost: u32,
     /// kedy prehrávač titulky zapne sám
     pub titulky_kedy: KedyTitulky,
+    /// film v HDR posielať na obrazovku so zapnutým HDR bez prevodu na bežný obraz; predvolene nie, kým to niekto
+    /// neuvidí na skutočnej obrazovke
+    pub hdr_obrazovka: bool,
     pub kinovna_filmy: bool,
     pub kinovna_serialy: bool,
     pub posun_servera_min: Option<i32>,
@@ -95,6 +98,7 @@ impl Default for Nastavenia {
             dalsi_sam: true,
             titulky_velkost: 100,
             titulky_kedy: KedyTitulky::KedTreba,
+            hdr_obrazovka: false,
             kinovna_filmy: true,
             kinovna_serialy: true,
             posun_servera_min: None,
@@ -151,12 +155,13 @@ impl Nastavenia {
             u8::from(self.kinovna_serialy)
         ));
         t.push_str(&format!(
-            "odporucania={}\nstlmit_pozrete={}\ndalsi_sam={}\ntitulky_velkost={}\ntitulky_kedy={}\n",
+            "odporucania={}\nstlmit_pozrete={}\ndalsi_sam={}\ntitulky_velkost={}\ntitulky_kedy={}\nhdr_obrazovka={}\n",
             u8::from(self.odporucania),
             u8::from(self.stlmit_pozrete),
             u8::from(self.dalsi_sam),
             self.titulky_velkost,
-            self.titulky_kedy.slovo()
+            self.titulky_kedy.slovo(),
+            u8::from(self.hdr_obrazovka)
         ));
         if let Some(p) = self.posun_servera_min {
             t.push_str(&format!("posun_servera_min={p}\n"));
@@ -195,6 +200,7 @@ impl Nastavenia {
                 "odporucania" => n.odporucania = v != "0",
                 "stlmit_pozrete" => n.stlmit_pozrete = v != "0",
                 "dalsi_sam" => n.dalsi_sam = v != "0",
+                "hdr_obrazovka" => n.hdr_obrazovka = v == "1",
                 "titulky_kedy" => n.titulky_kedy = KedyTitulky::zo_slova(v).unwrap_or_default(),
                 "titulky_velkost" => {
                     n.titulky_velkost = v.parse().ok().filter(|p| VELKOST_TITULKOV.contains(p)).unwrap_or(100)
@@ -252,6 +258,7 @@ mod skusky {
             dalsi_sam: false,
             titulky_velkost: 130,
             titulky_kedy: KedyTitulky::Nikdy,
+            hdr_obrazovka: true,
             kinovna_filmy: false,
             kinovna_serialy: true,
             posun_servera_min: Some(60),

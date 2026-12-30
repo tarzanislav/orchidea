@@ -827,6 +827,7 @@ impl Riadenie {
             ("dalsi_sam", n.dalsi_sam.into()),
             ("titulky_velkost", n.titulky_velkost.into()),
             ("titulky_kedy", n.titulky_kedy.slovo().into()),
+            ("hdr_obrazovka", n.hdr_obrazovka.into()),
             ("vymena", self.most_vymena()),
         ])
     }
@@ -904,6 +905,7 @@ impl Riadenie {
             "odporucania" => self.nastavenia.odporucania = h == "true",
             "stlmit_pozrete" => self.nastavenia.stlmit_pozrete = h == "true",
             "dalsi_sam" => self.nastavenia.dalsi_sam = h == "true",
+            "hdr_obrazovka" => self.nastavenia.hdr_obrazovka = h == "true",
             "titulky_kedy" => {
                 self.nastavenia.titulky_kedy = crate::prehravanie::KedyTitulky::zo_slova(h)
                     .ok_or("Titulky môžu byť auto, vzdy alebo nikdy.")?;

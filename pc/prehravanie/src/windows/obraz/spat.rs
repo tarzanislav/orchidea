@@ -8,21 +8,44 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, ID3D11RenderTargetView, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_SAMPLE_DESC,
+};
 use windows::core::{Error, Result};
 
 /// Čo `kresli` nakreslí do cieľa mimo obrazovky, ako body RGB.
 pub fn body(
     g: &Grafika,
-    (cs, cv): (u32, u32),
+    rozmer: (u32, u32),
     kresli: impl FnOnce(&ID3D11RenderTargetView),
 ) -> Result<Vec<[u8; 3]>> {
+    let v = precitaj(g, rozmer, DXGI_FORMAT_B8G8R8A8_UNORM, kresli)?;
+    Ok(v.into_iter().map(|[b, g, r, _]| [r, g, b]).collect())
+}
+
+/// To isté, ale cieľ je taký, aký dostáva obrazovka so zapnutým HDR: 10 bitov na zložku.
+pub fn body_hdr(
+    g: &Grafika,
+    rozmer: (u32, u32),
+    kresli: impl FnOnce(&ID3D11RenderTargetView),
+) -> Result<Vec<[u16; 3]>> {
+    let v = precitaj(g, rozmer, DXGI_FORMAT_R10G10B10A2_UNORM, kresli)?;
+    let zlozky = |b: [u8; 4]| [0, 10, 20].map(|posun| (u32::from_le_bytes(b) >> posun & 1023) as u16);
+    Ok(v.into_iter().map(zlozky).collect())
+}
+
+fn precitaj(
+    g: &Grafika,
+    (cs, cv): (u32, u32),
+    format: DXGI_FORMAT,
+    kresli: impl FnOnce(&ID3D11RenderTargetView),
+) -> Result<Vec<[u8; 4]>> {
     let mut t = D3D11_TEXTURE2D_DESC {
         Width: cs,
         Height: cv,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        Format: format,
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
@@ -45,7 +68,7 @@ pub fn body(
             .flat_map(|y| {
                 let r = m.pData.cast::<u8>().add(y * m.RowPitch as usize);
                 let r = std::slice::from_raw_parts(r, cs as usize * 4);
-                r.chunks_exact(4).map(|b| [b[2], b[1], b[0]]).collect::<Vec<_>>()
+                r.as_chunks::<4>().0.to_vec()
             })
             .collect();
         g.kontext.Unmap(&kopia, 0);
@@ -72,7 +95,7 @@ fn porovnaj(g: &Grafika, s: &SnimkaKarty, k: &Kreslenie, z_karty: KresleneVideo)
     let mut z_pamate = KresleneVideo::z_pamate(k, (z.sirka, z.vyska), v.hlbka)?;
     z_pamate.nahraj_z_pamate(Roviny { jas, krok_jasu: krok, farba, krok_farby: krok }, false)?;
     let nakresli = |mut k: KresleneVideo| {
-        k.priprav_hdr(&v.popis, v.hdr)?;
+        k.priprav_hdr(&v.popis, v.hdr, None)?;
         body(g, (v.okno[2], v.okno[3]), |c| k.kresli(c, v.okno, &v.popis, None))
     };
     let (a, b) = (nakresli(z_karty)?, nakresli(z_pamate)?);

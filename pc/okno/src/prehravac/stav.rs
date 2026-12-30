@@ -273,6 +273,7 @@ impl Ohlasene {
                 ("bitov", i64::from(o.bitov).into()),
                 ("farby", farby.into()),
                 ("jas", jas.map_or(Json::Null, |j| i64::from(j).into())),
+                ("na_hdr", o.na_hdr.map_or(Json::Null, |j| i64::from(j).into())),
             ])
         });
         obj(vec![

@@ -299,3 +299,29 @@ fn h169_otvorenie_fmp4_necita_cely_subor() {
         assert!(!vsetky(&mut m).is_empty());
     }
 }
+
+/// Kapitoly z FFmpegu: zoznam aj textová stopa. Stopa kapitol nesmie byť v ponuke titulkov.
+#[test]
+fn kapitoly() {
+    let d = include_bytes!("data/kapitoly.mp4").to_vec();
+    let miesto = d.windows(4).position(|w| w == b"chpl").unwrap();
+    let mut bez_zoznamu = d.clone();
+    bez_zoznamu[miesto..miesto + 4].copy_from_slice(b"free");
+    let ma_byt = [(0, "Úvod"), (1_500, "Mlyn pri potoku"), (4_250, "Záverečné titulky")];
+    for d in [d.clone(), bez_zoznamu.clone()] {
+        let mut m = Mp4::otvor(PametovyZdroj::novy(d), Limity::default()).unwrap();
+        let k: Vec<_> =
+            m.kapitoly().iter().map(|k| (k.od_ns / 1_000_000, k.nazov.as_deref().unwrap())).collect();
+        assert_eq!(k, ma_byt);
+        assert_eq!(m.stopy().iter().map(|s| s.kodek.clone()).collect::<Vec<_>>(), [Kodek::H264, Kodek::Aac]);
+        assert!(vsetky(&mut m).iter().all(|p| p.stopa < 2));
+    }
+    // poškodený zoznam alebo stopa film nepokazí
+    for i in 0..60 {
+        let mut x = if i % 2 == 0 { d.clone() } else { bez_zoznamu.clone() };
+        x[miesto - 4 + i] ^= 0xff;
+        if let Ok(m) = Mp4::otvor(PametovyZdroj::novy(x), Limity::default()) {
+            assert!(m.kapitoly().len() <= 1000);
+        }
+    }
+}

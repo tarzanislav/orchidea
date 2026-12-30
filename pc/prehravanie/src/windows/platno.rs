@@ -2,9 +2,11 @@
 //! **Plátno prehrávača**: snímku z dekodéra nakreslí do plochy pod stránkou a odovzdá obrazovke.
 
 use super::budik::{HlasenieStraty, Zvonec};
+use super::cas;
 use super::grafika::Grafika;
 use super::karta::{SnimkaKarty, Vlastnosti};
 use super::obraz::{KresleneVideo, Kreslenie, Pole, Roviny};
+use super::obrazovka::{NaHdr, Obrazovka};
 use super::plocha::Plocha;
 use super::titulky::KresleneTitulky;
 use crate::dekodovanie::Pozicana;
@@ -91,6 +93,7 @@ pub struct PlatnoPlochy {
     /// čo o farbách hovorí kontajner
     farba: FarbaVidea,
     ukazany: Option<Ukazovany>,
+    obrazovka: Obrazovka,
 }
 
 /// Všetko, čo žije na jednej karte.
@@ -111,12 +114,21 @@ struct Kresliar {
     ciel: Option<(ID3D11RenderTargetView, (u32, u32))>,
     /// rozmer a tvar, ktoré plocha už pozná; pýtať sa jej pri každej snímke by znamenalo čakať na vlákno okna
     miesto: Option<[(u32, u32); 2]>,
+    /// najväčší jas obrazovky, keď sú snímky reťaze v HDR
+    na_hdr: Option<u32>,
+    /// reťaz HDR odmietla, viac sa to neskúša
+    hdr_nejde: bool,
     /// čo sa má nakresliť ako druhé pole poslednej snímky
     druhe: Option<(Pole, [u32; 4], PopisObrazu)>,
 }
 
 impl PlatnoPlochy {
-    pub fn nove(grafika: SpolocnaGrafika, plocha: Arc<Plocha>, zvonec: Zvonec) -> Result<Self> {
+    pub fn nove(
+        grafika: SpolocnaGrafika,
+        plocha: Arc<Plocha>,
+        zvonec: Zvonec,
+        na_hdr: NaHdr,
+    ) -> Result<Self> {
         let kresli = Some(Kresliar::novy(&grafika.teraz(), plocha.clone(), &zvonec)?);
         Ok(Self {
             grafika,
@@ -128,6 +140,7 @@ impl PlatnoPlochy {
             tvar: None,
             farba: FarbaVidea::default(),
             ukazany: None,
+            obrazovka: Obrazovka::nova(na_hdr),
         })
     }
 
@@ -181,6 +194,8 @@ impl Kresliar {
             video: None,
             ciel: None,
             miesto: None,
+            na_hdr: None,
+            hdr_nejde: false,
             druhe: None,
         })
     }
@@ -197,7 +212,7 @@ impl Kresliar {
             None => KresleneVideo::z_pamate(&self.kreslenie, rozmer, hlbka)?,
         };
         let v = self.video.insert(v);
-        v.priprav_hdr(&vlastnosti.popis, vlastnosti.hdr)?;
+        v.priprav_hdr(&vlastnosti.popis, vlastnosti.hdr, self.na_hdr)?;
         match s {
             Snimka::Karta(s) => v.nahraj_z_karty(&s.karta, s.miesto, prekladana),
             Snimka::Pamat(s) => {
@@ -232,13 +247,7 @@ impl Kresliar {
         tvar: Option<(u32, u32)>,
     ) -> Result<()> {
         if self.ciel.as_ref().is_none_or(|c| c.1 != rozmer) {
-            // reťaz sa dá zväčšiť, až keď jej snímku nikto nedrží, ani v odložených príkazoch karty
-            self.ciel = None;
-            // SAFETY: odpojí ciele a dokončí príkazy vlastného zariadenia
-            unsafe {
-                self.g.kontext.OMSetRenderTargets(None, None);
-                self.g.kontext.Flush();
-            }
+            self.pust_ciel();
         }
         let zobrazene = tvar.unwrap_or_else(|| zobrazeny_rozmer(rozmer, popis.pomer_stran));
         if self.miesto != Some([rozmer, zobrazene]) {
@@ -257,6 +266,29 @@ impl Kresliar {
         Ok(())
     }
 
+    /// Reťaz sa dá zmeniť, až keď jej snímku nikto nedrží, ani v odložených príkazoch karty.
+    fn pust_ciel(&mut self) {
+        self.ciel = None;
+        // SAFETY: odpojí ciele a dokončí príkazy vlastného zariadenia
+        unsafe {
+            self.g.kontext.OMSetRenderTargets(None, None);
+            self.g.kontext.Flush();
+        }
+    }
+
+    /// Ďalšie snímky budú pre obrazovku so zapnutým HDR s jasom `jas`, alebo bežné.
+    fn prepni_hdr(&mut self, jas: Option<u32>) {
+        let jas = jas.filter(|_| !self.hdr_nejde);
+        if jas.is_some() != self.na_hdr.is_some() {
+            self.pust_ciel();
+            if self.plocha.nastav_hdr(jas.is_some()).is_err() {
+                (self.hdr_nejde, self.na_hdr) = (true, None);
+                return;
+            }
+        }
+        self.na_hdr = jas;
+    }
+
     /// Nakreslí poslednú prevzatú snímku a odovzdá ju obrazovke.
     fn odovzdaj(
         &mut self,
@@ -268,7 +300,7 @@ impl Kresliar {
         self.priprav_ciel((okno[2], okno[3]), popis, tvar)?;
         if let (Some(v), Some((c, _))) = (&self.video, &self.ciel) {
             v.kresli(c, okno, popis, pole);
-            self.titulky.kresli(c, (okno[2], okno[3]));
+            self.titulky.kresli(c, (okno[2], okno[3]), self.na_hdr.is_some());
         }
         // SAFETY: platná reťaz
         unsafe { self.retaz.Present(1, DXGI_PRESENT(0)).ok()? };
@@ -292,7 +324,7 @@ pub(super) fn ukazovany(v: &Vlastnosti) -> Ukazovany {
         None => Farby::Bezne,
     };
     let bitov = if v.hlbka == Hlbka::Desat { 10 } else { 8 };
-    Ukazovany { rozmer: (v.okno[2], v.okno[3]), bitov, farby }
+    Ukazovany { rozmer: (v.okno[2], v.okno[3]), bitov, farby, na_hdr: None }
 }
 
 fn chyba(e: Error) -> String {
@@ -312,10 +344,14 @@ impl Platno<Pozicana<Snimka>> for PlatnoPlochy {
         let Vlastnosti { okno, popis, horne_skor, .. } = vlastnosti;
         let pole =
             horne_skor.filter(|_| !k.g.softverova).map(|horne| if horne { Pole::Horne } else { Pole::Dolne });
+        // bežný film na obrazovke s HDR upraví systém sám
+        let film_hdr = pole.is_none() && hdr(&popis).is_some();
+        let jas = if film_hdr { self.obrazovka.hdr(self.plocha.okno(), cas::teraz_ns()) } else { None };
+        k.prepni_hdr(jas);
         k.nahraj(s, &vlastnosti, pole.is_some()).map_err(chyba)?;
         k.odovzdaj(okno, &popis, pole, self.tvar).map_err(chyba)?;
         k.druhe = pole.map(|p| (p.druhe(), okno, popis));
-        self.ukazany = Some(ukazovany(&vlastnosti));
+        self.ukazany = Some(Ukazovany { na_hdr: k.na_hdr, ..ukazovany(&vlastnosti) });
         Ok(if pole.is_some() { Ukazane::PrvePole } else { Ukazane::Cela })
     }
 

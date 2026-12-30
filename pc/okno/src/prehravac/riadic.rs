@@ -45,6 +45,7 @@ pub struct Zadanie {
     pub od_ns: i64,
     pub zisk: f32,
     pub titulky: TitulkyKZvuku,
+    pub na_hdr: bool,
 }
 
 /// Bežiaci prehrávač; keď zanikne, prehrávanie skončí.
@@ -365,7 +366,7 @@ impl Vlakno {
         let od_ms = od_ms.unwrap_or(d.od_ms).min(i64::MAX as u64 / 1_000_000) as i64;
         let od_ns = if povod == Povod::Zive { 0 } else { od_ms * 1_000_000 };
         self.system.tvar(Tvar::Povodny);
-        let z = Zadanie { zdroj, povod, od_ns, zisk: self.zisk(), titulky };
+        let z = Zadanie { zdroj, povod, od_ns, zisk: self.zisk(), titulky, na_hdr: d.na_hdr };
         match self.system.pusti(z, Box::new(hlas)) {
             Ok(hra) => {
                 self.film = Some(Film {

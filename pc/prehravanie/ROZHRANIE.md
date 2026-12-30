@@ -25,7 +25,7 @@ Bez poľa `urob` vráti stav (časť 3).
 | `zastavit` | – | koniec, obraz zmizne, miesto sa uloží | 1 |
 | `posun` | `na_ms` alebo `o_ms` | na presné miesto, alebo o toľko dopredu či dozadu; ukáže prvú snímku **od** tohto času | 1 |
 | `krok` | `o` (−250 až 250, okrem 0) | o toľko snímok; najprv pozastaví. Len súbor na disku | hotové |
-| `usek` | `od_ms`, `do_ms` | zahrá úsek a pred `do_ms` pozastaví; zruší ho pauza, posun aj krok. Len súbor na disku | hotové |
+| `usek` | `od_ms`, `do_ms` | zahrá úsek a pozastaví na jeho poslednej snímke; snímka na hranici patrí tam, kde je jej väčšia časť, ako pri strihu; zruší ho pauza, posun aj krok. Len súbor na disku | hotové |
 | `nazivo` | – | späť na živé vysielanie | 1 |
 | `stopa` | `druh` (`zvuk`, `titulky`), `id` alebo `null` | iný zvuk, iné titulky, `null` = bez titulkov | 1 |
 | `hlasitost` | `hodnota` 0–100 | platí hneď aj uložené nabudúce | 1 |
@@ -182,8 +182,14 @@ p.prikaz(Prikaz::Pozastav(true));
   `obraz` (rozmer, bity, HDR), `dekoduje_karta`, `karta_zlyhala` a `praca` (čas po častiach, počet zobudení).
 - **HDR10** sa prevádza na bežnú obrazovku podľa jasu, s akým bol film pripravený (z obrazu; bez údaja 1 000 cd/m²).
   Farby hovorí kontajner, a čo neuvádza, to obraz. V `udaje` je to pole
-  `obraz: {sirka, vyska, bitov, farby: "bezne|hdr10|hlg", jas}`; kým obraz nebol, `null`. **HLG** (HDR z vysielania) sa prevádza
-  rovnako, jas mu dáva norma.
+  `obraz: {sirka, vyska, bitov, farby: "bezne|hdr10|hlg", jas, na_hdr}`; kým obraz nebol, `null`. **HLG** (HDR
+  z vysielania) sa prevádza rovnako, jas mu dáva norma.
+- **Obrazovka so zapnutým HDR** (`Nastavenie.na_hdr`, nastavenie `hdr_obrazovka`, predvolene vypnuté): film v HDR ide
+  na ňu bez prevodu na bežný obraz. Čo je jasnejšie, než obrazovka zvládne, sa stíši podľa ITU-R BT.2390; film, ktorý
+  zvládne celý, ide bez zmeny. Biela v obrázkových titulkoch má 203 cd/m². Či je HDR zapnuté, sa overuje pri filme
+  štyrikrát za sekundu, takže vypnutie HDR aj presun okna na inú obrazovku sa prejavia do ďalšej snímky (pri pauze až
+  po pokračovaní). Bežný film sa nemení, na takej obrazovke ho upraví systém. `na_hdr` v `udaje` je jas obrazovky,
+  s ktorým sa kreslí, inak `null`.
 - **Súbor z disku zabaľ do `citanie::Dopredu`** (`kontajner::otvor(Dopredu::novy(SuborovyZdroj::otvor(…)?), …)`).
   Ďalšie megabajty potom číta vlákno na pozadí a pomalý disk alebo súbor na inom počítači nezastaví obraz.
 - **Do `Cargo.toml` programu patrí** táto časť; bez nej stojí dekodér H.264 asi o dve tretiny viac procesora:

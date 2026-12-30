@@ -8,6 +8,7 @@ use super::cas;
 use super::grafika::Grafika;
 use super::h264::DekoderH264;
 use super::hevc::DekoderHevc;
+use super::obrazovka::NaHdr;
 use super::platno::{PlatnoPlochy, Snimka, SpolocnaGrafika};
 use super::plocha::Plocha;
 use super::zataz::cas_vlakna_ns;
@@ -52,6 +53,7 @@ pub struct Nastavenie {
     pub plocha: Arc<Plocha>,
     /// čo má dekódovať grafická karta (výsledok jej skúšky), ostatné procesor
     pub karta: KartaVie,
+    pub na_hdr: NaHdr,
 }
 
 /// Bežiaci prehrávač. Keď zanikne, prehrávanie skončí.
@@ -160,7 +162,7 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
         };
         Ok(VlaknoDekodera::kartou(Dvojica { karta, procesor }, zobud))
     };
-    let platno = PlatnoPlochy::nove(grafika, n.plocha, zvonec.clone())?;
+    let platno = PlatnoPlochy::nove(grafika, n.plocha, zvonec.clone(), n.na_hdr)?;
     let mut s =
         Slucka::nova(n.zdroj, Box::new(ZvukovkaWindows::nova(n.rezim)), Box::new(vyroba), platno, n.volby);
     s.nastav_hlasitost(n.hlasitost);

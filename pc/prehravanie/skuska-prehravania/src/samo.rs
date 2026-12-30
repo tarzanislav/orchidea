@@ -4,8 +4,10 @@
 use crate::okno::{Program, pusti};
 use orchidea_media::stopa::DruhStopy;
 use orchidea_prehravanie::prehravac::{Faza, Stav};
+use orchidea_prehravanie::vystup::Farby;
 use orchidea_prehravanie::windows::budik::Zvonec;
 use orchidea_prehravanie::windows::grafika::Grafika;
+use orchidea_prehravanie::windows::obrazovka::NaHdr;
 use orchidea_prehravanie::windows::prehravac::Prikaz;
 use std::ffi::OsString;
 use std::fmt::Write;
@@ -20,13 +22,18 @@ const MS: i64 = 1_000_000;
 pub struct Beh {
     subor: PathBuf,
     vysledok: PathBuf,
+    pub na_hdr: NaHdr,
 }
 
 impl Beh {
-    /// `--sam <súbor> <výsledok>`
+    /// `--sam <súbor> <výsledok>`; `--sam-hdr` kreslí film v HDR, akoby mala obrazovka zapnuté HDR s jasom 600 cd/m².
     pub fn z_prikazu(mut a: impl Iterator<Item = OsString>) -> Option<Self> {
-        (a.next()? == "--sam").then_some(())?;
-        Some(Self { subor: a.next()?.into(), vysledok: a.next()?.into() })
+        let na_hdr = match a.next()?.to_str()? {
+            "--sam" => NaHdr::PodlaObrazovky,
+            "--sam-hdr" => NaHdr::Vzdy(600),
+            _ => return None,
+        };
+        Some(Self { subor: a.next()?.into(), vysledok: a.next()?.into(), na_hdr })
     }
 
     /// Vráti návratový kód programu: 0 = všetko podľa očakávania.
@@ -152,6 +159,13 @@ impl Beh {
         let _ = writeln!(zapis, "vynechania: {:?}", s.vynechania);
         let _ = writeln!(zapis, "dekóduje karta: {}, zlyhala: {:?}", s.dekoduje_karta, s.karta_zlyhala);
         let _ = writeln!(zapis, "obraz: {}", s.obraz.map(|o| o.to_string()).unwrap_or_default());
+        if matches!(self.na_hdr, NaHdr::Vzdy(_)) {
+            match s.obraz {
+                Some(o) if o.farby == Farby::Bezne => return Err("film nebol rozpoznaný ako HDR".into()),
+                Some(o) if o.na_hdr.is_none() => return Err("reťaz snímok HDR neprijala".into()),
+                _ => {}
+            }
+        }
         Ok(())
     }
 }
@@ -167,9 +181,11 @@ fn strih(p: &Program, ciel: i64, zapis: &mut String) -> Result<(), String> {
         snimka = p.stav().snimka_ns.unwrap_or(ma_byt);
         let _ = writeln!(zapis, "krok {o}: snímka {} ms, trval {} ms", snimka / MS, od.elapsed().as_millis());
     }
-    let po = ciel + 2_000 * MS;
+    // koniec na hranici snímky, ako ho pošle editor
+    let po = snimka + 1_600 * MS;
     p.prikaz(Prikaz::Usek(ciel + 1_000 * MS, po));
-    cakaj(p, 20, |s| s.faza == Faza::Pozastavene && s.poloha_ns >= po)?;
+    cakaj(p, 20, |s| s.faza == Faza::Pozastavene && s.snimka_ns.is_some_and(|n| n > po - 200 * MS))?;
+    sleep(Duration::from_millis(100));
     let posledna = teraz(p).snimka_ns.unwrap_or(0);
     let _ = writeln!(zapis, "úsek skončil na snímke {} ms, koniec {} ms", posledna / MS, po / MS);
     if !(po - 41 * MS..po).contains(&posledna) {

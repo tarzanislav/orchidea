@@ -16,6 +16,7 @@
 //!   vzoriek stôp (ako `earliest_presentation_time` v `sidx`, §8.16.3; rovnako ako MPEG-TS): `tfdt` + posun
 //!   kompozície (`trun`, aj záporný vo verzii 1) − `media_time` zoznamu úprav (+ prázdna úprava). Zoznam úprav,
 //!   ktorý mapuje `tfdt` na 0, dá os od 0 (`None`).
+//! - **Kapitoly**: zoznam `udta/chpl`, inak textová stopa, na ktorú odkazuje `tref/chap` (QuickTime File Format).
 //! - PCM v QuickTime (`twos`, `sowt`, `in24`, `in32`, `fl32`, `fl64`, `raw `, `lpcm`) a ISO `ipcm`/`fpcm` – vzorky jedného
 //!   kúska sa zlúčia do paketov ≈ 20 ms (nie po jednej vzorke).
 //! - **Živý prúd** ([`Mp4::otvor_zivy`], segmenty fMP4 v HLS – RFC 8216 §3.3, D5): inicializácia (`moov` s `mvex`)
@@ -23,12 +24,13 @@
 //!   prečítané sa uvoľní. `moov` musí prísť pred vzorkami (súbor s `moov` na konci živo nejde).
 
 use crate::cas::{na_ns, z_ns, zakladna_z_frekvencie};
-use crate::kontajner::{FormatKontajnera, Kontajner, PolohaPaketu, Posun};
+use crate::kontajner::{FormatKontajnera, Kapitola, Kontajner, PolohaPaketu, Posun};
 use crate::limity::Limity;
 use crate::paket::Paket;
 use crate::stopa::{
     CisloPcm, DruhStopy, FarbaVidea, Kodek, ParametreVidea, ParametreZvuku, PopisPcm, PoradieBajtov, Stopa,
 };
+use crate::titulky::pakety::text_paketu;
 use crate::zdroj::{Citac, ZdrojBajtov};
 use crate::znacky::{self, Znacky};
 use crate::zvuk::RozlozenieKanalov;
@@ -355,6 +357,7 @@ pub struct Mp4<Z> {
     fronta: VecDeque<VzorkaFragmentu>,
     koniec: u64,
     znacky: Option<Znacky>,
+    kapitoly: Vec<Kapitola>,
     /// živý prúd zo siete ([`crate::zivy::ZivyZdroj`])
     zivy: bool,
     /// posledné „nič“ znamenalo čakanie na údaje
@@ -366,6 +369,10 @@ pub struct Mp4<Z> {
     /// začiatok časovej osi ([`Kontajner::zaciatok_ns`]) – len fragmentovaný súbor s osou inde ako od 0
     zaciatok_ns: Option<i64>,
 }
+
+const NAJVIAC_KAPITOL: usize = 1000;
+/// Názvy kapitol zo stopy sa čítajú len vtedy, keď ležia takto blízko pri sebe (jedno čítanie).
+const NAZVY_SPOLU: u64 = 256 << 10;
 
 /// Koľko `moof` najviac prečítať pri otvorení na určenie začiatku osi (stopy v samostatných fragmentoch).
 const MOOF_NA_ZACIATOK: u32 = 8;
@@ -396,6 +403,7 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
             fronta: VecDeque::new(),
             koniec,
             znacky: None,
+            kapitoly: Vec::new(),
             zivy,
             cakam: false,
             uvolnene: 0,
@@ -452,6 +460,7 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
         }
         let moov = moov.ok_or_else(|| chyba("súbor nemá box moov"))?;
         m.citaj_moov(&moov)?;
+        m.kapitoly_zo_stopy(&moov);
         if m.stopy.is_empty() {
             return Err(chyba("súbor nemá stopy"));
         }
@@ -632,6 +641,8 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
                 // značky iTunes/QuickTime (`udta/meta/ilst`) – chyba v nich nevadí
                 b"udta" => {
                     self.znacky = znacky::mp4_udta(o).filter(|z| !z.je_prazdne());
+                    let chpl = podbox(o, b"chpl").ok().flatten();
+                    self.kapitoly = chpl.and_then(|d| zoznam_kapitol(d).ok()).unwrap_or_default();
                 }
                 b"mvex" => {
                     self.fragmentovane = true;
@@ -687,6 +698,51 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
             }
         }
         Ok(())
+    }
+
+    /// Kapitoly môžu byť aj textová stopa, na ktorú sa iné stopy odvolávajú (`tref/chap`, tak ich píše QuickTime);
+    /// časy má v tabuľkách, názvy vo vzorkách. Takú stopu ani obrázky ku kapitolám nikto nemá prehrávať, zo zoznamu
+    /// preto zmiznú. Chyba v nich otvorenie nepokazí.
+    fn kapitoly_zo_stopy(&mut self, moov: &[u8]) {
+        let odkazy: Vec<u32> = boxy(moov)
+            .map_while(Result::ok)
+            .filter(|(t, _)| t == b"trak")
+            .filter_map(|(_, trak)| podbox(podbox(trak, b"tref").ok()??, b"chap").ok()?)
+            .flat_map(|o| o.chunks_exact(4).map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])))
+            .collect();
+        let je_kapitolami = |s: &StavStopy| odkazy.contains(&s.id);
+        if odkazy.is_empty() || self.stav.iter().all(je_kapitolami) {
+            return;
+        }
+        let text = |i: &usize| je_kapitolami(&self.stav[*i]) && self.stopy[*i].druh == DruhStopy::Titulky;
+        if self.kapitoly.is_empty()
+            && let Some(i) = (0..self.stopy.len()).find(text)
+        {
+            self.kapitoly = self.vzorky_kapitol(i).unwrap_or_default();
+        }
+        for i in (0..self.stopy.len()).rev() {
+            if odkazy.contains(&self.stav[i].id) {
+                self.stopy.remove(i);
+                self.stav.remove(i);
+            }
+        }
+    }
+
+    fn vzorky_kapitol(&mut self, stopa: usize) -> Option<Vec<Kapitola>> {
+        let polohy = self.polohy_stopy(stopa)?;
+        if polohy.len() > NAJVIAC_KAPITOL {
+            return None;
+        }
+        // názvy roztrúsené po celom súbore by zo siete znamenali požiadavku na každý; potom ostanú len časy
+        let od = polohy.iter().map(|p| p.pozicia).min()?;
+        let po = polohy.iter().map(|p| p.pozicia.saturating_add(p.velkost.unwrap_or(0))).max()?;
+        let spolu = (po - od <= NAZVY_SPOLU).then(|| self.c.presne(od, (po - od) as usize).ok()).flatten();
+        let nazov = |p: &PolohaPaketu| {
+            let zac = (p.pozicia - od) as usize;
+            let t = text_paketu(spolu?.get(zac..zac + p.velkost? as usize)?);
+            Some(t.trim().to_string()).filter(|t| !t.is_empty())
+        };
+        Some(polohy.iter().map(|p| Kapitola { od_ns: p.cas_ns, nazov: nazov(p) }).collect())
     }
 
     /// Jedna stopa; `None` = stopa bez podporeného druhu (napríklad časový kód, nápoveda).
@@ -1037,6 +1093,30 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
     }
 }
 
+/// Kapitoly z `moov/udta/chpl`. Tento box v norme nie je, píšu ho však bežné programy.
+fn zoznam_kapitol(d: &[u8]) -> Vysledok<Vec<Kapitola>> {
+    let mut c = C { d, p: 0 };
+    // staršia verzia má počet v jednom bajte, novšia vyhradený bajt a štyri bajty
+    let pocet = match c.plny()?.0 {
+        0 => u32::from(c.u8()?),
+        _ => {
+            c.u8()?;
+            c.u32()?
+        }
+    };
+    let mut v = Vec::new();
+    for _ in 0..pocet.min(NAJVIAC_KAPITOL as u32) {
+        // čas v stovkách nanosekúnd
+        let od_ns = i64::try_from(c.u64()?).ok().and_then(|t| t.checked_mul(100));
+        let n = usize::from(c.u8()?);
+        let nazov = String::from_utf8_lossy(c.bajty(n)?).trim().to_string();
+        let od_ns = od_ns.ok_or_else(|| chyba("čas kapitoly"))?;
+        v.push(Kapitola { od_ns, nazov: Some(nazov).filter(|n| !n.is_empty()) });
+    }
+    v.sort_by_key(|k| k.od_ns);
+    Ok(v)
+}
+
 /// Popis vzorky (prvý záznam `stsd`): kodek, konfigurácia, parametre.
 fn popis_vzorky(stsd: &[u8], stopa: &mut Stopa, stav: &mut StavStopy) -> Vysledok<()> {
     let mut c = C { d: stsd, p: 0 };
@@ -1314,6 +1394,10 @@ impl<Z: ZdrojBajtov> Kontajner for Mp4<Z> {
 
     fn format(&self) -> FormatKontajnera {
         self.format
+    }
+
+    fn kapitoly(&self) -> &[Kapitola] {
+        &self.kapitoly
     }
 
     fn stopy(&self) -> &[Stopa] {

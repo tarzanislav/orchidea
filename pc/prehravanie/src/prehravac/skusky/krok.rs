@@ -147,19 +147,23 @@ fn krok_cez_spoj_po_strihu() {
 
 #[test]
 fn usek_sa_sam_zastavi() {
-    for (od, po) in [(3_000, 4_000), (1_234, 1_900), (6_000, 6_020)] {
+    let useky = [(3_000, 4_000), (1_234, 1_900), (6_000, 6_020)];
+    // koniec na každom mieste snímky a obnovy obrazovky
+    for (od, po) in useky.into_iter().chain((0..45).map(|n| (2_000 + n, 2_500 + n))) {
         let mut x = Pokus::novy(film, vec![true], None);
         x.bez(S);
         x.snimky();
         x.s.prehraj_usek(od * MS, po * MS, x.teraz.get());
         assert_eq!(x.bez(4 * S), Cakanie::default(), "na konci spí");
         let videne: Vec<i64> = x.snimky().iter().map(|v| v.1).collect();
+        // snímka patrí tam, kde je jej väčšia časť, ako v `lyra_stiahnutie::strih`
+        let stred = |n: i64| (cas_snimky(n) + cas_snimky(n + 1)) / 2;
         let ma_byt: Vec<i64> =
-            (0..).skip_while(|&n| cas_snimky(n) < od * MS).take_while(|&n| cas_snimky(n) < po * MS).collect();
+            (0..).skip_while(|&n| stred(n) <= od * MS).take_while(|&n| stred(n) <= po * MS).collect();
         // úsek kratší než snímka ukáže aspoň tú, ktorou by sa začínal
         assert!(videne == ma_byt || ma_byt.is_empty() && videne.len() == 1, "{od}–{po}: {videne:?}");
         assert_eq!(snimka(&x), videne.last().map(|&n| cas_snimky(n)));
-        assert!((x.poloha_ms() - po).abs() <= 45, "{po}: {}", x.poloha_ms());
+        assert!((x.poloha_ms() - po).abs() <= 63, "{po}: {}", x.poloha_ms());
         // ďalej sa hrá bez zastavenia
         x.s.pozastav(false, x.teraz.get());
         x.bez(S);
@@ -182,11 +186,11 @@ fn usek_zrusi_clovek_alebo_koniec_filmu() {
     x.bez(S);
     assert_eq!(x.s.stav(x.teraz.get()).faza, Faza::Hra);
     // po konci filmu, z pauzy aj znova: vždy ostane stáť na poslednej snímke
-    for _ in 0..2 {
-        x.s.prehraj_usek(9 * S, 20 * S, x.teraz.get());
+    for po in (0..15).map(|n| TRVANIE + (n * 7 - 60) * MS).chain([20 * S, 20 * S]) {
+        x.s.prehraj_usek(9 * S, po, x.teraz.get());
         x.bez(3 * S);
         let posledna = snimka(&x).unwrap();
-        assert!(posledna > TRVANIE - 42 * MS, "{posledna}");
+        assert!(posledna > po.min(TRVANIE) - 63 * MS, "{posledna}");
     }
     x.s.pozastav(false, x.teraz.get());
     x.bez(S);

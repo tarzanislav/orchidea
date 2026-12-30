@@ -219,6 +219,8 @@ fn cele_rozhranie() {
     let n = s.ok(&kedy("vzdy"));
     assert_eq!(n.kluc("titulky_kedy").and_then(Json::text).as_deref(), Some("vzdy"));
     assert!(s.prikaz(&kedy("občas")).kluc("chyba").is_some());
+    assert!(!ano(&n, "hdr_obrazovka"), "predvolene vypnuté");
+    assert!(ano(&s.ok(r#"{"prikaz":"nastav","kluc":"hdr_obrazovka","hodnota":"true"}"#), "hdr_obrazovka"));
     let n = s.ok(r#"{"prikaz":"nastav","kluc":"jazyky","hodnota":"slk,ces,eng"}"#);
     assert_eq!(n.kluc("jazyky").and_then(Json::text).as_deref(), Some("slk, ces, eng"));
     assert!(s.prikaz(r#"{"prikaz":"nastav","kluc":"predstih_min","hodnota":"999"}"#).kluc("chyba").is_some());

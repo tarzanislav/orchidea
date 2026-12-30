@@ -8,6 +8,7 @@ use orchidea_prehravanie::karta_vie::{KartaVie, Skuska};
 use orchidea_prehravanie::prehravac::Prikaz;
 use orchidea_prehravanie::umiestnenie::{Obdlznik, Tvar};
 use orchidea_prehravanie::windows::grafika::Grafika;
+use orchidea_prehravanie::windows::obrazovka::NaHdr;
 use orchidea_prehravanie::windows::plocha::{Plocha, Sposob};
 use orchidea_prehravanie::windows::prehravac::{Nastavenie, Prehravac};
 use orchidea_prehravanie::windows::zvuk::Rezim;
@@ -179,6 +180,7 @@ impl System for Obraz {
                 grafika,
                 plocha,
                 karta: karta.vie(),
+                na_hdr: if z.na_hdr { NaHdr::PodlaObrazovky } else { NaHdr::Nikdy },
             };
             Ok(Prehravac::spusti(n, move |s| {
                 if s.karta_zlyhala.is_some() {

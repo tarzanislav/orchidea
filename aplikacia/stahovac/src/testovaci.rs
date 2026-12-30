@@ -69,7 +69,7 @@ const PRIKAZY: [&str; 22] = [
     "vymena",
     "nastavenia",
 ];
-const NASTAVENIA: [&str; 9] = [
+const NASTAVENIA: [&str; 10] = [
     "jazyky",
     "len_moje_zvuk",
     "len_moje_titulky",
@@ -79,6 +79,7 @@ const NASTAVENIA: [&str; 9] = [
     "dalsi_sam",
     "titulky_kedy",
     "titulky_velkost",
+    "hdr_obrazovka",
 ];
 
 pub fn smie(prikaz: &str, nastavenie: &str) -> Result<(), String> {

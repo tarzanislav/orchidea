@@ -13,8 +13,8 @@ use super::grafika::Grafika;
 use crate::farby::{DruhHdr, Hlbka, Matica, hdr};
 use orchidea_farba::hdr::{Parametre, PrevodHdr, TabulkyHlg};
 use orchidea_hevc::PopisObrazu;
-use programy::Hodnoty;
 pub use programy::Kreslenie;
+use programy::{Hodnoty, Program};
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Graphics::Direct3D::{
     D3D_SRV_DIMENSION_TEXTURE2D, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -31,7 +31,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::core::{Error, Result};
 
-mod programy;
+pub(super) mod programy;
 pub mod spat;
 
 /// Pole prekladaného obrazu: párne riadky (0, 2 …) alebo nepárne.
@@ -87,9 +87,12 @@ pub struct KresleneVideo {
     hdr: Option<Hdr>,
 }
 
-/// Prevod HDR na bežnú obrazovku pre jas, s akým bol film pripravený.
+/// Prevod HDR pre jas, s akým bol film pripravený, a pre obrazovku.
 struct Hdr {
-    pre: (DruhHdr, Parametre),
+    /// posledné je najväčší jas obrazovky so zapnutým HDR; `None` = bežná
+    pre: (DruhHdr, Parametre, Option<u32>),
+    /// program pre obrazovku so zapnutým HDR; `None` pri HDR10, ktoré tam môže ísť bez zmeny
+    na_hdr: Option<Program>,
     /// signál → svetlo, najväčšia zložka → násobok
     tabulky: [Option<ID3D11ShaderResourceView>; 2],
     gamut: [[f32; 4]; 3],
@@ -117,8 +120,10 @@ fn tabulka(g: &Grafika, hodnoty: &[f32]) -> Result<Option<ID3D11ShaderResourceVi
 }
 
 impl Hdr {
-    fn nove(g: &Grafika, pre: (DruhHdr, Parametre)) -> Result<Self> {
-        let p = PrevodHdr::novy(&pre.1);
+    fn nove(k: &Kreslenie, pre: (DruhHdr, Parametre, Option<u32>)) -> Result<Self> {
+        let (g, p) = (&k.g, PrevodHdr::novy(&pre.1));
+        let bez_zmeny = pre.0 == DruhHdr::Hdr10 && pre.1.biela_sdr >= pre.1.max_zdroja;
+        let na_hdr = pre.2.filter(|_| !bez_zmeny).map(|_| k.na_hdr(pre.0)).transpose()?;
         let tabulky = match pre.0 {
             DruhHdr::Hdr10 => [tabulka(g, p.tabulka_svetla())?, tabulka(g, p.tabulka_faktora())?],
             DruhHdr::Hlg => {
@@ -126,7 +131,8 @@ impl Hdr {
                 [tabulka(g, &t.scena)?, tabulka(g, &t.faktor)?]
             }
         };
-        Ok(Self { pre, tabulky, gamut: p.matica().map(|[a, b, c]| [a, b, c, 0.0]) })
+        let jas = pre.2.map_or(0.0, |j| j as f32 / 10_000.0);
+        Ok(Self { pre, na_hdr, tabulky, gamut: p.matica().map(|[a, b, c]| [a, b, c, jas]) })
     }
 }
 
@@ -205,13 +211,21 @@ impl KresleneVideo {
         (self.je_z_karty(), self.rozmer, self.hlbka) == (z_karty, rozmer, hlbka)
     }
 
-    /// Obraz v HDR sa bude prevádzať na bežnú obrazovku; `jas` = s akým bol film HDR10 pripravený, HLG ho má daný
-    /// normou.
-    pub fn priprav_hdr(&mut self, popis: &PopisObrazu, jas: Option<Parametre>) -> Result<()> {
+    /// Obraz v HDR sa bude prevádzať na obrazovku; `jas` = s akým bol film HDR10 pripravený, HLG ho má daný normou.
+    /// `na_hdr` = najväčší jas obrazovky so zapnutým HDR; `None` = bežná obrazovka.
+    pub fn priprav_hdr(
+        &mut self,
+        popis: &PopisObrazu,
+        jas: Option<Parametre>,
+        na_hdr: Option<u32>,
+    ) -> Result<()> {
         let Some(druh) = hdr(popis) else { return Ok(()) };
-        let jas = jas.filter(|_| druh == DruhHdr::Hdr10).unwrap_or_default();
-        if self.hdr.as_ref().is_none_or(|h| h.pre != (druh, jas)) {
-            self.hdr = Some(Hdr::nove(&self.k.g, (druh, jas))?);
+        let mut jas = jas.filter(|_| druh == DruhHdr::Hdr10).unwrap_or_default();
+        if let Some(j) = na_hdr {
+            jas.biela_sdr = f64::from(j);
+        }
+        if self.hdr.as_ref().is_none_or(|h| h.pre != (druh, jas, na_hdr)) {
+            self.hdr = Some(Hdr::nove(&self.k, (druh, jas, na_hdr))?);
         }
         Ok(())
     }
@@ -291,11 +305,13 @@ impl KresleneVideo {
         pole: Option<Pole>,
     ) {
         let hdr = self.hdr.as_ref().filter(|h| pole.is_none() && hdr(popis) == Some(h.pre.0));
-        let program = match (pole, hdr.map(|h| h.pre.0)) {
+        let program = match (pole, hdr) {
             (Some(_), _) => &self.k.polia,
-            (None, Some(DruhHdr::Hdr10)) => &self.k.hdr10,
-            (None, Some(DruhHdr::Hlg)) => &self.k.hlg,
             (None, None) => &self.k.cela,
+            // signál filmu je priamo to, čo obrazovka čaká
+            (None, Some(h)) if h.pre.2.is_some() => h.na_hdr.as_ref().unwrap_or(&self.k.cela),
+            (None, Some(h)) if h.pre.0 == DruhHdr::Hdr10 => &self.k.hdr10,
+            (None, Some(_)) => &self.k.hlg,
         };
         let predtym = self.predtym.as_ref().filter(|p| p.1).map(|p| p.0.pohlady[0].clone());
         let (s, v) = (self.rozmer.0 as f32, self.rozmer.1 as f32);
