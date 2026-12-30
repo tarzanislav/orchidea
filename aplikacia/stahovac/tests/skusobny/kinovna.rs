@@ -155,7 +155,7 @@ impl Svet {
                 nazov(i),
                 1950 + i % 77,
                 (i % 70) as f64 / 10.0 + 2.0,
-                if i % 3 == 0 { r#""4K","HDR""# } else { r#""1080p""# },
+                if i.is_multiple_of(3) { r#""4K","HDR""# } else { r#""1080p""# },
                 i % 401 == 400,
                 obr("p"),
                 obr("b"),

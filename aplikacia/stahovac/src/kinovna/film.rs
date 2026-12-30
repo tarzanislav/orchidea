@@ -133,7 +133,12 @@ impl Spojka {
         let od = Instant::now();
         loop {
             match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(r) => return r,
+                Ok(r) if plati() => return r,
+                // človek si medzitým pustil niečo iné
+                Ok(r) => {
+                    self.koniec_prudu(r.ok().and_then(|p| p.plan.relacia));
+                    return Err(ChybaZdroja { text: ZRUSENE.into(), znova: false });
+                }
                 Err(RecvTimeoutError::Timeout) if plati() && od.elapsed() < PLAN => {}
                 Err(_) => {
                     let text = "Server Kinovny teraz neodpovedá. Skús to o chvíľu znova.".into();
