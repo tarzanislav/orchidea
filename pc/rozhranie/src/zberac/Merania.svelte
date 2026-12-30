@@ -3,7 +3,6 @@
   import Meradlo from './Meradlo.svelte'
   import OznamServera from './OznamServera.svelte'
   import PrazdnaStrana from './PrazdnaStrana.svelte'
-  import StavSlovo from './StavSlovo.svelte'
   import Znak from './Znak.svelte'
   import type { Merania } from './most'
   import { chod, krabicka } from './stav.svelte'
@@ -24,11 +23,11 @@
       <thead><tr><th>Krabička</th><th>Hodnotenie</th><th>Najvyššia teplota</th><th>Video HEVC 1080p</th><th>Prečo</th><th>Zmerané</th></tr></thead>
       <tbody>{#each o.riadky as r (r.c)}{@const k = krabicka(r.c)}
         <tr class="klik" onclick={() => chod('krabicka', r.c)}>
-          <td><div class="meno"><Cislo c={r.c} male /><button onclick={(e) => { e.stopPropagation(); chod('krabicka', r.c) }}>{k?.nazov ?? ''}{#if k?.popis}<span class="tlmene" style="font-weight:450"> · {k.popis}</span>{/if}</button></div></td>
+          <td><div class="meno"><Cislo c={r.c} male /><button onclick={(e) => { e.stopPropagation(); chod('krabicka', r.c) }}>{k?.nazov ?? ''}{#if k?.popis}<span class="tlmene" style="font-weight:450">{` · ${k.popis}`}</span>{/if}</button></div></td>
           {#if r.preco}
             <td>{#if r.znamka}<span class="znamka {r.znamka.farba ? `s-${r.znamka.farba}` : ''}">{r.znamka.text}</span>{:else}–{/if}</td>
             <td><div class="stlpik cisla"><span style="width:44px">{r.tmax == null ? '–' : `${r.tmax} °C`}</span><Meradlo t={r.tmax ?? null} /></div></td>
-            <td class="cisla">{#if r.hevc == null}–{:else}{r.hevc} <span class="tlmene">snímok/s</span>{#if r.hevc < 24}<br /><span style="font-size:13px"><StavSlovo znak="pozor" text="menej ako 24" /></span>{/if}{/if}</td>
+            <td class="cisla">{#if r.hevc == null}–{:else}{r.hevc} <span class="tlmene">snímok/s</span>{#if r.hevc < 24}<br /><span class="stav s-pozor" style="font-size:13px"><Znak meno="pozor" />menej ako 24</span>{/if}{/if}</td>
             <td>{r.preco}</td><td class="cisla tlmene">{r.kedy}</td>
           {:else}<td colspan="5" class="tlmene">Zatiaľ nemá dokončené meranie.</td>{/if}
         </tr>{/each}</tbody></table>

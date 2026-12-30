@@ -34,7 +34,7 @@
         {#each o.riadky as r, i (i)}
           {@const [pred, najdene, po] = casti(r.text)}
           {#if r.den !== o.riadky[i - 1]?.den}<li class="den">{r.den}</li>{/if}
-          <li><time>{r.cas}</time><span class="s-{r.znak === 'bodka' ? 'vypnuta' : r.znak}"><Znak meno={r.znak} /></span><p>{#if r.c != null}<b>{String(r.c).padStart(2, '0')}</b> · {/if}{pred}{#if najdene}<mark>{najdene}</mark>{/if}{po}{#if r.kolkokrat > 1}<small>{' '}· {r.kolkokrat}×</small>{/if}{#if r.vyvoj}<small>{' '}· pre vývoj</small>{/if}</p></li>
+          <li><time>{r.cas}</time><span class="s-{r.znak === 'bodka' ? 'vypnuta' : r.znak}"><Znak meno={r.znak} /></span><p>{#if r.c != null}<b>{String(r.c).padStart(2, '0')}</b>{' · '}{/if}{pred}{#if najdene}<mark>{najdene}</mark>{/if}{po}{#if r.kolkokrat > 1}<small>{' '}· {r.kolkokrat}×</small>{/if}{#if r.vyvoj}<small>{' '}· pre vývoj</small>{/if}</p></li>
         {/each}
       </ol>
       <p class="pozn">{o.pozn}</p>

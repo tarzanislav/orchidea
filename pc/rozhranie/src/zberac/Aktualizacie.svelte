@@ -31,7 +31,7 @@
       <div class="stlpec"><div class="karta"><h2>Posledné aktualizácie</h2><Priebeh zoznam={o.posledne} prazdne="Zatiaľ žiadna aktualizácia po sieti." /></div></div></div>
     <section class="cast dve">
       <div class="karta"><h2>Zapísané pamäťové karty</h2>
-        <ol class="casova zapisane cisla">{#each o.karty as k, i (i)}<li><time>{k.kedy}</time><span>{k.disk}{#if k.meno} pre <b>{k.meno}</b>{/if}<small>{k.pozn}</small></span>{#if k.stav}<StavSlovo znak={k.stav.znak} text={k.stav.text} />{/if}</li>
+        <ol class="casova zapisane cisla">{#each o.karty as k, i (i)}<li><time>{k.kedy}</time><span>{k.disk}{#if k.meno}{' pre '}<b>{k.meno}</b>{/if}<small>{k.pozn}</small></span>{#if k.stav}<StavSlovo znak={k.stav.znak} text={k.stav.text} />{/if}</li>
           {:else}<li style="display:block" class="tlmene">Na tomto počítači sa zatiaľ žiadna karta nezapísala.</li>{/each}</ol>
         <p class="pozn">Karty zapisuje program ORCHIDEA Zapisovač. Odtlačok obrazu a označenie disku sú v exporte.</p></div>
       <div class="karta"><h2>Stiahnuté obrazy kariet</h2>

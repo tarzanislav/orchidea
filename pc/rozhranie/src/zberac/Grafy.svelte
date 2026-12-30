@@ -26,7 +26,7 @@
     const popis = POPIS[d].join(', '), konce = d !== 'aktivita'
     const m: Moznosti = d === 'teplota' ? { popis, konce, jedn: '°C', pasma: true, rady: g.teplota.map((r) => rad(r.c, r.body)), x0: 0, x1: minuty.at(-1), xPopisy: minuty.map((v) => [v, v ? trvanie(v) : 'začiatok']), xText: (v) => { const s = Math.round(v * 60); return `${trvanie(Math.floor(s / 60))} ${String(s % 60).padStart(2, '0')} s` } }
       : d === 'najvyssia' ? { popis, konce, jedn: '°C', pasma: true, rady: poradie(g.najvyssia), x: g.dni }
-      : d === 'hevc' ? { popis, konce, jedn: 'snímok/s', rady: poradie(g.hevc.rady), x: g.hevc.verzie, xNazov: g.hevc.nazvy.map((n) => `verzia ${n}`), ref: [24, 'film potrebuje 24'] }
+      : d === 'hevc' ? { popis, konce, jedn: 'snímok/s', /* krabička nezmeria každú verziu */ spoj: true, rady: poradie(g.hevc.rady), x: g.hevc.verzie, xNazov: g.hevc.nazvy.map((n) => `verzia ${n}`), ref: [24, 'film potrebuje 24'] }
       : { popis, jedn: '×', des: 0, stlpce: true, rady: poradie(g.aktivita.rady), x: g.dni, znacky: g.aktivita.aktualizacie }
     return { ...m, rady: m.rady.filter((r) => !okno.skryte.includes(r.c)) }
   }

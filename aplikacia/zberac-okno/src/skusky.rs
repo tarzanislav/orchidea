@@ -281,7 +281,18 @@ fn dennik_sa_da_prehladat() {
     let j = s.ok(r#"{"prikaz":"obnov","co":"dennik","druh":"vyvoj"}"#);
     let r = prvky(pri(&j, "obsah.riadky")).unwrap();
     assert!(!r.is_empty() && r.iter().all(|x| pri(x, "vyvoj").logicka() == Some(true)));
-    assert!(!s.surovo(r#"{"prikaz":"obnov","co":"dennik"}"#).contains("DOMOV_POKOJ"));
+    let t = s.surovo(r#"{"prikaz":"obnov","co":"dennik"}"#);
+    assert!(!t.contains("DOMOV_POKOJ") && !t.contains("aktualizacia-klic"));
+}
+
+#[test]
+fn verzie_v_grafe_idu_od_najstarsej() {
+    // krabička 03 merala staršiu verziu neskôr ako 01 novšiu
+    let j = Skuska::nova("verzie", Scena::Bezny).strana("grafy");
+    let v: Vec<String> =
+        prvky(pri(&j, "obsah.hevc.nazvy")).unwrap().iter().map(|x| x.text().unwrap()).collect();
+    assert_eq!(v.last().map(String::as_str), Some("30. 12. 14:20"), "{v:?}");
+    assert_eq!(dlzka(&j, "obsah.hevc.rady.0.body"), v.len());
 }
 
 #[test]

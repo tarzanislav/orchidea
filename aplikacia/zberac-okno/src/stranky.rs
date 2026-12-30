@@ -294,6 +294,11 @@ fn grafy(ot: &mut Otvorene, o: &Obraz) -> Json {
     if u.krivky.is_empty() && u.najvyssie.is_empty() && u.hevc.is_empty() {
         return Json::Null;
     }
+    // zberač ich vedie, ako prišli prvé merania; vľavo má byť staršia verzia, aj keď ju niekto zmeral neskôr
+    let mut verzie: Vec<usize> = (0..u.verzie.len()).collect();
+    if u.verzie.iter().all(|v| ot.verzie.cas(v).is_some()) {
+        verzie.sort_by_key(|&i| ot.verzie.cas(&u.verzie[i]));
+    }
     let dni: Vec<Json> = u.dni.iter().map(|d| Json::from(format!("{}. {}.", d.2, d.1))).collect();
     let spolu = |v: &[Rad], f: &dyn Fn(&Rad) -> Json| {
         pole(v.iter().map(|r| obj(vec![("c", r.cislo.into()), ("body", f(r))])))
@@ -310,12 +315,12 @@ fn grafy(ot: &mut Otvorene, o: &Obraz) -> Json {
         (
             "hevc",
             obj(vec![
-                ("verzie", pole(u.verzie_kratko(ot))),
-                ("nazvy", pole(u.verzie.iter().map(|v| Json::from(ot.verzie.text(v))))),
+                ("verzie", pole(verzie.iter().map(|&i| Json::from(ot.verzie.kratko(&u.verzie[i]))))),
+                ("nazvy", pole(verzie.iter().map(|&i| Json::from(ot.verzie.text(&u.verzie[i]))))),
                 (
                     "rady",
                     spolu(&u.hevc, &|r| {
-                        pole((0..u.verzie.len()).map(|i| {
+                        pole(verzie.iter().map(|&i| {
                             r.body.iter().find(|b| b.0 as usize == i).map_or(Json::Null, |b| des(b.1, 1))
                         }))
                     }),
@@ -330,16 +335,6 @@ fn grafy(ot: &mut Otvorene, o: &Obraz) -> Json {
             ]),
         ),
     ])
-}
-
-trait KratkeVerzie {
-    fn verzie_kratko(&self, ot: &Otvorene) -> Vec<Json>;
-}
-
-impl KratkeVerzie for sklenik_merania::grafy::Udaje {
-    fn verzie_kratko(&self, ot: &Otvorene) -> Vec<Json> {
-        self.verzie.iter().map(|v| Json::from(ot.verzie.kratko(v))).collect()
-    }
 }
 
 /// Najvyššia hodnota každého dňa (x je deň so zlomkom).

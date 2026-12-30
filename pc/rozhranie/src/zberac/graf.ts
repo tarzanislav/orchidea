@@ -3,7 +3,7 @@ export interface Rad { c: number; farba: string; meno: string; body: [number, nu
 export interface Moznosti {
   rady: Rad[]; popis: string; jedn: string; des?: number
   /** cieľ 60 °C a strop 70 °C */ pasma?: boolean; /** názvy dní alebo verzií; bez nich je os čas */ x?: string[]; /** dlhší názov do bubliny */ xNazov?: string[]
-  ref?: [number, string]; stlpce?: boolean; /** počet aktualizácií nad stĺpcom */ znacky?: number[]; /** čísla krabičiek na konci kriviek */ konce?: boolean
+  ref?: [number, string]; stlpce?: boolean; /** počet aktualizácií nad stĺpcom */ znacky?: number[]; /** čiara pokračuje cez miesta bez hodnoty */ spoj?: boolean; /** čísla krabičiek na konci kriviek */ konce?: boolean
   x0?: number; x1?: number; xPopisy?: [number, string][]; xText?: (v: number) => string
 }
 export interface Napis { x: number; y: number; text: string; kotva?: 'start' | 'middle' | 'end'; trieda?: string }
@@ -54,7 +54,7 @@ export function rozvrhni(o: Moznosti, W: number, H: number) {
     let d = '', pero = false
     const kruhy: { x: number; y: number }[] = []
     for (const [x, v] of r.body) {
-      if (v == null) { pero = false; continue }
+      if (v == null) { pero &&= !!o.spoj; continue }
       d += `${pero ? 'L' : 'M'}${X(x).toFixed(1)} ${Y(v).toFixed(1)}`
       pero = true
       if (r.body.length <= 16) kruhy.push({ x: X(x), y: Y(v) })

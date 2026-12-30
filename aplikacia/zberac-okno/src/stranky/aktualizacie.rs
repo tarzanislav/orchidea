@@ -61,7 +61,10 @@ fn stav_verzie(ot: &Otvorene, o: &Obraz, k: &Krabicka) -> (&'static str, &'stati
     }
     match (&k.cinnost, k.stav) {
         _ if k.verzia.is_none() => ("info", "Zatiaľ neznáma"),
-        (Cinnost::Aktualizuje(_), _) => ("pracuje", "Aktualizuje sa"),
+        (Cinnost::Aktualizuje(_), _) => match ot.pokus(k.c).map(|p| p.stav) {
+            Some(StavPokusu::Pripraveny) => ("pracuje", "Reštartuje sa"),
+            _ => ("pracuje", "Sťahuje"),
+        },
         (_, Stav::Vypnuta) => ("vypnuta", "Po zapnutí"),
         (_, Stav::Neozyva) => ("neozyva", "Čaká, kým sa ozve"),
         _ => ("pracuje", "Na rade"),

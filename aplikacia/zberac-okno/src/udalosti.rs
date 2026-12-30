@@ -340,7 +340,7 @@ impl Zbierka {
         } else if let Some(d) = chyby::druh(t).filter(|_| !hlasenie.starts_with("FILM_CHLAD")) {
             zaznamy.push((Druh::Vyvoj, "bodka", format!("{}: {t}", meno_chyby(d))));
         } else if je_chyba(t) && !je_meranie(t) && !t.starts_with("aktualizácia ") {
-            zaznamy.push((Druh::Vyvoj, "bodka", crate::slova::velke_prve(t)));
+            zaznamy.push((Druh::Vyvoj, "bodka", technicky(t)));
         }
         if zapis {
             for (druh, znak, text) in zaznamy {
@@ -417,7 +417,7 @@ impl Zbierka {
                 if p.bez_miesta {
                     self.krabica(c).karta_plna = Some(kedy);
                 }
-                Some((Druh::Vyvoj, "bodka", format!("Aktualizácia na {v} sa nepodarila: {}", a.poznamka)))
+                Some((Druh::Vyvoj, "bodka", format!("Aktualizácia na {v} sa nepodarila: {}.", a.poznamka)))
             }
         };
         if let Some((druh, znak, text)) = veta.filter(|_| zapis) {
@@ -444,8 +444,7 @@ impl Zbierka {
         } else if let Some(r) = t.strip_prefix("nasadenie ") {
             self.nasadenie(r)
         } else {
-            (je_chyba(t) || t.starts_with("UPOZORNENIE"))
-                .then(|| (Druh::Vyvoj, "bodka", crate::slova::velke_prve(t)))
+            (je_chyba(t) || t.starts_with("UPOZORNENIE")).then(|| (Druh::Vyvoj, "bodka", technicky(t)))
         };
         if let Some((druh, znak, text)) = veta.filter(|_| zapis) {
             self.zaznam(kedy, c, druh, znak, text);
@@ -533,12 +532,21 @@ impl Zbierka {
         } else if t.starts_with("zberač ukončený") {
             Some((Druh::Dolezite, "vypnuta", "Zberač na tomto počítači si ukončil.".into()))
         } else {
-            je_chyba(t).then(|| (Druh::Vyvoj, "bodka", crate::slova::velke_prve(t)))
+            je_chyba(t).then(|| (Druh::Vyvoj, "bodka", technicky(t)))
         };
         if let Some((druh, znak, text)) = veta.filter(|_| zapis) {
             self.zaznam(kedy, None, druh, znak, text);
         }
     }
+}
+
+/// Technický záznam „pre vývoj“: ostáva, ako je, len názvy balíkov vydania sú slovom.
+fn technicky(t: &str) -> String {
+    let t = t
+        .replace("aktualizacia-klic", "verzia pre krabičky")
+        .replace("zberac-windows-x86_64", "zberač pre počítač");
+    let bodka = if t.ends_with(['.', '!', '?', '…']) { "" } else { "." };
+    crate::slova::velke_prve(&t) + bodka
 }
 
 /// Riadok s chybou (rovnaké slová ako staré okno).
