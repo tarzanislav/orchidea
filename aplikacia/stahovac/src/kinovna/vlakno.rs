@@ -1,7 +1,7 @@
 //! **Vlákno Kinovny:** jediný klient servera v programe. Povely vybavuje po jednom, najprv to, na čo človek čaká; keď
 //! nič nečaká, urobí najviac jeden krok zoznamu titulov a inak spí.
 
-use super::karta::{Co, Udaj, Znacka};
+use super::karta::{Co, POZRETE_OD, Udaj, Znacka};
 use super::obrazky::{Obrazky, Pristup};
 use super::pamat::{self, Pamat};
 use super::plany::{Kto, Rozostup};
@@ -1071,12 +1071,12 @@ impl Vlakno {
     }
 }
 
-/// Údaje diváka po hlásení miesta: od 90 % je titul pozretý.
+/// Údaje diváka po hlásení miesta, kým ich server nepovie presne.
 fn odhad(u: &mut UdajePouzivatela, p: &Priebeh) {
     let podiel = p.dlzka_ms.filter(|d| *d > 0).map(|d| (p.pozicia_ms as f64 / d as f64).min(1.0));
     u.zacate = true;
     (u.pozicia_ms, u.priebeh) = (Some(p.pozicia_ms), podiel);
-    if podiel.is_some_and(|x| x >= 0.9) {
+    if podiel.is_some_and(|x| x >= POZRETE_OD) {
         (u.pozrete, u.pozicia_ms, u.priebeh) = (true, None, None);
     } else if podiel.is_some_and(|x| x > 0.0) {
         u.pozrete = false;

@@ -2,7 +2,7 @@
 //! O nový plán (vypršaná adresa, skok v HLS mimo pripravenej časti) sa stará sám a prehrávač pritom nečaká.
 
 use super::titulky::Vonkajsie;
-use super::{Prehratelne, Pride, Relacia, Spojka, Zadanie, otvor_prud, zamok};
+use super::{Prehratelne, Pride, Relacia, Spojka, Zadanie, otvor_prud};
 use crate::prehravanie::overenie;
 use lyra_prud::OtvaracHttp;
 use lyra_prud::rozsah::Ovladanie;
@@ -84,13 +84,17 @@ impl std::fmt::Debug for Prud {
     }
 }
 
+/// Čas zo servera v nanosekundách. Nezmysel (viac než tisíc hodín) sa oreže, aby sa s ním dalo počítať.
+fn z_ms(ms: u64) -> i64 {
+    i64::try_from(ms.min(1_000 * 3_600_000)).unwrap_or(0) * MS
+}
+
 /// Čas filmu, ktorým sa prúd začína, mínus čas jeho prvého paketu.
 fn posun_osi(p: &Prehratelne, k: &dyn Kontajner) -> i64 {
     if !p.plan.je_hls() {
         return 0;
     }
-    let od = i64::try_from(p.plan.posun_prudu_ms.unwrap_or(0)).unwrap_or(0) * MS;
-    od - k.zaciatok_ns().unwrap_or(0)
+    z_ms(p.plan.posun_prudu_ms.unwrap_or(0)) - k.zaciatok_ns().unwrap_or(0)
 }
 
 impl Prud {
@@ -103,7 +107,7 @@ impl Prud {
         relacia: Arc<Relacia>,
     ) -> Prud {
         let hls = p.plan.je_hls();
-        let dlzka = p.plan.dlzka_ms.and_then(|d| i64::try_from(d).ok()).map(|d| d * MS);
+        let dlzka = p.plan.dlzka_ms.map(z_ms);
         Prud {
             stopy: k.stopy().to_vec(),
             presunuta: None,
@@ -242,7 +246,7 @@ impl Prud {
                 Err(TryRecvError::Empty) => Presun::Plan(rx),
                 Ok(Ok(p)) => {
                     self.prud_servera = p.plan.relacia.clone();
-                    zamok(&self.relacia.stav).prud = p.plan.relacia.clone();
+                    self.relacia.iny_prud(p.plan.relacia.clone());
                     Presun::Otvara(Box::new(otvor_prud(&p).map_err(chyba)?), Box::new(p))
                 }
                 Ok(Err(e)) => return Err(chyba(e.text)),
@@ -360,7 +364,7 @@ impl Kontajner for Prud {
             return self.k.posun(ciel_ns, sposob);
         }
         let prvy = !std::mem::replace(&mut self.zacate, true);
-        zamok(&self.relacia.stav).poloha_ms = u64::try_from(ciel_ns / MS).unwrap_or(0);
+        self.relacia.posun(u64::try_from(ciel_ns / MS).unwrap_or(0));
         let od_zaciatku = ciel_ns - self.zaciatok_prudu();
         if self.presun.is_some() || od_zaciatku < -BLIZKO_NS {
             self.presun_na(ciel_ns);
@@ -399,5 +403,17 @@ impl Kontajner for Prud {
 impl Drop for Prud {
     fn drop(&mut self) {
         self.spojka.koniec_prudu(self.prud_servera.take());
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    #[test]
+    fn nezmyselny_cas_zo_servera() {
+        assert_eq!(z_ms(1_500), 1_500 * MS);
+        // so zvyškom osi filmu sa dá ďalej počítať bez pretečenia
+        assert!(z_ms(u64::MAX).checked_add(z_ms(u64::MAX)).is_some());
     }
 }

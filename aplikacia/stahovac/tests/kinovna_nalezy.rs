@@ -8,13 +8,17 @@ mod skusobny;
 use orchidea_media::json::{self, Json};
 use orchidea_media::kontajner::Kontajner;
 use orchidea_stahovac::hostitel::Hostitel;
-use orchidea_stahovac::prehravanie::{Dielo, Zdroj};
-use skusobny::karta::{self, Skuska, text};
+use orchidea_stahovac::prehravanie::{Chvila, Dielo, Zdroj};
+use skusobny::karta::{self, CAS, Skuska, text};
 use skusobny::kinovna::{self, DLZKA_MS, OBNOVA, TOKEN, Udaj};
 use skusobny::{Odpoved, Poziadavka, Server, vysielanie};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Skúšky, ktoré posúvajú hodiny programu ([`CAS`]), idú po jednej.
+static HODINY: Mutex<()> = Mutex::new(());
 
 fn otvor(d: &Dielo) -> Result<Box<dyn Kontajner>, String> {
     let Zdroj::Siet(f) = &d.zdroj else { panic!("má byť zo siete") };
@@ -172,6 +176,73 @@ fn po_odpojeni_nic_neostane() {
     }
 }
 
+/// Server pri diele neuviedol seriál: ďalší diel sa pustí aj tak a názov povie server.
+#[test]
+fn diel_bez_serialu() {
+    let s = Skuska::nova("bezserialu", 5, 6, 60);
+    s.k.svet().subor = Some(kinovna::film());
+    let d = s.h().otvor(r#"{"druh":"kn_diel","kluc":"d.s4-r1-e2"}"#.into(), &|| true).unwrap();
+    let nazvy = (d.nazov.clone(), d.podnazov.clone().unwrap());
+    assert_eq!(nazvy, (kinovna::nazov(4), "1. séria, 2. diel · Diel 2".into()));
+    assert!(otvor(&d).is_ok());
+    drop(d);
+    s.uprac();
+}
+
+/// Posun počas hrania je hranie, nie pauza. Skok na koniec nie je pozretie, dopozeranie záveru áno.
+#[test]
+fn posun_a_skok_na_koniec() {
+    let _hodiny = HODINY.lock();
+    let s = Skuska::nova("skok", 30, 5, 60);
+    s.k.svet().subor = Some(kinovna::film());
+    let d = s.h().otvor(r#"{"druh":"kn_film","kluc":"ff5"}"#.into(), &|| true).unwrap();
+    let k = otvor(&d).unwrap();
+    let hlasene = |n: usize| {
+        s.cakaj_server("hlásenie", |k| k.svet().priebeh.len() >= n);
+        s.k.svet().priebeh.iter().map(|p| (p.1.clone(), p.2 / 60_000)).collect::<Vec<_>>()
+    };
+    let kde = |o_s: i64, min: u64, chvila| {
+        CAS.fetch_add(o_s, Ordering::SeqCst);
+        d.pozeranie.miesto(min * 60_000, Some(DLZKA_MS), chvila);
+    };
+    hlasene(1);
+    kde(600, 10, Chvila::Hra);
+    hlasene(2);
+    kde(20, 30, Chvila::Posun);
+    assert_eq!(hlasene(3)[2], ("progress".into(), 30));
+    // na konci film dohrá sám; server má vedieť o mieste pred skokom
+    kde(20, 119, Chvila::Posun);
+    assert_eq!(hlasene(4)[3], ("progress".into(), 30));
+    kde(60, 120, Chvila::Stoji);
+    assert_eq!(hlasene(5)[4], ("pause".into(), 30));
+    drop((k, d));
+    hlasene(6);
+    assert!(!s.k.svet().udaje["f5"].pozrete);
+    s.uprac();
+}
+
+/// Prúd, ktorý server pripravuje, sa hlási do minúty; súbor bez zmeny zriedkavejšie.
+#[test]
+fn hlasenie_pri_hls_do_minuty() {
+    let _hodiny = HODINY.lock();
+    for (hls, cakane) in [(true, 1 + 10), (false, 1 + 5)] {
+        let s = Skuska::nova(&format!("tep{hls}"), 30, 5, 60);
+        s.k.svet().subor = (!hls).then(kinovna::film);
+        let d = s.h().otvor(r#"{"druh":"kn_film","kluc":"ff5"}"#.into(), &|| true).unwrap();
+        let k = otvor(&d).unwrap();
+        s.cakaj_server("začiatok", |k| !k.svet().priebeh.is_empty());
+        // prehrávač sa ozve raz za minútu
+        for min in 1..=10 {
+            CAS.fetch_add(60, Ordering::SeqCst);
+            d.pozeranie.miesto(min * 60_000, Some(DLZKA_MS), Chvila::Hra);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(s.k.svet().priebeh.len(), cakane, "HLS {hls}");
+        drop((k, d));
+        s.uprac();
+    }
+}
+
 /// Tiky procesora (100 za sekundu), ktoré doteraz minulo vlákno Kinovny.
 #[cfg(target_os = "linux")]
 fn tiky_vlakna() -> u64 {
@@ -264,7 +335,7 @@ fn zly_server(z: Arc<Mutex<Zly>>) -> Server {
                 r#"{{"method":"remux","url":"/api/v1/hls/r1/hlavny.m3u8?sig=x","container":"ts","session_id":"r1","stream_offset_ms":0,"duration_ms":{DLZKA_MS},"resume_ms":0}}"#
             )),
             ("PUT", ["playback", "progress"]) => Odpoved::json("{}"),
-            ("DELETE", ["hls", _]) => bez_tela(204),
+            ("DELETE", ["hls", _]) | (_, ["items", _, "watched"]) => bez_tela(204),
             ("GET", ["hls", r, "hlavny.m3u8"]) => {
                 Odpoved { telo: vysielanie::hlavny(&format!("/api/v1/hls/{r}")), ..bez_tela(200) }
             }

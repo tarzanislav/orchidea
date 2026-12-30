@@ -500,12 +500,16 @@ impl Riadenie {
         }
         let text = |k: &str| j.kluc(k).and_then(Json::neprazdny_text);
         let kluc = text("kluc").and_then(|k| Kluc::citaj(&k)).ok_or("neznámy titul")?;
-        let (id, serial) = match kluc {
+        let (id, mut serial) = match kluc {
             Kluc::Film(id) => (id, None),
             Kluc::Diel(serial, id) => (id, Some(serial)),
             // ktorý diel je na rade, vie stránka z podrobností
             _ => return Err("Najprv otvor seriál a vyber diel.".into()),
         };
+        if serial.as_ref().is_some_and(String::is_empty) {
+            // server pri diele neuviedol seriál; možno ho program pozná odinakiaľ
+            serial = self.kinovna.karta(|k| k.polozky.get(&id).and_then(|p| p.serial_id.clone())).or(serial);
+        }
         let jazyky = self.nastavenia.jazyky.clone();
         let verzia = text("verzia");
         let mut z = Zadanie { id: id.clone(), verzia, zvuk: None, jazyky: jazyky.clone() };
@@ -527,7 +531,10 @@ impl Riadenie {
         }
         self.kinovna.karta(|k| {
             // diel, ku ktorému sa prišlo cez koniec série, program ešte nevidel: zvyšok povie server s plánom
-            let serial = || Some((k.titul(p.serial.as_deref()?)?.nazov.clone(), None));
+            let serial = || {
+                let znamy = k.titul(p.serial.as_deref()?).map(|t| t.nazov.clone());
+                Some((znamy.unwrap_or_else(|| "Ďalší diel".into()), None))
+            };
             (p.nazov, p.podnazov) = k.nazvy(&id).or_else(serial).unwrap_or_default();
             let podrobnosti = k.podrobnosti.get(&id).and_then(|d| d.hodnota.clone());
             if let Some(d) = podrobnosti.filter(|_| z.zvuk.is_none()) {

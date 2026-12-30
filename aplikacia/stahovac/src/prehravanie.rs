@@ -156,6 +156,8 @@ impl Dielo {
 pub enum Chvila {
     /// hrá sa; stačí raz za minútu
     Hra,
+    /// človek sa posunul a film odtiaľ hrá ďalej
+    Posun,
     /// pozastavené, zastavené alebo dohrané
     Stoji,
 }

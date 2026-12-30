@@ -342,7 +342,7 @@ impl Riadenie {
         };
         if let Some(h) = k.co.historia.as_ref().filter(|_| pozrel >= NAJMENEJ_MS) {
             let nedavno = self.historia.miesto(h).is_some_and(|m| teraz - m.kedy < HISTORIA_KAZDYCH_S);
-            if k.chvila == Chvila::Stoji || !nedavno {
+            if k.chvila != Chvila::Hra || !nedavno {
                 self.historia.zmen(h, Some(Miesto { poloha_ms: 0, kedy: teraz }));
                 self.zmena = true;
             }
@@ -365,7 +365,7 @@ impl Riadenie {
                     .stav_miesta
                     .as_ref()
                     .is_some_and(|(kluc, kedy)| *kluc == k.co.kluc && teraz - kedy < STAV_KAZDYCH_S);
-                if k.chvila == Chvila::Stoji || !nedavno {
+                if k.chvila != Chvila::Hra || !nedavno {
                     let dlzka_s = u32::try_from(dlzka / 1000).unwrap_or(u32::MAX);
                     self.tituly_stav.rozpozeraj(r, podiel, dlzka_s, teraz);
                     self.stav_miesta = Some((k.co.kluc.clone(), teraz));

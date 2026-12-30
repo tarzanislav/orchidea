@@ -438,7 +438,7 @@ impl Vlakno {
                 if !std::mem::replace(&mut f.hralo, true) {
                     f.ohlasene = Instant::now();
                 } else if std::mem::take(&mut f.posunute) {
-                    f.ohlas(&self.spolocne, Chvila::Stoji);
+                    f.ohlas(&self.spolocne, Chvila::Posun);
                 } else if f.ohlasene.elapsed() >= MIESTO {
                     f.ohlas(&self.spolocne, Chvila::Hra);
                 }

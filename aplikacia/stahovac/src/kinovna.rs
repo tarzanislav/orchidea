@@ -162,7 +162,13 @@ impl Kinovna {
 
     /// Vypýta kód na spárovanie; doterajší server platí, kým divák nový nepotvrdí.
     pub fn sparuj(&self, adresa: &str) -> Result<(), String> {
-        self.povel(Povel::Sparuj(uprav_adresu(adresa)?));
+        let adresa = uprav_adresu(adresa)?;
+        if nesifrovana_verejna(&adresa) {
+            let t = "Spojenie s týmto serverom nie je šifrované, cestou ho môže niekto čítať. Ak to server vie, \
+                     zadaj adresu s https://.";
+            self.spolocne.lock().unwrap_or_else(PoisonError::into_inner).karta.oznam = Some(t.into());
+        }
+        self.povel(Povel::Sparuj(adresa));
         Ok(())
     }
 
@@ -275,15 +281,10 @@ fn uprav_adresu(a: &str) -> Result<String, String> {
     }
     let (schema, zvysok) = a.split_once("://").map_or((None, a), |(s, z)| (Some(s.to_ascii_lowercase()), z));
     let pocitac = zvysok.split('/').next().unwrap_or("");
-    let meno = pocitac.rsplit_once(':').map_or(pocitac, |(m, _)| m).trim_matches(['[', ']']);
-    if meno.is_empty() || pocitac.contains('@') {
+    if meno_pocitaca(pocitac).is_empty() || pocitac.contains('@') {
         return Err("Skontroluj adresu servera Kinovny.".into());
     }
-    let doma = match meno.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
-        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
-        Err(_) => !meno.contains('.') || meno.ends_with(".local") || meno.ends_with(".lan"),
-    };
+    let doma = je_doma(meno_pocitaca(pocitac));
     let schema = match schema.as_deref() {
         Some(s @ ("http" | "https")) => s,
         Some(_) => return Err("Adresa servera sa začína http:// alebo https://.".into()),
@@ -291,6 +292,25 @@ fn uprav_adresu(a: &str) -> Result<String, String> {
         None => "https",
     };
     Ok(format!("{schema}://{zvysok}"))
+}
+
+/// Bez portu a hranatých zátvoriek.
+fn meno_pocitaca(pocitac: &str) -> &str {
+    pocitac.rsplit_once(':').map_or(pocitac, |(m, _)| m).trim_matches(['[', ']'])
+}
+
+/// Je počítač v domácej sieti?
+fn je_doma(meno: &str) -> bool {
+    match meno.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        Err(_) => !meno.contains('.') || meno.ends_with(".local") || meno.ends_with(".lan"),
+    }
+}
+
+/// Token aj to, čo človek pozerá, by išlo internetom bez šifrovania.
+fn nesifrovana_verejna(adresa: &str) -> bool {
+    adresa.starts_with("http://") && !je_doma(meno_pocitaca(&meno_servera(adresa)))
 }
 
 /// Meno servera z adresy (bez schémy a cesty).
@@ -315,5 +335,15 @@ mod skusky {
             assert!(u(zla).is_err(), "{zla}");
         }
         assert_eq!(meno_servera("https://kinovna.example:8443/a"), "kinovna.example:8443");
+        for (a, ma_varovat) in [
+            ("http://kinovna.example:8080/a", true),
+            ("https://kinovna.example", false),
+            ("http://192.168.1.20:8080", false),
+            ("http://[fd00::1]:80", false),
+            ("http://8.8.8.8", true),
+            ("server", false),
+        ] {
+            assert_eq!(nesifrovana_verejna(&u(a).unwrap()), ma_varovat, "{a}");
+        }
     }
 }

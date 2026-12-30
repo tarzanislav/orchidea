@@ -3,7 +3,6 @@
 use super::vlakno::UpravaZoznamu;
 use crate::prehravanie::podnazov_dielu;
 use lyra_s3::tituly::bez_podpisu;
-use lyra_s3::typy::je_rozpozerana;
 use lyra_s3::{
     DetailPolozky, DruhPolozky, Obrazky, SuhrnPolozky, TitulServera, UdajePouzivatela, ZoznamServera,
 };
@@ -15,8 +14,13 @@ use std::sync::Arc;
 const NAJVIAC: usize = 120;
 /// Tá istá otázka znova najskôr po tomto čase, aj keď odpoveď neprišla.
 const ZNOVA_PO_S: i64 = 10;
+/// Pri toľkých sériách, dieloch a tituloch mimo zoznamu odídu tie, ktoré už nič neukazuje.
+const NAJVIAC_POLOZIEK: usize = 3_000;
 /// Keď človek titul otvorí, čo je pozreté a kde skončil, smie byť najviac takto staré: medzitým mohol pozerať inde.
 pub const CERSTVE_S: i64 = 15 * 60;
+
+/// Od takého podielu je film alebo diel pozretý a medzi rozpozeranými už nie je; rovnako to ráta karta IPTV.
+pub const POZRETE_OD: f64 = 0.9;
 
 /// Odpoveď servera, ktorá sa pýta až na požiadanie.
 #[derive(Debug, Clone)]
@@ -122,6 +126,11 @@ pub struct Karta {
     pub oznam: Option<String>,
 }
 
+/// Je film alebo diel rozpozeraný? Či je pozretý, povie server; podiel len dopĺňa, čo ešte nestihol.
+pub fn rozpozerany(u: &UdajePouzivatela) -> bool {
+    !u.pozrete && u.priebeh.is_some_and(|p| p > 0.0 && p < POZRETE_OD)
+}
+
 fn obmedz<K: Clone + Eq + Hash, T>(m: &mut HashMap<K, Udaj<T>>) {
     while m.len() > NAJVIAC {
         let stary = m.iter().filter(|(_, u)| !u.nacitava).min_by_key(|(_, u)| u.kedy).map(|(k, _)| k.clone());
@@ -212,12 +221,9 @@ impl Karta {
     }
 
     fn rozpozerane(&self, id: &str) -> bool {
-        let Some(u) = self.udaje(id) else { return false };
-        match self.polozky.get(id) {
-            Some(p) => je_rozpozerana(&SuhrnPolozky { pouzivatel: u.clone(), ..p.clone() }),
-            // film, ktorý je len v zozname titulov
-            None => !u.pozrete && u.priebeh.is_some_and(|x| x > 0.0 && x < 0.95),
-        }
+        let celok = |p: &SuhrnPolozky| !matches!(p.druh, DruhPolozky::Film | DruhPolozky::Diel);
+        // čo v `polozky` nie je, je film zo zoznamu titulov
+        self.udaje(id).is_some_and(rozpozerany) && !self.polozky.get(id).is_some_and(celok)
     }
 
     /// Rozpozerané filmy a diely: najprv, čo sa hralo tu, potom v poradí servera.
@@ -374,6 +380,15 @@ impl Karta {
         obmedz(&mut self.podrobnosti);
         obmedz(&mut self.deti);
         obmedz(&mut self.obsah);
+        if self.polozky.len().max(self.udaje.len()) <= NAJVIAC_POLOZIEK {
+            return;
+        }
+        let zoznamy = self.deti.values().chain(self.obsah.values()).chain([&self.prehlad]);
+        let mut treba: HashSet<String> =
+            zoznamy.filter_map(|u| u.hodnota.as_ref()).flatten().cloned().collect();
+        treba.extend(self.podrobnosti.keys().chain(self.deti.keys()).chain(&self.hrane).cloned());
+        self.polozky.retain(|id, _| treba.contains(id));
+        self.udaje.retain(|id, _| treba.contains(id) || self.index.contains_key(id));
     }
 }
 
@@ -431,6 +446,20 @@ mod skusky {
         k.deti.entry("r".into()).or_default().prisla(vec!["2".into(), "s".into()], 1);
         k.oznac("s", Znacka::Pozrete, true);
         assert!(k.udaje("2").unwrap().pozrete && k.udaje("s").unwrap().pozrete);
+    }
+
+    #[test]
+    fn pamat_ma_strop() {
+        let mut k = Karta::default();
+        for s in 0..400 {
+            let diely = (0..20).map(|d| diel(&format!("{s}-{d}"), "s", "")).collect();
+            let ids = k.pridaj(diely);
+            k.deti.entry(s.to_string()).or_default().prisla(ids, s);
+            k.uprac();
+        }
+        assert!(k.polozky.len() <= NAJVIAC_POLOZIEK && k.udaje.len() <= NAJVIAC_POLOZIEK);
+        let posledne = k.deti["399"].hodnota.clone().unwrap();
+        assert!(posledne.iter().all(|id| k.polozky.contains_key(id)), "čo je na obrazovke, ostáva");
     }
 
     #[test]
