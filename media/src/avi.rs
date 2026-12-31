@@ -654,7 +654,6 @@ impl<Z: ZdrojBajtov> Kontajner for Avi<Z> {
 mod skusky {
     use super::*;
     use crate::zdroj::PametovyZdroj;
-    use orchidea_jadro::nahoda::Nahoda;
 
     #[derive(Clone, Copy, PartialEq)]
     enum Index {
@@ -837,10 +836,10 @@ mod skusky {
 
     #[test]
     fn poskodene_subory() {
-        let mut n = Nahoda::zo_semienka(8);
+        let (pokusov, mut n) = crate::fuzzer::pokusy(3_000, 10, 8);
         for index in [Index::OdMovi, Index::OpenDml, Index::Ziadny] {
             let dobry = subor(&bezne(8, 20), index);
-            for _ in 0..3_000 {
+            for _ in 0..pokusov {
                 let mut d = dobry.clone();
                 for _ in 0..1 + n.dalsie() % 6 {
                     let kde = 12 + n.dalsie() as usize % (d.len() - 12);

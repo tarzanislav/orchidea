@@ -462,7 +462,6 @@ impl<Z: ZdrojBajtov> Kontajner for Flv<Z> {
 mod skusky {
     use super::*;
     use crate::zdroj::PametovyZdroj;
-    use orchidea_jadro::nahoda::Nahoda;
 
     fn znacka(druh: u8, cas: i32, d: &[u8]) -> Vec<u8> {
         let (n, t) = ((d.len() as u32).to_be_bytes(), cas.to_be_bytes());
@@ -559,8 +558,8 @@ mod skusky {
     #[test]
     fn poskodene_subory() {
         let dobry = subor(8, 20);
-        let mut n = Nahoda::zo_semienka(6);
-        for _ in 0..5_000 {
+        let (pokusov, mut n) = crate::fuzzer::pokusy(5_000, 4, 6);
+        for _ in 0..pokusov {
             let mut d = dobry.clone();
             for _ in 0..1 + n.dalsie() % 6 {
                 let kde = 13 + n.dalsie() as usize % (d.len() - 13);
@@ -569,7 +568,8 @@ mod skusky {
             d.truncate(13 + n.dalsie() as usize % d.len());
             let Ok(mut s) = otvor(d) else { continue };
             s.posun((n.dalsie() % 400_000_000) as i64, Posun::Presny).unwrap();
-            assert!(vsetky(&mut s).len() <= 16);
+            // každá značka dá najviac jeden paket; poškodené nastavenie sa smie tváriť ako obraz
+            assert!(vsetky(&mut s).windows(2).all(|p| p[0].pozicia < p[1].pozicia));
         }
     }
 }

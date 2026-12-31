@@ -308,7 +308,7 @@
       "meno": "referenčný kodér FLAC (xiph/flac – program flac) a FFmpeg ako rozhodcovia dekodéra FLAC",
       "trieda": "B",
       "licencia": "flac GPL-2.0-or-later (program), libFLAC BSD-3-Clause; FFmpeg LGPL/GPL",
-      "kde": "len CI – z balíkov Ubuntu pri behu; malé výstupy kodéra flac 1.4.3 (media/tests/data/*.flac, spolu ≈ 28 kB) sú v repozitári ako skúšobné dáta, nie kód",
+      "kde": "len CI – z balíkov Ubuntu pri behu; malé výstupy kodéra flac 1.4.3 (media/tests/data/*.flac, spolu ≈ 28 kB) a 15 umelých súborov AVI, FLV, MPG, VOB, WAV, AIFF, Ogg a MKV z FFmpegu a mkvmerge pre fuzzer (media/tests/data/fuzzer, ≈ 145 kB, vyrobí ich media/nastroje/fuzzer_subory.sh) sú v repozitári ako skúšobné dáta, nie kód",
       "ucel": "cudzí kodér zapíše súbory FLAC s MD5 v STREAMINFO v mnohých nastaveniach; naše dekódovanie musí mať to isté MD5",
       "posudenie_charty": "slobodné nástroje len ako rozhodcovia; žiadny ich kód nie je v ORCHIDEI, dekodér je písaný podľa RFC 9639"
     },

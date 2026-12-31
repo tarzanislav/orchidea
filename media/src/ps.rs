@@ -582,7 +582,6 @@ mod skusky {
     use super::*;
     use crate::jednotky::skusky::{obraz, sekvencia};
     use crate::zdroj::PametovyZdroj;
-    use orchidea_jadro::nahoda::Nahoda;
 
     fn znacka(uvod: u8, t: u64) -> [u8; 5] {
         let b = |posun: u32| (t >> posun) as u8;
@@ -731,8 +730,8 @@ mod skusky {
     #[test]
     fn poskodene_subory() {
         let dobry = subor(1, false);
-        let mut n = Nahoda::zo_semienka(8);
-        for i in 0..2_000 {
+        let (pokusov, mut n) = crate::fuzzer::pokusy(2_000, 40, 8);
+        for i in 0..pokusov {
             let mut d = dobry.clone();
             for _ in 0..1 + n.dalsie() % 20 {
                 let kde = n.dalsie() as usize % d.len();

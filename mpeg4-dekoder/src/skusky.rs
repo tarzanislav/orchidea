@@ -116,16 +116,23 @@ fn nepodporovany_tok() {
     assert!(chyba.contains("tvarované objekty"), "{chyba}");
 }
 
+/// Počet pokusov a začiatok náhody; v dlhom behu CI podľa ORCHIDEA_FUZZER a ORCHIDEA_FUZZER_SEMIENKO.
+fn pokusy(bezne: usize, delitel: usize) -> (usize, u32) {
+    let cislo = |meno: &str| std::env::var(meno).ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let zaciatok = (cislo("ORCHIDEA_FUZZER_SEMIENKO") as u32).wrapping_mul(0x9E37_79B9) ^ 1;
+    ((cislo("ORCHIDEA_FUZZER") / delitel).max(bezne), zaciatok)
+}
+
 /// Poškodený tok nesmie program zhodiť a chýbajúce časti sa doplnia.
 #[test]
 fn poskodeny_tok() {
-    let mut s = 1u32;
+    let (pokusov, mut s) = pokusy(1_200, 40);
     let mut nahodne = |n: usize| {
         s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (s >> 7) as usize % n
     };
     let (mut chyb, mut obrazov) = (0, 0);
-    for i in 0..1_200 {
+    for i in 0..pokusov {
         let mut tok = TOKY[i % 3].to_vec();
         for _ in 0..=nahodne(6) {
             // hlavičku toku nechaj: pokazená smie mať nezmyselne veľký rozmer
@@ -141,4 +148,27 @@ fn poskodeny_tok() {
         chyb += d.chyb();
     }
     assert!(chyb > 1_000 && obrazov > 7_000, "{chyb} {obrazov}");
+}
+
+/// Poškodená hlavička toku: iný rozmer, iné nástroje alebo odmietnutie, nikdy pád.
+#[test]
+fn poskodena_hlavicka() {
+    let (pokusov, mut s) = pokusy(150, 200);
+    let mut nahodne = |n: usize| {
+        s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (s >> 7) as usize % n
+    };
+    for i in 0..pokusov {
+        let v = pakety(TOKY[i % 3]);
+        let mut tok = v[..3].concat();
+        let hlavicka = tok.windows(4).position(|w| w == [0, 0, 1, 0xB6]).unwrap();
+        for _ in 0..=nahodne(3) {
+            tok[4 + nahodne(hlavicka + 8)] ^= 1 << nahodne(8);
+        }
+        let mut d = Dekoder::novy();
+        for p in [&tok[..], v[3]] {
+            let _ = d.paket(p, 0);
+        }
+        d.koniec();
+    }
 }

@@ -274,11 +274,15 @@ jobs:
       - uses: actions/checkout@v5
       - name: Prekladač podľa rust-toolchain.toml
         run: rustup toolchain install && rustup show
-      - name: Fuzzer – 4 semienka po 2 milióny pokusov
+      # program pre Windows má kontrolu pretečenia čísel zapnutú, krabičky vypnutú; skúša sa oboje
+      - name: Fuzzer – 4 semienka po 2 milióny pokusov, dve s kontrolou pretečenia
         shell: bash
         run: |
           for s in 1 2 3 4; do
-            ORCHIDEA_FUZZER=2000000 ORCHIDEA_FUZZER_SEMIENKO=$s cargo test --locked --release -p orchidea-media --test fuzzer
+            export ORCHIDEA_FUZZER=2000000 ORCHIDEA_FUZZER_SEMIENKO=$s CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=$([ $s -le 2 ] && echo true || echo false)
+            cargo test --locked --release -p orchidea-media --test fuzzer --test fuzzer_suborov
+            cargo test --locked --release -p orchidea-media -p orchidea-mpeg2-dekoder -p orchidea-mpeg4-dekoder --lib -- poskoden
+            cargo test --locked --release -p orchidea-formaty --lib -- jpeg::film::skusky::poskoden
           done
 
   lyra-sledovanie:

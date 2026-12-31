@@ -35,6 +35,8 @@ mod delenie;
 pub mod flac;
 pub mod flac_subor;
 pub mod flv;
+#[cfg(test)]
+mod fuzzer;
 pub mod hdmi;
 pub mod hls;
 pub mod hodiny;
