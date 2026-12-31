@@ -99,9 +99,13 @@ Existujúce kľúče skript nikdy neprepíše, len ich znova ukáže.
 na papier na iné miesto. **Bez zálohy alebo bez hesla sa kľúče po poruche počítača nedajú obnoviť** – krabičky by potom
 neprijali žiadnu aktualizáciu a museli by sa prepáliť.
 
-**3. Obnoviť (nový počítač, nová inštalácia Windows):** v príkazovom riadku
-`orchidea-zberac.exe --kluce-obnova "E:\ORCHIDEA-ZALOHA\<súbor zálohy>" "<priečinok KLUCE>"` a heslo. Iné kľúče v priečinku sa
-neprepíšu.
+**3. Obnoviť (nový počítač, nová inštalácia Windows):** zasuň USB kľúč, dvakrát klikni na **`KLUCE-OBNOVA.bat`** v priečinku
+`KLUCE` (vedľa `ZBER_MERANI`), napíš písmeno USB kľúča a heslo zálohy. Vezme najnovšiu zálohu na USB kľúči; inú naň pretiahni myšou.
+Iné platné kľúče v priečinku sa neprepíšu. Starý súbor, ktorý tento počítač neotvorí (alebo je nedopísaný), sa premenuje na
+`kanal-tajne-kluce.dpapi.neotvoritelny-<čas>` a obnova pokračuje – nič sa nemaže.
+
+V príkazovom riadku **vždy so `start /wait`** – zberač je program s oknom, príkazový riadok naň inak nečaká a heslo by čítali
+obaja: `start /wait "" orchidea-zberac.exe --kluce-obnova "E:\ORCHIDEA-ZALOHA\<súbor zálohy>" "<priečinok KLUCE>"`.
 
 **Tvar zálohy** (dá sa otvoriť aj bez tohto programu): AES-256-GCM, kľúč = PBKDF2-HMAC-SHA-256(heslo UTF-8, `sol`, `kroky`),
 AAD = riadky `format=` až `odtlacok=` aj s `0x0A`, `data` = šifra ‖ značka 16 B; vnútri `kanal=<48 B tajný kľúč P-384 ‖ 64 B

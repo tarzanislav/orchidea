@@ -358,7 +358,9 @@ fn zasifruj_zalohu(
     let znacka = aes_z_hesla(heslo, sol, kroky)?.zasifruj(nonce, hlavicka.as_bytes(), &mut data);
     Some(format!(
         "# ORCHIDEA – ZÁLOHA TAJNÝCH KĽÚČOV (H500), zašifrovaná heslom. Bez hesla ju neotvorí nikto.\n\
-         # Obnova na počítači: orchidea-zberac --kluce-obnova <tento súbor> <priečinok KLUCE>\n\
+         # Obnova: pretiahni tento súbor myšou na KLUCE-OBNOVA.bat (v priečinku KLUCE vedľa ZBER_MERANI).\n\
+         # V príkazovom riadku vždy so start /wait, inak sa heslo pomýli:\n\
+         # start /wait \"\" orchidea-zberac.exe --kluce-obnova \"<tento súbor>\" \"<priečinok KLUCE>\"\n\
          {hlavicka}data={}{}\n",
         hex(&data),
         hex(&znacka)
@@ -681,7 +683,11 @@ pub mod skusky {
         assert!(t.contains("skúšobne otvorená") && subor.is_file() && !t.contains(HESLO));
         let zaloha = fs::read_to_string(&subor).unwrap();
         assert!(
-            !zaloha.contains(HESLO) && !zaloha.contains(&hex(&b[..16])) && zaloha.contains("kroky=1000000\n")
+            !zaloha.contains(HESLO)
+                && !zaloha.contains(&hex(&b[..16]))
+                && zaloha.contains("kroky=1000000\n")
+                && zaloha.contains("KLUCE-OBNOVA.bat")
+                && zaloha.contains("# start /wait \"\" orchidea-zberac.exe")
         );
         // existujúca záloha sa neprepíše
         assert!(zalohuj_do(&usb, &kluce, &SKUSKA, &mut hesla(&[HESLO, HESLO]), CAS).is_err());
