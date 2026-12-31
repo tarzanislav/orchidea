@@ -37,7 +37,8 @@ pub fn priecinok(koren: &Path) -> Option<PathBuf> {
     Some(nad.join(PRIECINOK_KLUCOV).join(PRIECINOK_KRABICIEK))
 }
 
-fn cesta(priecinok: &Path, pseudonym: &str) -> PathBuf {
+/// Súbor kľúča krabičky.
+pub fn cesta(priecinok: &Path, pseudonym: &str) -> PathBuf {
     priecinok.join(format!("{pseudonym}.{PRIPONA}"))
 }
 

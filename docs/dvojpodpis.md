@@ -95,7 +95,8 @@ byť CRLF) a dvakrát klikni na **`KLUCE-VYTVORIT.bat`**. Vzniknú dva súbory:
 Existujúce kľúče skript nikdy neprepíše, len ich znova ukáže.
 
 **2. Zálohovať (hneď potom):** zasuň USB kľúč, dvakrát klikni na **`KLUCE-ZALOHA.bat`**, napíš písmeno USB kľúča a dvakrát heslo (aspoň
-12 znakov, pri písaní sa nezobrazuje). Program zálohu hneď skúšobne otvorí a porovná. USB kľúč ulož mimo počítača, heslo
+12 znakov, pri písaní sa nezobrazuje). Program zálohu hneď skúšobne otvorí a porovná. Sú v nej aj kľúče hlásení krabičiek a súbory
+relé – **po pridaní ďalšej krabičky urob zálohu znova**. USB kľúč ulož mimo počítača, heslo
 na papier na iné miesto. **Bez zálohy alebo bez hesla sa kľúče po poruche počítača nedajú obnoviť** – krabičky by potom
 neprijali žiadnu aktualizáciu a museli by sa prepáliť.
 
@@ -109,4 +110,6 @@ obaja: `start /wait "" orchidea-zberac.exe --kluce-obnova "E:\ORCHIDEA-ZALOHA\<s
 
 **Tvar zálohy** (dá sa otvoriť aj bez tohto programu): AES-256-GCM, kľúč = PBKDF2-HMAC-SHA-256(heslo UTF-8, `sol`, `kroky`),
 AAD = riadky `format=` až `odtlacok=` aj s `0x0A`, `data` = šifra ‖ značka 16 B; vnútri `kanal=<48 B tajný kľúč P-384 ‖ 64 B
-tajný kľúč SLH-DSA>` šestnástkovo.
+tajný kľúč SLH-DSA>` šestnástkovo; od H503 aj `krabicka-<pseudonym>=` (text kľúča hlásení každej krabičky z `KLUCE\krabicky`)
+a `subor-<meno>=` (`rele.txt`, `rele-citaci.txt`, `rele-registracny.txt`, ak v `KLUCE` sú). Obnova vráti, čo chýba; čo
+v priečinku platné je, ostane. Staršia záloha má len `kanal=` a obnoví sa tiež.

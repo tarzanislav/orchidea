@@ -12,13 +12,21 @@
 //! `kroky=`, `sol=` (32 B), `nonce=` (12 B), `odtlacok=` (verejných kľúčov), `data=` – všetko šestnástkovo. Kľúč
 //! AES-256 = PBKDF2-HMAC-SHA-256(heslo v UTF-8, soľ, kroky); `data` = šifra ‖ značka AES-256-GCM, AAD sú riadky
 //! `format=` … `odtlacok=` aj s koncami riadkov (zmenený počet krokov či soľ sa teda pozná). Vnútri je text s riadkami
-//! `<meno>=<šestnástkovo>`; dnes `kanal=` (48 B P-384 ‖ 64 B SLH-DSA).
+//! `<meno>=<šestnástkovo>`:
+//!
+//! - `kanal=` (48 B P-384 ‖ 64 B SLH-DSA) – vždy;
+//! - `krabicka-<pseudonym>=` – text kľúča hlásení každej krabičky z `KLUCE\krabicky` (H503);
+//! - `subor-<meno>=` – obsah súborov relé z [`SUBORY_RELE`], ktoré v `KLUCE` sú (H503).
+//!
+//! Neznáme položky sa pri obnove preskočia; staršia záloha má len `kanal=`. Obnova vráti, čo chýba, a **nič platné
+//! neprepíše**.
 //!
 //! Tajné hodnoty sa nikdy nevypisujú, chyby ich neobsahujú a po použití sa prepíšu nulami.
 
 use orchidea_kryptografia::aes::AesGcm;
 use orchidea_kryptografia::dvojpodpis::{self, NAHODA_KLUCOV_B, TajneKluce, VerejneKluce};
 use orchidea_kryptografia::{pbkdf2, rovnake, zotri};
+use sklenik_korene::hlasenia::{KlucKrabicky, je_pseudonym, kluce_pc, rele};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -41,6 +49,14 @@ const FORMAT: &str = "orchidea-zaloha-klucov-1";
 const KDF: &str = "pbkdf2-hmac-sha256";
 /// Meno položky kľúčov kanála vnútri zálohy.
 const POLOZKA_KANAL: &str = "kanal";
+/// Začiatok mena položky kľúča krabičky (za ním pseudonym).
+const POLOZKA_KRABICKY: &str = "krabicka-";
+/// Začiatok mena položky súboru z priečinka kľúčov (za ním meno súboru).
+const POLOZKA_SUBORU: &str = "subor-";
+/// Súbory relé hlásení, ktoré idú do zálohy, keď v priečinku kľúčov sú.
+const SUBORY_RELE: [&str; 3] = [rele::SUBOR_RELE, rele::SUBOR_CITACI, rele::SUBOR_REGISTRACNY];
+/// Najväčší z nich (väčší nie je súbor relé).
+const SUBOR_RELE_NAJVIAC_B: usize = 8192;
 
 /// Program zostavený skôr, ako do neho vlákno A dalo verejné kľúče.
 pub const PROGRAM_BEZ_KLUCOV: &str = "tento program ešte nemá verejné kľúče kanála – pošli vláknu A súbor \
@@ -338,17 +354,93 @@ fn aes_z_hesla(heslo: &str, sol: &[u8], kroky: u32) -> Option<AesGcm> {
     a
 }
 
+/// Obsah zálohy okrem kľúčov kanála: kľúče krabičiek a súbory relé (po použití sa prepíšu nulami).
+#[derive(Default)]
+struct Ostatne {
+    /// (pseudonym, text kľúča)
+    krabicky: Vec<(String, Vec<u8>)>,
+    /// (meno z [`SUBORY_RELE`], obsah)
+    subory: Vec<(String, Vec<u8>)>,
+}
+
+impl Drop for Ostatne {
+    fn drop(&mut self) {
+        self.krabicky.iter_mut().chain(&mut self.subory).for_each(|(_, b)| zotri(b));
+    }
+}
+
+impl Ostatne {
+    /// Z priečinka kľúčov; druhé je, čo sa prečítať nedalo (vety bez tajomstva).
+    fn z_priecinka(kluce: &Path) -> (Ostatne, Vec<String>) {
+        let (mut v, mut chyby) = (Ostatne::default(), Vec::new());
+        let krabicky = kluce.join(kluce_pc::PRIECINOK_KRABICIEK);
+        for p in rele::pseudonymy(&krabicky) {
+            match kluce_pc::nacitaj(&krabicky, &p) {
+                Ok(Some(k)) => v.krabicky.push((p, k.do_textu())),
+                Ok(None) => {}
+                Err(e) => chyby.push(e),
+            }
+        }
+        for m in SUBORY_RELE {
+            match fs::read(kluce.join(m)) {
+                Ok(b) if b.len() <= SUBOR_RELE_NAJVIAC_B => v.subory.push((m.into(), b)),
+                Ok(_) => chyby.push(format!("{m}: súbor je priveľký")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => chyby.push(format!("{m}: {e}")),
+            }
+        }
+        (v, chyby)
+    }
+
+    /// Z otvoreného textu zálohy; neznáme a nečitateľné položky sa preskočia – kľúče kanála sa obnovia aj bez nich.
+    fn z_textu(t: &str) -> Ostatne {
+        let mut v = Ostatne::default();
+        for (meno, hodnota) in t.lines().filter_map(|r| r.split_once('=')) {
+            let Some(b) = z_hex(hodnota) else { continue };
+            if let Some(p) = meno.strip_prefix(POLOZKA_KRABICKY).filter(|p| je_pseudonym(p)) {
+                v.krabicky.push((p.into(), b));
+            } else if let Some(m) = meno.strip_prefix(POLOZKA_SUBORU).filter(|m| SUBORY_RELE.contains(m)) {
+                v.subory.push((m.into(), b));
+            }
+        }
+        v
+    }
+
+    fn popis(&self) -> String {
+        format!("kľúče krabičiek: {}, súbory relé: {}", self.krabicky.len(), self.subory.len())
+    }
+}
+
+/// Otvorený text zálohy. Miesto sa vyhradí naraz, aby po zväčšovaní neostali v pamäti kópie.
+fn text_zalohy(k: &TajneKluce, o: &Ostatne) -> Vec<u8> {
+    let mut kanal = k.do_bajtov();
+    let mut polozky: Vec<(String, &[u8])> = vec![(POLOZKA_KANAL.into(), &kanal)];
+    polozky.extend(o.krabicky.iter().map(|(p, b)| (format!("{POLOZKA_KRABICKY}{p}"), b.as_slice())));
+    polozky.extend(o.subory.iter().map(|(m, b)| (format!("{POLOZKA_SUBORU}{m}"), b.as_slice())));
+    let mut v =
+        Vec::with_capacity(polozky.iter().map(|(m, b)| m.len() + 2 * b.len() + 2).sum::<usize>() + 16);
+    for (m, b) in polozky {
+        v.extend_from_slice(m.as_bytes());
+        v.push(b'=');
+        v.extend(
+            b.iter().flat_map(|x| [x >> 4, x & 15]).map(|c| if c < 10 { b'0' + c } else { b'a' + c - 10 }),
+        );
+        v.push(b'\n');
+    }
+    zotri(&mut kanal);
+    v
+}
+
 /// Text zálohy (tvar v opise modulu).
 fn zasifruj_zalohu(
     k: &TajneKluce,
+    ostatne: &Ostatne,
     heslo: &str,
     sol: &[u8; 32],
     nonce: &[u8; 12],
     kroky: u32,
 ) -> Option<String> {
-    let mut b = k.do_bajtov();
-    let mut data = format!("{POLOZKA_KANAL}={}\n", hex(&b)).into_bytes();
-    zotri(&mut b);
+    let mut data = text_zalohy(k, ostatne);
     let hlavicka = format!(
         "format={FORMAT}\nkdf={KDF}\nkroky={kroky}\nsol={}\nnonce={}\nodtlacok={}\n",
         hex(sol),
@@ -405,24 +497,22 @@ fn rozober_zalohu(t: &str) -> Result<Zaloha, String> {
 }
 
 /// Otvorí zálohu heslom. `Ok(None)` = zlé heslo (alebo zmenený súbor).
-fn otvor_zalohu(z: &Zaloha, heslo: &str) -> Result<Option<TajneKluce>, String> {
+fn otvor_zalohu(z: &Zaloha, heslo: &str) -> Result<Option<(TajneKluce, Ostatne)>, String> {
     let (mut data, znacka) =
         z.data.split_last_chunk::<16>().map(|(d, z)| (d.to_vec(), *z)).ok_or("záloha je krátka")?;
     let aes = aes_z_hesla(heslo, &z.sol, z.kroky).ok_or("šifra")?;
     if aes.desifruj(&z.nonce, z.hlavicka.as_bytes(), &mut data, &znacka).is_err() {
         return Ok(None);
     }
-    let kluce =
-        std::str::from_utf8(&data).ok().and_then(|t| pole(t, POLOZKA_KANAL)).and_then(z_hex).and_then(
-            |mut b| {
-                let k = TajneKluce::z_bajtov(&b);
-                zotri(&mut b);
-                k
-            },
-        );
+    let kluce = std::str::from_utf8(&data).ok().and_then(|t| {
+        let mut b = pole(t, POLOZKA_KANAL).and_then(z_hex)?;
+        let k = TajneKluce::z_bajtov(&b);
+        zotri(&mut b);
+        Some((k?, Ostatne::z_textu(t)))
+    });
     zotri(&mut data);
     match kluce {
-        Some(k) if k.odtlacok() == z.odtlacok => Ok(Some(k)),
+        Some(k) if k.0.odtlacok() == z.odtlacok => Ok(Some(k)),
         _ => Err("záloha sa otvorila, ale kľúče v nej nie sú v poriadku".into()),
     }
 }
@@ -467,8 +557,8 @@ fn over_disk(ciel: &Path, kluce: &Path) -> Result<(), String> {
     }
 }
 
-/// `--kluce-zaloha`: zašifruje kľúče z priečinka `kluce` heslom do nového súboru v `ciel` (na inom disku) a skúšobne
-/// ho otvorí.
+/// `--kluce-zaloha`: zašifruje kľúče vydavateľa, kľúče krabičiek a súbory relé z priečinka `kluce` heslom do nového
+/// súboru v `ciel` (na inom disku) a skúšobne ho otvorí.
 pub fn zalohuj(
     ciel: &Path,
     kluce: &Path,
@@ -498,16 +588,18 @@ fn zalohuj_do(
         "ORCHIDEA-ZALOHA-KLUCOV-{:04}-{:02}-{:02}_{:02}-{:02}-{:02}.txt",
         cas.0, cas.1, cas.2, cas.3, cas.4, cas.5
     ));
+    let priecinok = if kluce.is_dir() { kluce } else { kluce.parent().unwrap_or(kluce) };
+    let (ostatne, chyby) = Ostatne::z_priecinka(priecinok);
     let h = nove_heslo(heslo)?;
     let r = (|| {
-        let t = zasifruj_zalohu(&k, &h, &nahoda()?, &nahoda()?, KROKY)
+        let t = zasifruj_zalohu(&k, &ostatne, &h, &nahoda()?, &nahoda()?, KROKY)
             .ok_or("zálohu sa nepodarilo zašifrovať")?;
         novy_subor(&subor, t.as_bytes())?;
         // hneď skúšobná obnova z toho, čo je na USB
         let z =
             rozober_zalohu(&fs::read_to_string(&subor).map_err(|e| format!("{}: {e}", subor.display()))?)?;
-        let spat = otvor_zalohu(&z, &h)?.ok_or("skúšobné otvorenie zálohy zlyhalo")?;
-        let (mut a, mut b) = (spat.do_bajtov(), k.do_bajtov());
+        let (spat, ostatne_spat) = otvor_zalohu(&z, &h)?.ok_or("skúšobné otvorenie zálohy zlyhalo")?;
+        let (mut a, mut b) = (text_zalohy(&spat, &ostatne_spat), text_zalohy(&k, &ostatne));
         let zhoda = rovnake(&a, &b);
         zotri(&mut a);
         zotri(&mut b);
@@ -516,10 +608,12 @@ fn zalohuj_do(
     vymaz_text(h);
     r?;
     Ok(format!(
-        "Záloha je hotová a skúšobne otvorená: {}\nodtlačok kľúčov {}\nHeslo si zapíš na papier a ulož inde ako USB \
-         kľúč – bez hesla sa záloha nedá otvoriť.",
+        "Záloha je hotová a skúšobne otvorená: {}\nodtlačok kľúčov {} · {}\nHeslo si zapíš na papier a ulož inde ako \
+         USB kľúč – bez hesla sa záloha nedá otvoriť. Po pridaní ďalšej krabičky urob zálohu znova.{}",
         subor.display(),
-        k.odtlacok()
+        k.odtlacok(),
+        ostatne.popis(),
+        chyby.iter().map(|e| format!("\nPOZOR, v zálohe nie je: {e}")).collect::<String>()
     ))
 }
 
@@ -548,7 +642,7 @@ pub fn obnov(
         }
         println!("Zlé heslo (alebo je súbor zálohy zmenený). Skús znova.");
     }
-    let k = k.ok_or("záloha sa neotvorila – nič sa nezmenilo")?;
+    let (k, ostatne) = k.ok_or("záloha sa neotvorila – nič sa nezmenilo")?;
     // iné verejné kľúče v priečinku = iná záloha; zistí sa skôr, ako sa čokoľvek zmení
     ma_verejne(kluce, &k)?;
     let tajny = kluce.join(SUBOR_TAJNYCH);
@@ -558,8 +652,9 @@ pub fn obnov(
             Ok(tam) if tam.odtlacok() == k.odtlacok() => {
                 uloz_verejne(kluce, &k)?;
                 return Ok(format!(
-                    "Tie isté kľúče tu už sú – nič sa nezmenilo (odtlačok {}).",
-                    k.odtlacok()
+                    "Tie isté kľúče tu už sú – nič sa nezmenilo (odtlačok {}).{}",
+                    k.odtlacok(),
+                    vrat_ostatne(kluce, &ostatne, cas)
                 ));
             }
             Ok(tam) => {
@@ -588,10 +683,61 @@ pub fn obnov(
         format!("\nStarý súbor, ktorý sa na tomto počítači nedal otvoriť, je odložený ako {m} (nezmazal sa).")
     });
     Ok(format!(
-        "Kľúče sú obnovené v {} (odtlačok {}), skúšobný podpis sedí.{odlozene}",
+        "Kľúče sú obnovené v {} (odtlačok {}), skúšobný podpis sedí.{odlozene}{}",
         kluce.display(),
-        k.odtlacok()
+        k.odtlacok(),
+        vrat_ostatne(kluce, &ostatne, cas)
     ))
+}
+
+/// Vráti do priečinka kľúčov kľúče krabičiek a súbory relé zo zálohy. Čo tam už je, ostane; kľúč krabičky, ktorý tento
+/// počítač neotvorí, sa najprv odloží ([`odloz`]). Vráti riadky pre človeka (prázdne, keď ich záloha nemá).
+fn vrat_ostatne(kluce: &Path, z: &Ostatne, cas: crate::sklad::Cas) -> String {
+    let krabicky = kluce.join(kluce_pc::PRIECINOK_KRABICIEK);
+    let (mut vratene, mut boli, mut vety) = (0, 0, Vec::new());
+    for (p, text) in &z.krabicky {
+        let k = match KlucKrabicky::z_textu(text) {
+            Ok(k) if k.pseudonym() == p => k,
+            _ => {
+                vety.push(format!("kľúč krabičky {p} v zálohe nie je v poriadku"));
+                continue;
+            }
+        };
+        let cesta = kluce_pc::cesta(&krabicky, p);
+        if cesta.is_file() && kluce_pc::nacitaj(&krabicky, p).is_err() {
+            match odloz(&cesta, cas) {
+                Ok(m) => {
+                    vety.push(format!("starý kľúč krabičky, ktorý sa nedal otvoriť, je odložený ako {m}"))
+                }
+                Err(e) => {
+                    vety.push(e);
+                    continue;
+                }
+            }
+        }
+        match kluce_pc::uloz(&krabicky, &k) {
+            Ok(kluce_pc::Ulozenie::Novy) => vratene += 1,
+            Ok(kluce_pc::Ulozenie::UzBol) => boli += 1,
+            Err(e) => vety.push(e),
+        }
+    }
+    for (m, obsah) in &z.subory {
+        let cesta = kluce.join(m);
+        match fs::read(&cesta) {
+            Ok(b) if b == *obsah => boli += 1,
+            Ok(_) => vety.push(format!("{m} tu už je a je iný ako v zálohe – ostal bez zmeny")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match novy_subor(&cesta, obsah) {
+                Ok(()) => vratene += 1,
+                Err(e) => vety.push(e),
+            },
+            Err(e) => vety.push(format!("{m}: {e}")),
+        }
+    }
+    if z.krabicky.is_empty() && z.subory.is_empty() {
+        return String::new();
+    }
+    let vety: String = vety.iter().map(|v| format!("\nPOZOR: {v}")).collect();
+    format!("\nZo zálohy ({}): vrátené {vratene}, už tu boli {boli}.{vety}", z.popis())
 }
 
 /// Predvolený priečinok kľúčov: `KLUCE` vedľa priečinka, v ktorom je program (`…\ZBER_MERANI` → `…\KLUCE`).
@@ -730,7 +876,8 @@ pub mod skusky {
         fs::create_dir_all(&kluce).unwrap();
         let k = TajneKluce::z_nahody(&[7; NAHODA_KLUCOV_B]);
         let subor = d.join("zaloha.txt");
-        fs::write(&subor, zasifruj_zalohu(&k, HESLO, &[1; 32], &[2; 12], KROKY_OD).unwrap()).unwrap();
+        let zaloha = zasifruj_zalohu(&k, &Ostatne::default(), HESLO, &[1; 32], &[2; 12], KROKY_OD);
+        fs::write(&subor, zaloha.unwrap()).unwrap();
         let tajny = kluce.join(SUBOR_TAJNYCH);
         let cudzi = "# x\nodtlacok=1111-2222-3333-4444\ndpapi=00ff\n";
         // zlé heslo a iné verejné kľúče v priečinku – nič sa nezmení
@@ -765,6 +912,70 @@ pub mod skusky {
         let e = vytvor(&kluce, &SKUSKA).unwrap_err();
         assert!(e.contains("premenuj súbor") && e.contains("KLUCE-VYTVORIT.bat znova"), "{e}");
         assert_eq!(fs::read_to_string(&tajny).unwrap(), nedopisany);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **S3:** v zálohe sú aj kľúče krabičiek a súbory relé; obnova ich vráti, existujúce neprepíše, neotvoriteľný kľúč
+    /// krabičky odloží. Neznáma položka nevadí, záloha bez nich (staršia) sa obnoví – to je `h500_poskodene_subory`
+    /// a `h503_obnova_cez_neotvoritelny_subor`.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok ani náhodu systému")]
+    fn h503_zaloha_krabiciek_a_rele() {
+        let d = docasny("krabicky");
+        let (kluce, novy) = (d.join("KLUCE"), d.join("NOVY"));
+        let krabicky = kluce.join(kluce_pc::PRIECINOK_KRABICIEK);
+        fs::create_dir_all(&kluce).unwrap();
+        uloz(&kluce, &TajneKluce::z_nahody(&[8; NAHODA_KLUCOV_B]), &SKUSKA).unwrap();
+        let kl =
+            |i: u8| KlucKrabicky::novy(&std::array::from_fn(|j| (j as u8).wrapping_mul(29) ^ i)).unwrap();
+        let (a, b, c) = (kl(1), kl(2), kl(3));
+        for k in [&a, &b, &c] {
+            kluce_pc::uloz(&krabicky, k).unwrap();
+        }
+        // kľúč C sa nedá prečítať – v zálohe nebude a povie sa to
+        fs::write(kluce_pc::cesta(&krabicky, c.pseudonym()), "zly").unwrap();
+        fs::write(kluce.join(rele::SUBOR_RELE), "adresa=https://rele.example.org\r\n").unwrap();
+        fs::write(kluce.join(rele::SUBOR_CITACI), "skusobny citaci").unwrap();
+        fs::write(kluce.join("ine.txt"), "x").unwrap();
+        let t = zalohuj_do(&d, &kluce, &SKUSKA, &mut hesla(&[HESLO, HESLO]), CAS).unwrap();
+        assert!(t.contains("kľúče krabičiek: 2, súbory relé: 2"), "{t}");
+        assert!(t.contains("POZOR") && t.contains(c.pseudonym()), "{t}");
+        let subor = d.join("ORCHIDEA-ZALOHA-KLUCOV-2027-01-01_10-20-30.txt");
+        assert!(!fs::read_to_string(&subor).unwrap().contains(a.pseudonym()), "pseudonymy sú zašifrované");
+        // nový počítač: neotvoriteľný kľúč A, iné nastavenie relé
+        let nove = novy.join(kluce_pc::PRIECINOK_KRABICIEK);
+        fs::create_dir_all(&nove).unwrap();
+        fs::write(kluce_pc::cesta(&nove, a.pseudonym()), "cudzi pocitac").unwrap();
+        fs::write(novy.join(rele::SUBOR_RELE), "adresa=https://ine.example.org\n").unwrap();
+        let t = obnov(&subor, &novy, &SKUSKA, &mut hesla(&[HESLO]), CAS).unwrap();
+        assert!(t.contains("obnovené") && t.contains("vrátené 3, už tu boli 0"), "{t}");
+        assert!(
+            t.contains(&format!("{}.kluc.neotvoritelny-", a.pseudonym())) && t.contains("rele.txt tu už je")
+        );
+        for k in [&a, &b] {
+            assert!(kluce_pc::nacitaj(&nove, k.pseudonym()).unwrap().unwrap().rovnaky(k));
+        }
+        assert_eq!(rele::pseudonymy(&nove).len(), 2, "odložený súbor nie je kľúč krabičky");
+        assert_eq!(fs::read_dir(&nove).unwrap().count(), 3);
+        assert!(fs::read_to_string(novy.join(rele::SUBOR_RELE)).unwrap().contains("ine.example.org"));
+        assert_eq!(fs::read_to_string(novy.join(rele::SUBOR_CITACI)).unwrap(), "skusobny citaci");
+        assert!(!novy.join("ine.txt").exists());
+        // druhý raz nič nové; chýbajúci kľúč krabičky sa doplní aj vtedy, keď kľúče kanála už sú
+        fs::remove_file(kluce_pc::cesta(&nove, b.pseudonym())).unwrap();
+        let t = obnov(&subor, &novy, &SKUSKA, &mut hesla(&[HESLO]), CAS).unwrap();
+        assert!(t.contains("už sú") && t.contains("vrátené 1, už tu boli 2"), "{t}");
+        // text zálohy: neznáme položky sa preskočia, kľúč pod cudzím pseudonymom sa neuloží
+        let h = hex(&a.do_textu());
+        let o = Ostatne::z_textu(&format!(
+            "ina=zz\nkrabicka-{}={h}\nkrabicka-../x={h}\nsubor-../x=00\nkrabicka-{}=zz\n",
+            b.pseudonym(),
+            c.pseudonym()
+        ));
+        assert!(o.krabicky.len() == 1 && o.subory.is_empty());
+        assert!(
+            vrat_ostatne(&d.join("CUDZI"), &o, CAS).contains("nie je v poriadku")
+                && !d.join("CUDZI").exists()
+        );
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -803,9 +1014,11 @@ pub mod skusky {
     #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn h500_poskodene_subory() {
         let k = TajneKluce::z_nahody(&[5; NAHODA_KLUCOV_B]);
-        let t = zasifruj_zalohu(&k, HESLO, &[1; 32], &[2; 12], KROKY_OD).unwrap();
+        let t = zasifruj_zalohu(&k, &Ostatne::default(), HESLO, &[1; 32], &[2; 12], KROKY_OD).unwrap();
         let otvor = |t: &str| rozober_zalohu(t).and_then(|z| otvor_zalohu(&z, HESLO));
-        assert_eq!(otvor(&t).unwrap().unwrap().do_bajtov(), k.do_bajtov());
+        let (spat, ostatne) = otvor(&t).unwrap().unwrap();
+        assert_eq!(spat.do_bajtov(), k.do_bajtov());
+        assert!(ostatne.krabicky.is_empty() && ostatne.subory.is_empty());
         assert!(otvor(&t.replace('\n', "\r\n")).unwrap().is_some(), "konce riadkov z editora");
         // zmenená hlavička (soľ, kroky v medziach, odtlačok) alebo šifra → neotvorí sa
         let iny_odtlacok = t.replace(&k.odtlacok(), "0000-0000-0000-0000");
