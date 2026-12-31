@@ -852,6 +852,8 @@ const DOLEZITE: &[&str] = &[
     "nepodaril",
     "neodpovedá",
     "NÁVRAT",
+    // H501: zmena cesty hlásení (relé / záloha) – len cesta, stav a počty
+    "HLASENIA_CESTA",
 ];
 
 /// Je riadok denníka dôležitý (pôjde do kruhu riadkov)?

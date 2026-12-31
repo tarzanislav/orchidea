@@ -35,11 +35,13 @@
 //!
 //! - **H499:** každá správa odchádza v tvare OH2 s kľúčom tejto krabičky ([`kluc`]). Vo fronte čaká text; riadok sa
 //!   zostaví tesne pred prvým pokusom (číslo správy je vtedy už na karte) a pri opakovaní ide presne ten istý.
+//! - **H501:** keď karta určuje vlastné relé, ide správa najprv naň, záložná cesta je `ntfy.sh` ([`cesty`]).
 //!
 //! **Súkromie:** nikdy tituly, adresy, IP, mená, obec, SSID, server S3 ani IPTV – film len technické čísla
 //! (overené tvary), bez dátumu a času začiatku, trvanie po 10 min; riadky denníka cez `cierna_skrinka::cisti`.
 //! Autor vie, čia krabička je (pseudonym krabičky) – preto sa hlásenia nikde nenazývajú „anonymné“.
 
+mod cesty;
 #[cfg(target_pointer_width = "64")]
 mod kluc;
 /// 32-bitové dosky nemajú voľbu hlásení na krabičke – nikdy neposielajú a kľúč na nich nevzniká.
@@ -58,9 +60,15 @@ mod kluc {
     pub fn zostav(_disk: Option<&str>, _text: &str, _cas_utc: u64) -> Result<String, ChybaSpravy> {
         Err(ChybaSpravy::Znova("len 64-bitové dosky".into()))
     }
+
+    pub fn volanie_rele(_disk: Option<&str>) -> Option<sklenik_korene::hlasenia::rele::KlucVolania> {
+        None
+    }
 }
 
 use crate::cierna_skrinka::{self as cs, Skrinka, Udalost};
+use cesty::{Cesty, Dorucenie, Siet, Stav};
+use sklenik_korene::hlasenia::rele::{KlucVolania, Rele2};
 use sklenik_korene::hlasenia::{self as hl, Druh, Pravidla};
 use sklenik_korene::kanal::{self, NastaveniaKanala};
 use std::collections::{BTreeMap, VecDeque};
@@ -100,6 +108,8 @@ pub const PRIECINOK: &str = "ORCHIDEA/HLASENIA";
 pub const SUBOR_NASTAVENI: &str = "NASTAVENIA.TXT";
 /// **H499:** keď sa kľúč hlásení nedá použiť (poškodený, karta bez 2. oddielu), ďalší pokus najskôr o toľko.
 const KLUC_ZNOVA: Duration = Duration::from_secs(3600);
+/// **H501:** správu, ktorú relé odmietlo a záložnou cestou nejde, skúsiť znova najskôr o toľko sekúnd.
+const ODLOZENA_S: u64 = 3600;
 /// Krok vlákna odosielania.
 const KROK: Duration = Duration::from_secs(60);
 /// Súhlas sa číta z karty najviac raz za toľko.
@@ -379,11 +389,15 @@ pub struct Cakajuca {
     pub riadok: Option<String>,
     /// vlákno ju už vzalo na odoslanie – nič sa pred ňu nezaradí ani ju nevytlačí (čísla správ idú po poradí)
     zacata: bool,
+    /// **H501:** relé ju odmietlo – pôjde už len záložnou cestou
+    rele_nie: bool,
+    /// **H501:** odložená – skúsi sa najskôr v tomto čase (monotónne sekundy), ostatné zatiaľ pokračujú
+    znova_od: u64,
 }
 
 impl Cakajuca {
     fn nova(druh: Druh, text: String) -> Cakajuca {
-        Cakajuca { druh, text, riadok: None, zacata: false }
+        Cakajuca { druh, text, riadok: None, zacata: false, rele_nie: false, znova_od: 0 }
     }
 }
 
@@ -547,10 +561,12 @@ impl Planovac {
             }
         }
         while self.fronta.len() > FRONTA_NAJVIAC {
+            // H501: odložené (relé ich odmietlo a záložná cesta nejde) odpadnú prvé
             let i = self
                 .fronta
                 .iter()
-                .position(|c| c.druh == Druh::Suhrn && !c.zacata)
+                .position(|c| c.znova_od > 0 && !c.zacata)
+                .or_else(|| self.fronta.iter().position(|c| c.druh == Druh::Suhrn && !c.zacata))
                 .or_else(|| self.fronta.iter().position(|c| !c.zacata));
             match i {
                 Some(i) => self.fronta.remove(i),
@@ -564,12 +580,15 @@ impl Planovac {
         if self.posledny_pokus_mono.is_some_and(|p| mono.saturating_sub(p) < OPAKOVANIE_S) {
             return None;
         }
-        self.fronta.front()
+        self.fronta.iter().find(|c| c.znova_od <= mono)
     }
 
     /// Ako [`Planovac::na_odoslanie`], ale správu označí za začatú – od tej chvíle ostáva prvá vo fronte.
     pub fn vezmi(&mut self, mono: u64) -> Option<Cakajuca> {
         self.na_odoslanie(mono)?;
+        let i = self.fronta.iter().position(|c| c.znova_od <= mono)?;
+        let c = self.fronta.remove(i)?;
+        self.fronta.push_front(c);
         let c = self.fronta.front_mut()?;
         c.zacata = true;
         Some(c.clone())
@@ -579,6 +598,36 @@ impl Planovac {
     pub fn zostavena(&mut self, riadok: &str) {
         if let Some(c) = self.fronta.front_mut().filter(|c| c.zacata) {
             c.riadok = Some(riadok.to_string());
+        }
+    }
+
+    /// **H501:** výsledok začatej správy; `rele_volne` – relé práve prijíma. Vráti, či v tomto kole pokračovať ďalšou.
+    ///
+    /// Správa, ktorú relé odmietlo a záložnou cestou nejde, sa odloží na hodinu na koniec – ostatné, ktoré relé
+    /// prijme, nezdrží. Inak sa čaká ako doteraz (celá fronta najskôr o [`OPAKOVANIE_S`]).
+    pub fn spracuj(&mut self, d: &Dorucenie, rele_volne: bool, mono: u64) -> bool {
+        match d {
+            Dorucenie::Hotovo => {
+                self.odoslane();
+                true
+            }
+            Dorucenie::Nie { rele_nie, .. } => {
+                let odlozit = *rele_nie && rele_volne;
+                if let Some(mut c) = self.fronta.pop_front() {
+                    c.rele_nie = *rele_nie;
+                    if odlozit {
+                        c.zacata = false;
+                        c.znova_od = mono + ODLOZENA_S;
+                        self.fronta.push_back(c);
+                    } else {
+                        self.fronta.push_front(c);
+                    }
+                }
+                if !odlozit {
+                    self.zlyhalo(mono);
+                }
+                odlozit
+            }
         }
     }
 
@@ -1057,8 +1106,8 @@ fn nahodny_posun() -> i64 {
 
 /// Zapne hlásenia (len PID 1 v režime používateľa). Súhlas je len voľba na krabičke (H364 – číta sa z karty pred
 /// odoslaním). Bez súhlasu vlákno nič neodosiela; podrobné meranie a detekcia idú do čiernej skrinky aj tak (len na
-/// kľúči).
-pub fn zapni(pouzivatel: bool, disk: Option<String>) {
+/// kľúči). **H501:** `rele` – vlastné relé zo SKLENIK.TXT (hlavná cesta); bez neho len `ntfy.sh`.
+pub fn zapni(pouzivatel: bool, disk: Option<String>, rele: Option<&sklenik_karta::ReleHlaseni>) {
     if !pouzivatel {
         return;
     }
@@ -1074,7 +1123,10 @@ pub fn zapni(pouzivatel: bool, disk: Option<String>) {
         nastavenia: ulozene,
     });
     AKTIVNE.store(true, Ordering::Relaxed);
-    if let Err(e) = std::thread::Builder::new().name("hlasenia-von".into()).spawn(vlakno) {
+    let rele = rele.and_then(|r| Rele2::nove(r.adresa(), r.tema()));
+    if let Err(e) =
+        std::thread::Builder::new().name("hlasenia-von".into()).spawn(move || vlakno(Cesty::nove(rele)))
+    {
         crate::linux::hlas(&format!("hlásenia (H360): vlákno sa nespustilo ({e})"));
     }
 }
@@ -1205,7 +1257,7 @@ pub fn nastavenia_z_kanala(stav: &[u8], podpis: Option<&str>) {
 }
 
 /// Vlákno odosielania: raz za minútu plán, zostavenie, šifrovanie, odoslanie (nízka priorita).
-fn vlakno() {
+fn vlakno(mut cesty: Cesty) {
     let _ = crate::sys::nizka_priorita();
     let mut ohlasene: Option<bool> = None;
     let mut bez_kluca: Option<(Instant, String)> = None;
@@ -1251,7 +1303,7 @@ fn vlakno() {
                 } else if pozastavene {
                     "pozastavené na diaľku – nič sa neodosiela"
                 } else {
-                    "zapnuté – šifrovaný súhrn a kritické chyby k vlastníkovi (relé ntfy.sh)"
+                    "zapnuté – šifrovaný súhrn a kritické chyby k vlastníkovi"
                 }
             ));
         }
@@ -1329,6 +1381,7 @@ fn vlakno() {
         let (rele, tema) =
             s_globalnym(|g| (g.planovac.pravidla.rele.clone(), g.planovac.pravidla.tema.clone()))
                 .unwrap_or_else(|| (hl::RELE.into(), hl::TEMA.into()));
+        let mono = || s_globalnym(|g| g.start.elapsed().as_secs()).unwrap_or(0);
         for _ in 0..4 {
             let Some(c) = s_globalnym(|g| g.planovac.vezmi(g.start.elapsed().as_secs())).flatten() else {
                 break;
@@ -1340,27 +1393,31 @@ fn vlakno() {
                 }),
             };
             let vysledok = match riadok {
-                Ok(r) => posli_https(&rele, &tema, &r),
-                Err(kluc::ChybaSpravy::Znova(e)) => Err(e),
+                Ok(r) => {
+                    // kľúč pre relé len keď sa relé ide skúsiť
+                    let smie = !c.rele_nie && cesty.rele_volne(mono());
+                    let kluc = smie.then(|| kluc::volanie_rele(disk.as_deref())).flatten();
+                    let zaloha = hl::adresa_odoslania(&rele, &tema);
+                    cesty.doruc(&mut Https, &zaloha, kluc.as_ref(), &r, c.rele_nie, mono())
+                }
+                Err(kluc::ChybaSpravy::Znova(chyba)) => Dorucenie::Nie { rele_nie: c.rele_nie, chyba },
                 // text, ktorý sa poslať nedá – vynechá sa, aby nezdržal ostatné
-                Err(kluc::ChybaSpravy::Vynechat) => Ok(()),
+                Err(kluc::ChybaSpravy::Vynechat) => Dorucenie::Hotovo,
             };
-            match vysledok {
-                Ok(()) => {
-                    s_globalnym(|g| g.planovac.odoslane());
-                }
-                Err(e) => {
-                    let n = s_globalnym(|g| {
-                        g.planovac.zlyhalo(g.start.elapsed().as_secs());
-                        g.planovac.vo_fronte()
-                    });
-                    // len na konzolu a do kmsg (riadok bez súkromných údajov); nie do čiernej skrinky ako chyba
-                    println!(
-                        "KLÍČ: hlásenia (H360): odoslanie zlyhalo ({e}) – vo fronte {} (znova o 5 min)",
-                        n.unwrap_or(0)
-                    );
-                    break;
-                }
+            if let Some(r) = cesty.riadok_dennika() {
+                crate::linux::hlas(&r);
+            }
+            let volne = cesty.rele_volne(mono());
+            let pokracovat = s_globalnym(|g| {
+                let m = g.start.elapsed().as_secs();
+                (g.planovac.spracuj(&vysledok, volne, m), g.planovac.vo_fronte())
+            });
+            if let (Some((false, n)), Dorucenie::Nie { chyba, .. }) = (pokracovat, &vysledok) {
+                // len na konzolu a do kmsg (riadok bez súkromných údajov); nie do čiernej skrinky ako chyba
+                println!(
+                    "KLÍČ: hlásenia (H360): odoslanie zlyhalo ({chyba}) – vo fronte {n} (znova o 5 min)"
+                );
+                break;
             }
         }
     }
@@ -1721,35 +1778,43 @@ fn zapis_nastavenia(_disk: &str, _n: &NastaveniaKanala) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "len 64-bitové dosky"))
 }
 
-/// Odoslanie jednej správy: `POST <relé>/<téma>` cez overený TLS (autority Mozilla, čas systému); bez presmerovania.
-fn posli_https(rele: &str, tema: &str, sprava: &str) -> Result<(), String> {
-    use orchidea_siet::http;
-    if !hl::platne_rele(rele) || !hl::platna_tema(tema) {
-        return Err("neplatné relé alebo téma".into());
+/// Odoslanie cez overený TLS (autority Mozilla, čas systému).
+struct Https;
+
+impl Siet for Https {
+    fn posli(&mut self, adresa: &str, kluc: Option<&KlucVolania>, riadok: &str) -> Result<Stav, String> {
+        let (mozilla, _) = orchidea_siet::x509::Overenie::mozilla(unix() as i64);
+        posli_http(adresa, kluc, riadok, Some(&mozilla))
     }
-    let url = http::Url::rozober(&hl::adresa_odoslania(rele, tema)).map_err(|e| e.to_string())?;
-    let (mozilla, _) = orchidea_siet::x509::Overenie::mozilla(unix() as i64);
+}
+
+/// `POST` jedného riadku **bez nasledovania presmerovaní**. Pole `Authorization` len s kľúčom (relé), `X-Firebase` len
+/// na záložnú cestu.
+fn posli_http(
+    adresa: &str,
+    kluc: Option<&KlucVolania>,
+    riadok: &str,
+    overenie: Option<&dyn orchidea_siet::tls::Overovac>,
+) -> Result<Stav, String> {
+    use orchidea_siet::http;
+    let url = http::Url::rozober(adresa).map_err(|e| e.to_string())?;
     let n = http::Nastavenie {
         cakanie: Duration::from_secs(15),
         necinnost: Duration::from_secs(30),
         presmerovani: 0,
-        overenie: Some(&mozilla),
+        overenie,
     };
     let mut preloz = |m: &str| http::preloz_systemom(m).map_err(http::Chyba::Spojenie);
     let spojenie = http::otvor(&url, &mut preloz, &n).map_err(|e| e.to_string())?;
-    let mut odp = http::ziadaj_s(
-        spojenie,
-        http::Metoda::Post,
-        &url,
-        &[("Content-Type", "text/plain"), ("X-Firebase", "no")],
-        Some(sprava.as_bytes()),
-    )
-    .map_err(|e| e.to_string())?;
+    let navyse = match kluc {
+        Some(k) => ("Authorization", k.autorizacia()),
+        None => ("X-Firebase", "no"),
+    };
+    let polia = [("Content-Type", "text/plain"), navyse];
+    let mut odp = http::ziadaj_s(spojenie, http::Metoda::Post, &url, &polia, Some(riadok.as_bytes()))
+        .map_err(|e| e.to_string())?;
     let _ = odp.telo.cele(16 * 1024);
-    match odp.hlavicka.stav {
-        200 => Ok(()),
-        s => Err(format!("relé odpovedalo {s}")),
-    }
+    Ok((odp.hlavicka.stav, odp.hlavicka.pole("Retry-After").map(str::to_string)))
 }
 
 #[cfg(test)]
@@ -2452,7 +2517,7 @@ mod skusky {
     #[test]
     fn h360_nic_bez_rezimu_pouzivatela() {
         // globálny stav v skúške nie je zapnutý (zapni(false, …) nič nezapne)
-        zapni(false, None);
+        zapni(false, None, None);
         assert!(!AKTIVNE.load(Ordering::Relaxed));
         riadok_dennika("TV (A8): Domov skončil n=1");
         kriticka("pad_klica", "x");

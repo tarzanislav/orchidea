@@ -53,11 +53,12 @@ impl Cesta {
     }
 
     /// Strop známej krabičky na hodinu. Krabička pošle za hodinu najviac súhrn (8), kritickú správu každých 10 min a
-    /// hlásenie problému s fotkou (~18); relé pustí len zapísané krabičky, preto je tam strop voľnejší.
+    /// hlásenie problému s fotkou (~18). Relé pustí len zapísané krabičky a má vlastný denný strop (najviac 999) – tu
+    /// je len poistka nad ním, aby sa žiadna skutočná správa nestratila.
     fn znama_hodina(self) -> usize {
         match self {
             Cesta::Zaloha => 48,
-            Cesta::Rele => 200,
+            Cesta::Rele => 1000,
         }
     }
 }

@@ -685,7 +685,16 @@ impl Nastavenie {
         if let Some(r) = &self.rola {
             t += &format!("rola={r}\n");
         }
-        t += &blok_prepinacov();
+        let blok = blok_prepinacov();
+        if self.hlasenia_rele2.is_some() {
+            // H501: s adresou relé by sa text s vysvetlivkami nezmestil do 4 KB miesta v obraze – prepínače sú všetky,
+            // z vysvetliviek ostane len nadpis
+            t.extend(
+                blok.lines().filter(|r| !r.starts_with("# ") || r.contains("---")).map(|r| format!("{r}\n")),
+            );
+        } else {
+            t += &blok;
+        }
         t
     }
 }

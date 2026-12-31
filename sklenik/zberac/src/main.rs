@@ -70,6 +70,7 @@ mod tematicke;
 mod krajiny;
 // H430 (D): týždenný zoznam rádií LÝRY – len server, len domáca sieť (krok R6)
 mod radia;
+mod rele;
 // H428: jazyk originálu a anglický názov titulov – pamäť `_krajiny\JAZYKY.TXT` (tá istá žiadosť a vlákno ako krajiny)
 mod jazyky;
 /// H460: uložená knižnica titulov S3 krabičiek (nahrá jedna, ostatné stiahnu).
@@ -558,6 +559,8 @@ fn prikaz_kanala_s(prikaz: &str, arg: &[String], verejny: &str) -> Result<(), St
 /// **H360:** nástroje hlásení z krabičiek mimo LAN – len na počítači vlastníka:
 /// - `--kluc-krabicky <koreň 2. oddielu alebo karty>` (H499) prevezme kľúč hlásení z vloženej karty do chráneného
 ///   priečinka `KLUCE\krabicky` vedľa priečinka meraní ([`hlasenia::prevezmi_kluc`]) a vypíše jednu vetu.
+/// - `--rele-zapis` (H501) zapíše krabičky z `KLUCE\krabicky` na vlastné relé hneď ([`rele::prikaz_zapisu`]) – zberač to
+///   robí aj sám.
 /// - `--kanal-nastavenia <tajný súbor kanála> <súbor nastavení> <výstupný priečinok> [stabilny|skuska]` – podpísané
 ///   nastavenia na diaľku (frekvencia hlásení a pod., `sklenik_korene::kanal::POVOLENE`) bez novej verzie: keď vo
 ///   výstupe už je `stav-pouzivatel.txt` (s balíkom), balík ostane a nahradia sa len nastavenia; inak vznikne stav len
@@ -568,6 +571,12 @@ fn prikaz_hlaseni(prikaz: &str, arg: &[String]) -> Result<(), String> {
     let v_repozitari = |p: &Path| {
         std::fs::canonicalize(p).ok().is_some_and(|p| p.ancestors().any(|a| a.join(".git").exists()))
     };
+    if prikaz == "--rele-zapis" {
+        let koren = nacitaj_priecinok()
+            .ok_or("Priečinok meraní nie je známy – spustite najprv zberač, aby sa nastavil.")?;
+        println!("{}", rele::prikaz_zapisu(&mut rele::Https, &koren)?);
+        return Ok(());
+    }
     if prikaz == "--kluc-krabicky" {
         let [karta] = arg else {
             return Err(
@@ -674,6 +683,7 @@ fn main() {
                 "--kanal-over",
                 "--kanal-nastavenia",
                 "--kluc-krabicky",
+                "--rele-zapis",
             ]
             .contains(&a.as_str())
         });
@@ -727,7 +737,9 @@ fn main() {
         });
     }
     // H360, H499: kľúč hlásení krabičky z karty a podpísané nastavenia na diaľku (len počítač vlastníka)
-    if let Some(prikaz @ ("--kluc-krabicky" | "--kanal-nastavenia")) = arg.first().map(String::as_str) {
+    if let Some(prikaz @ ("--kluc-krabicky" | "--rele-zapis" | "--kanal-nastavenia")) =
+        arg.first().map(String::as_str)
+    {
         std::process::exit(match prikaz_hlaseni(prikaz, &arg[1..]) {
             Ok(()) => 0,
             Err(e) => {

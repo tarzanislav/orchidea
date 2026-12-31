@@ -3185,6 +3185,7 @@ pub fn spusti() {
         crate::hlasenia_von::zapni(
             pid1 && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel),
             nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
+            nastavenie.as_ref().and_then(|(_, n)| n.hlasenia_rele2.as_ref()),
         );
     }
     let mut hw = Sysfs::najdi(smie_parkovat(&model));
@@ -4664,7 +4665,7 @@ pub fn spusti() {
                                         Some(disk.clone()),
                                         zaznamnik_startu.1.is_some(),
                                     );
-                                    crate::hlasenia_von::zapni(true, Some(disk));
+                                    crate::hlasenia_von::zapni(true, Some(disk), n.hlasenia_rele2.as_ref());
                                 }
                                 hlas(&riadok_neskoreho_nastavenia(n.pouzivatel, hore_ms()));
                             }

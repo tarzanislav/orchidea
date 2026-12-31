@@ -11,6 +11,7 @@ use orchidea_siet::http::nahoda_jadra;
 use sklenik_korene::hlasenia::KlucKrabicky;
 use sklenik_korene::hlasenia::kluc::{NAHODA_B, SUBOR_KLUCA, vymaz_text};
 use sklenik_korene::hlasenia::oh2::{self, dalsie_pocitadlo};
+use sklenik_korene::hlasenia::rele::KlucVolania;
 use std::io;
 use std::path::Path;
 use std::sync::Mutex;
@@ -129,6 +130,12 @@ pub fn pseudonym(disk: Option<&str>) -> Result<String, String> {
         ChybaSpravy::Znova(e) => e,
         ChybaSpravy::Vynechat => String::new(),
     })
+}
+
+/// `Authorization` pre vlastné relé (H501); `None` = kľúč sa nedá použiť. **Volať len so súhlasom človeka.**
+pub fn volanie_rele(disk: Option<&str>) -> Option<KlucVolania> {
+    pseudonym(disk).ok()?;
+    ODOSIELAC.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|k| k.kluc.volanie_rele())
 }
 
 /// Zostaví riadok správy s ďalším číslom (číslo je už na karte). **Volať len so súhlasom človeka.**
