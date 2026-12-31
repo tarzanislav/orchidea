@@ -224,7 +224,7 @@ fn zo_suboru(data: &[u8]) -> Option<Pasy> {
 
 #[cfg(test)]
 mod skusky {
-    use super::super::{FAZY, nakresli, premenna_startu, start_od_premennej, uvolni};
+    use super::super::{FAZY, nakresli, uvolni};
     use super::*;
     use orchidea_vzhlad::Kreslic;
     use orchidea_vzhlad::miery::Rez;
@@ -276,6 +276,7 @@ mod skusky {
     #[test]
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     fn h495_text_sa_od_startera_po_domov_nepohne() {
+        use super::super::{premenna_startu, start_od_premennej};
         for (w, h) in [(1920, 1080), (1280, 720), (3840, 2160)] {
             let prvy = obraz_stareho_startera(w, h);
             let n = FAZY.len();

@@ -61,3 +61,46 @@ fn h440_prehraj_z_domova_tv() {
     assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazS3::Plan { .. } | PrikazS3::PlanSerialu { .. })));
     assert!(r.film.is_none());
 }
+
+/// **H498 (vlastník 31. 12. 12:07 – „okamžite mi skočilo na ten film, čo som spustil z hlavného Domova“):** po filme
+/// sa údaje titulu pýtajú znova; keď človek medzitým odišiel (Domov TV → Kinovna, alebo Späť do knižnice), odpoveď
+/// detail **neotvorí**. Otvorí sa len titul, na ktorý dal človek OK – a nie skoršia odpoveď iného titulu.
+#[test]
+fn h498_detail_po_filme_sa_sam_neotvori() {
+    use orchidea_tv::Kluc;
+    use orchidea_tv::s3::UdalostDetailuS3 as U;
+    let d = lyra_s3::typy::rozober_domov(domov_vlastnika("x", "Prvý film").as_bytes()).unwrap();
+    let nova = |odlozeny| {
+        let u = UlozenyDomov { domov: d.clone(), obsah: 0, od: Instant::now(), zdroj: ZdrojDomova::Karta };
+        RelaciaS3::nova_z_pamate(stupnica(), 1.0, Some(u), odlozeny).0
+    };
+    let udaje = |id: &str| {
+        let t = format!(r#"{{"id":"{id}","kind":"movie","title":"A","runtime_minutes":95}}"#);
+        SpravaS3::Detail(U::Udaje(Box::new(lyra_s3::typy::rozober_detail(t.as_bytes()).unwrap())))
+    };
+    // film z Domova TV, po ňom Späť → Domov TV; údaje filmu sú ešte na ceste
+    let mut r = nova(None);
+    r.prehraj_z_domova_tv("m3".into(), false, d.polozky.get("m3").cloned());
+    assert!(r.po_filme().prikazy.contains(&PrikazS3::Polozka("m3".into())));
+    assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Zavriet);
+    // Kinovna znova: Domov v ľavom menu, doprava na plagáty – a odpoveď príde až teraz
+    let mut r = nova(r.odloz());
+    r.kluc(Kluc::Vpravo);
+    let v = r.sprava(udaje("m3"));
+    assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)), "detail sa otvoril sám");
+    assert!(v.krok == KrokS3::Nic && r.spat.is_empty());
+    // OK na titul mimo pamäte – otvorí sa len on, stará odpoveď filmu nie
+    crate::s3_detail::zamkni(&r.detail_hned.pamat).suhrny.zabudni();
+    let mut v = VysledokS3::nic();
+    r.akcia(orchidea_tv::s3::AkciaS3::Otvor("iny".into()), &mut v);
+    r.sprava(udaje("m3"));
+    assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
+    r.sprava(udaje("iny"));
+    assert!(matches!(&r.obrazovka, ObrazovkaS3::Detail(x) if x.id() == "iny"));
+    // odišiel hneď po filme do Kinovne bez zatvorenia – rovnako
+    r.film = Some("iny".into());
+    let _ = r.po_filme();
+    r.kluc(Kluc::Spat);
+    r.sprava(udaje("iny"));
+    assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
+}

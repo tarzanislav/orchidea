@@ -27,9 +27,9 @@ cs: Film po pauze pokračuje hned.
 en: A film resumes at once after a pause.
 
 ikona: domov
-sk: OK na plagáte na Domove najprv ukáže tlačidlá, film sa sám nespustí.
-cs: OK na plakátu na Domově nejdřív ukáže tlačítka, film se sám nespustí.
-en: OK on a poster on Home shows the buttons first; the film does not start by itself.
+sk: OK na plagáte na Domove najprv ukáže tlačidlá. Film ani jeho stránka sa už neotvoria samy.
+cs: OK na plakátu na Domově nejdřív ukáže tlačítka. Film ani jeho stránka se už neotevřou samy.
+en: OK on a poster on Home shows the buttons first. Neither the film nor its page opens by itself any more.
 
 ikona: serial
 sk: Filmy a seriály majú všade názov Kinovna, aj s ikonou.

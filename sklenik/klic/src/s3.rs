@@ -13979,16 +13979,13 @@ impl RelaciaS3 {
                     }
                     u => u,
                 };
-                let na_detaile = matches!(self.obrazovka, ObrazovkaS3::Detail(_));
                 let nad_obrazovkou = matches!(
                     self.obrazovka,
                     ObrazovkaS3::Domov(_) | ObrazovkaS3::Kniznica(_) | ObrazovkaS3::Detail(_)
                 );
                 match u {
                     // R440: nový detail (Otvor z detailu, knižnice alebo domova) nad aktuálnou obrazovkou
-                    orchidea_tv::s3::UdalostDetailuS3::Udaje(d)
-                        if nad_obrazovkou && (self.novy_detail || !na_detaile) =>
-                    {
+                    orchidea_tv::s3::UdalostDetailuS3::Udaje(d) if nad_obrazovkou && self.novy_detail => {
                         self.koniec_nacitania();
                         let detail = Box::new(orchidea_tv::s3::DetailS3::novy(*d, self.stupnica));
                         self.otvor(ObrazovkaS3::Detail(detail), &mut v);
@@ -14687,8 +14684,11 @@ impl RelaciaS3 {
         }
         let id = d.suhrn.id.clone();
         self.detail_hned.ziadany.prisiel(&id);
-        let Some(i) = self.detail_hned.doplnenie.iter().position(|x| *x == id) else { return Some(d) };
-        self.detail_hned.doplnenie.remove(i);
+        match self.detail_hned.doplnenie.iter().position(|x| *x == id) {
+            Some(i) => _ = self.detail_hned.doplnenie.remove(i),
+            None if self.novy_detail && !self.detail_hned.ziadany.iny(&id) => return Some(d),
+            None => {} // H498: obnova po filme či po označení – sama nikdy neotvorí detail, z ktorého človek odišiel
+        }
         let ms = self.detail_hned.meranie.as_ref().filter(|m| m.id == id).map(|m| m.od.elapsed().as_millis());
         let mut zmena = false;
         match &mut self.obrazovka {
@@ -27290,6 +27290,7 @@ mod skusky {
             br#"{"id":"k1","kind":"movie","title":"K","countries":["SK"],"user_data":{"watched":false}}"#,
         )
         .unwrap();
+        r.novy_detail = true; // OK na karte
         r.sprava(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Udaje(Box::new(d))));
         r.film = Some("k1".into());
         let v = r.po_filme();
@@ -27322,6 +27323,7 @@ mod skusky {
             br#"{"id":"k1","kind":"movie","title":"K","user_data":{"lists":["z2"]}}"#,
         )
         .unwrap();
+        r.novy_detail = true; // OK na karte
         r.sprava(SpravaS3::Detail(UD::Udaje(Box::new(d))));
         assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)));
         let mut v = VysledokS3::nic();

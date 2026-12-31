@@ -526,44 +526,54 @@ struct Pamat {
     pripraveny: Option<((usize, usize), Option<(Vec<Farba>, usize, usize)>)>,
 }
 
+#[cfg(not(test))]
 static PAMAT: std::sync::Mutex<Option<Pamat>> = std::sync::Mutex::new(None);
+
+#[cfg(not(test))]
+fn pamat<R>(f: impl FnOnce(&mut Option<Pamat>) -> R) -> R {
+    f(&mut PAMAT.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+// skúšky bežia súbežne v jednom procese – uvoľnenie v jednej nesmie vziať obrázok druhej (ako `prevzaty`)
+#[cfg(test)]
+thread_local!(static PAMAT: std::cell::RefCell<Option<Pamat>> = const { std::cell::RefCell::new(None) });
+
+#[cfg(test)]
+fn pamat<R>(f: impl FnOnce(&mut Option<Pamat>) -> R) -> R {
+    PAMAT.with(|p| f(&mut p.borrow_mut()))
+}
 
 /// Obrázok pre obrazovku `w × h`: z pamäte, inak dekódovanie súboru a zmenšenie (raz za rozmer).
 fn s_obrazkom<R>(w: usize, h: usize, f: impl FnOnce(Option<(&[Farba], usize, usize)>) -> R) -> R {
-    let mut g = PAMAT.lock().unwrap_or_else(|e| e.into_inner());
-    let p = g.get_or_insert_with(Pamat::default);
-    if p.pripraveny.as_ref().is_none_or(|(r, _)| *r != (w, h)) {
-        let zdroj = p.zdroj.get_or_insert_with(|| citaj_png(OBRAZOK));
-        let o = zdroj.as_ref().and_then(|o| {
-            let z;
-            let o = if o.sirka > w || o.vyska > h {
-                z = orchidea_formaty::zmensenie::vmesti(o, w, h).ok()?;
-                &z
-            } else {
-                o
-            };
-            Some((na_body(o)?, o.sirka, o.vyska))
-        });
-        p.pripraveny = Some(((w, h), o));
-    }
-    let o = p.pripraveny.as_ref().and_then(|(_, o)| o.as_ref()).map(|(b, ow, oh)| (b.as_slice(), *ow, *oh));
-    f(o)
+    pamat(|g| {
+        let p = g.get_or_insert_with(Pamat::default);
+        if p.pripraveny.as_ref().is_none_or(|(r, _)| *r != (w, h)) {
+            let zdroj = p.zdroj.get_or_insert_with(|| citaj_png(OBRAZOK));
+            let o = zdroj.as_ref().and_then(|o| {
+                let z;
+                let o = if o.sirka > w || o.vyska > h {
+                    z = orchidea_formaty::zmensenie::vmesti(o, w, h).ok()?;
+                    &z
+                } else {
+                    o
+                };
+                Some((na_body(o)?, o.sirka, o.vyska))
+            });
+            p.pripraveny = Some(((w, h), o));
+        }
+        f(p.pripraveny.as_ref().and_then(|(_, o)| o.as_ref()).map(|(b, ow, oh)| (b.as_slice(), *ow, *oh)))
+    })
 }
 
 /// Kreslil sa pri poslednom kreslení obrázok zo súboru (inak kvet kódom)?
 pub fn ma_obrazok() -> bool {
-    PAMAT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|p| p.pripraveny.as_ref())
-        .is_some_and(|(_, o)| o.is_some())
+    pamat(|p| p.as_ref().and_then(|p| p.pripraveny.as_ref()).is_some_and(|(_, o)| o.is_some()))
 }
 
 /// Po štarte Domova: pamäť obrázka (súbor ~6 MB a pripravený obrázok) späť systému – KLÍČ je proces 1 a beží stále.
 /// Pri ďalšej obrazovke štartu (pád Domova) sa súbor prečíta znova.
 pub fn uvolni() {
-    *PAMAT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    pamat(|p| *p = None);
     prevzaty::uvolni();
 }
 

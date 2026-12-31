@@ -30,6 +30,11 @@ impl ZiadanyDetail {
         true
     }
 
+    /// **H498:** čaká sa na iný titul ako `id`? (Stará odpoveď sa neotvorí namiesto toho, na ktorý človek dal OK.)
+    pub(super) fn iny(&self, id: &str) -> bool {
+        self.0.as_ref().is_some_and(|(x, _)| x != id)
+    }
+
     /// Detail `id` prišiel (aj vopred) – ďalšie otvorenie sa rozhodne znova podľa jeho veku.
     pub(super) fn prisiel(&mut self, id: &str) {
         self.0.take_if(|(x, _)| x == id);
