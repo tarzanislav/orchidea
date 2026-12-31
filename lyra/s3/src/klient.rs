@@ -438,7 +438,7 @@ pub enum DovodOdhlasenia {
     /// v úložisku značka „obnova odoslaná“ bez uloženej odpovede – program (tento po štarte alebo iný klient)
     /// skončil uprostred obnovy; token sa už nepošle
     Znacka,
-    /// odpoveď na obnovu sa stratila, je nečitateľná alebo neistá (iné 5xx než 500, 502, 503 a 504, bez
+    /// odpoveď na obnovu sa stratila, je nečitateľná alebo neistá (iné 5xx než 500, 502 až 504 a 520 až 530, bez
     /// `Retry-After`) – token je minutý alebo neznámy
     StratenaOdpoved,
     /// server obnovovací token odmietol (4xx) – kód problému (`refresh_token_reused` …), ak ho server dal
@@ -507,7 +507,7 @@ enum VUlozisku {
 /// **Tokeny:** prístupový token ide v poli `Authorization: Bearer`; pri odpovedi 401 klient raz obnoví tokeny
 /// a požiadavku raz zopakuje. Obnova: (1) trvalá značka „obnova odoslaná“, (2) odoslanie obnovovacieho tokenu,
 /// (3) nová dvojica sa **uloží skôr, ako sa použije**. Výsledok obnovy:
-/// - spojenie sa nenadviazalo, alebo server odpovedal 429, 500, 502, 503, 504 či iným 5xx s `Retry-After`
+/// - spojenie sa nenadviazalo, alebo server odpovedal 429, 500, 502 až 504, 520 až 530 či iným 5xx s `Retry-After`
 ///   (požiadavku nespracoval) → starý token platí ďalej; po 429 a 5xx sa ďalšia obnova odloží
 ///   ([`Chyba::Odlozene`]) podľa `Retry-After`, inak 5 s, 10 s … najviac 5 min,
 /// - odpoveď sa stratila (spojenie spadlo po odoslaní) alebo je neistá (iné 5xx) → token je minutý alebo
@@ -959,9 +959,9 @@ impl Klient {
         };
         let stav = o.stav();
         let retry_after = o.hlavicka.pole("retry-after").is_some();
-        if matches!(stav, 429 | 500 | 502 | 503 | 504) || (stav >= 500 && retry_after) {
+        if matches!(stav, 429 | 500 | 502 | 503 | 504 | 520..=530) || (stav >= 500 && retry_after) {
             // server požiadavku nespracoval (RFC 6585 4, RFC 9110 15.6.4 a 10.2.3) – token platí, skúsiť neskôr.
-            // H493: aj 500, 502 a 504 bez Retry-After (reštart servera za sprostredkovateľom). Ak ju predsa spracoval,
+            // H493: aj 500, 502, 504 a 520 až 530 (Cloudflare) bez Retry-After – reštart servera za sprostredkovateľom. Ak ju predsa spracoval,
             // na starý token odpovie 4xx a zariadenie sa odhlási vtedy – horšie než odhlásiť hneď to nie je
             let p = o.problem();
             let cakaj = match p.opakovat_po_s {

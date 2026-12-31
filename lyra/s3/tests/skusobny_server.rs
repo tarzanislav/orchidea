@@ -1117,7 +1117,7 @@ fn opatovne_pouzitie_obnovovacieho_tokenu_odhlasi() {
 /// zariadenie odhlásiť (krabička aj počítač by potrebovali nové párovanie).
 #[test]
 fn restart_servera_pri_obnove_neodhlasi() {
-    for stav in [500, 502, 504] {
+    for stav in [500, 502, 504, 522, 524] {
         let server = spusti();
         server.stav().obnovovaci = "R5".into();
         server.stav().pretazenie.push((stav, None));

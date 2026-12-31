@@ -21,6 +21,11 @@ sk: Nastavenia, hlasitosť a prihlásenie sa načítajú, aj keď je pamäťová
 cs: Nastavení, hlasitost a přihlášení se načtou, i když je paměťová karta chvíli zaneprázdněná.
 en: Settings, volume and sign-ins load even when the memory card is briefly busy.
 
+ikona: film
+sk: Keď sa server Kinovne reštartuje, krabička ostane prihlásená.
+cs: Když se server Kinovna restartuje, krabička zůstane přihlášená.
+en: When the Kinovna server restarts, the box stays signed in.
+
 ikona: titulky
 sk: Filmy zo súborov MKV ukážu aj titulky, ktoré krabička doteraz nevidela.
 cs: Filmy ze souborů MKV ukážou i titulky, které krabička dosud neviděla.
