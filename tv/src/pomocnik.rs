@@ -52,12 +52,12 @@ pub const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Na Domove otvorte Živá TV, vyberte stanicu a stlačte OK.\nHore a dole (alebo CH+ a CH−) – ďalšia a predošlá stanica.\nČíslice – priamo číslo stanice.\nDoľava a doprava – iný jazyk zvuku, ak ho stanica má.\nOK alebo Späť – zoznam staníc. Ponuka – obľúbená stanica.",
         "On Home open Live TV, pick a channel and press OK.\nUp and down (or CH+ and CH−) – next and previous channel.\nDigits – a channel number directly.\nLeft and right – another audio language, if the channel has one.\nOK or Back – channel list. Menu – favourite channel.",
     ),
-    ("pomocnik.filmy.nadpis", "Filmy a Kinovna", "Filmy a Kinovňa", "Films and the cinema"),
+    ("pomocnik.filmy.nadpis", "Filmy a Kinovna", "Filmy a Kinovna", "Films and Kinovna"),
     (
         "pomocnik.filmy.text",
-        "Filmy a seriály z IPTV najdete v Živé TV v levém menu – Filmy a Seriály.\nKinovna jsou filmy a seriály ze serveru médií. Vyberte titul, stiskněte OK a pak Přehrát nebo Pokračovat.\nU seriálů může další díl začít sám. Po několika dílech za sebou se krabička zeptá, jestli se ještě díváte.",
-        "Filmy a seriály z IPTV nájdete v Živej TV v ľavom menu – Filmy a Seriály.\nKinovňa sú filmy a seriály zo servera médií. Vyberte titul, stlačte OK a potom Prehrať alebo Pokračovať.\nPri seriáloch môže ďalší diel začať sám. Po niekoľkých dieloch za sebou sa krabička opýta, či ešte pozeráte.",
-        "IPTV films and series are in Live TV, in the left menu – Films and Series.\nThe cinema holds films and series from your media server. Pick a title, press OK, then Play or Continue.\nWith series the next episode may start by itself. After several episodes in a row the box asks whether you are still watching.",
+        "Filmy a seriály z IPTV najdete v Živé TV v levém menu – Filmy a Seriály.\nKinovna jsou filmy a seriály z vašeho serveru. Vyberte titul, stiskněte OK a pak Přehrát nebo Pokračovat.\nU seriálů může další díl začít sám. Po několika dílech za sebou se krabička zeptá, jestli se ještě díváte.",
+        "Filmy a seriály z IPTV nájdete v Živej TV v ľavom menu – Filmy a Seriály.\nKinovna sú filmy a seriály z vášho servera. Vyberte titul, stlačte OK a potom Prehrať alebo Pokračovať.\nPri seriáloch môže ďalší diel začať sám. Po niekoľkých dieloch za sebou sa krabička opýta, či ešte pozeráte.",
+        "IPTV films and series are in Live TV, in the left menu – Films and Series.\nKinovna holds films and series from your server. Pick a title, press OK, then Play or Continue.\nWith series the next episode may start by itself. After several episodes in a row the box asks whether you are still watching.",
     ),
     ("pomocnik.prehravanie.nadpis", "Při přehrávání filmu", "Pri prehrávaní filmu", "While a film plays"),
     (

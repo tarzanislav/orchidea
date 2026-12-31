@@ -206,7 +206,7 @@ pub fn vzor_suboru() -> String {
      wifi=\r\n\
      wifi_heslo=\r\n\
      # Šetrič obrazovky: nocna, album (fotky JPEG, PNG z priečinka ORCHIDEA/ALBUM/ na 2. oddiele karty), s3 (pozadia\r\n\
-     # filmov zo servera médií, ktoré krabička už má), slovensko, zem (fotky z Wikimedia Commons), maliarstvo,\r\n\
+     # filmov z Kinovne, ktoré krabička už má), slovensko, zem (fotky z Wikimedia Commons), maliarstvo,\r\n\
      # umenie (voľné diela z múzeí a Webu umenia), striedat alebo cierna; zapnúť po minútach 1, 3, 5, 10, 15, 30, 60;\r\n\
      # obrázok každých 10, 30, 60, 300, 900 sekúnd, 2 h, 6 h, 12 h, 1 deň, 1 týždeň alebo obdobie (so vzhľadom);\r\n\
      # prelínanie a hodiny ano/nie;\r\n\

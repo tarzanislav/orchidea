@@ -104,6 +104,12 @@ impl DlazdiceZberaca {
     }
 }
 
+/// **Ikona Kinovne priamo v programe** (vlastník 22. 12. povolil názov aj ikonu, 31. 12. 9:18 „napevno“): dlaždica ju má
+/// aj vtedy, keď sa karta pri štarte neprečíta. Zdroj a licencia MIT: `cudzie/kinovna/ZDROJE.txt`.
+pub const IKONA_KINOVNA: &[u8] = include_bytes!("../../../cudzie/kinovna/icon-256.png");
+/// Text licencie ikony (MIT ho žiada priložiť ku každej kópii).
+pub const LICENCIA_IKONY_KINOVNA: &str = include_str!("../../../cudzie/kinovna/LICENSE");
+
 /// **Prednosť po poliach:** meno a ikona zo zberača, inak nižší zdroj (karta `S3/…` alebo balík .deb); `None` = meno
 /// a ikona z katalógu Domova.
 pub fn zluc(

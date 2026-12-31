@@ -91,7 +91,7 @@ impl Aplikacia {
             Aplikacia::Fotografie => "Fotografie",
             Aplikacia::Subory => "Súbory",
             Aplikacia::WebovyPrehliadac => "Web",
-            Aplikacia::MedialnyServer => "Server médií",
+            Aplikacia::MedialnyServer => "Kinovna",
             Aplikacia::Doplnok => "Doplnok",
             Aplikacia::FilmySerialy => "Filmy a seriály",
             Aplikacia::Nastavenia => "Nastavenia",

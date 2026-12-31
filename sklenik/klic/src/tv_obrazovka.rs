@@ -856,7 +856,15 @@ fn domov_zberaca_vo_vlakne(pri_starte: bool, odosli: mpsc::Sender<Vstup>) {
     });
 }
 
-/// **H162:** dlaždica servera médií (S3) – meno a ikona po poliach: zberač > karta `S3/…` > katalóg Domova.
+/// Domov, ktorý má názov a ikonu Kinovne od prvého obrazu, aj keď sa karta ešte neprečítala.
+fn novy_domov(u: UdajeDomova, st: StupnicaTv) -> Domov {
+    let mut d = Domov::so_stupnicou(u, st);
+    let _ = nastav_dlazdicu_s3(&mut d);
+    d
+}
+
+/// **H162:** dlaždica Kinovne (S3) – meno a ikona po poliach: zberač > karta `S3/…` > názov z katalógu textov a ikona
+/// z programu ([`crate::domov_zberaca::IKONA_KINOVNA`]).
 fn nastav_dlazdicu_s3(d: &mut Domov) -> Akcia {
     let z = DLAZDICE_ZBERACA.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let k = KARTA_S3.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
@@ -864,7 +872,8 @@ fn nastav_dlazdicu_s3(d: &mut Domov) -> Akcia {
         crate::domov_zberaca::zluc(z.as_ref().map(|z| &z.s3), k.meno.as_deref(), k.ikona.as_deref());
     // H238: Nastavenia S3 – riadok „<meno S3> – menu“ s menom z dlaždice (len na obrazovku)
     orchidea_tv::s3::nastav_meno_s3(meno.as_deref());
-    d.nastav_dlazdicu(Aplikacia::MedialnyServer, meno.as_deref(), ikona.as_deref())
+    let ikona = ikona.as_deref().unwrap_or(crate::domov_zberaca::IKONA_KINOVNA);
+    d.nastav_dlazdicu(Aplikacia::MedialnyServer, meno.as_deref(), Some(ikona))
 }
 
 /// **H340:** meno dlaždice S3 (zberač > karta `S3/…`) pre riadok Nastavení „Spustiť … hneď po štarte“; `None` = bez
@@ -7900,7 +7909,7 @@ fn beh(
     aplikacia_hybridu_pri_starte(jazyk.kod(), odosli);
     // H162: meno a ikona dlaždíc S2 a S3 zo zberača – z karty (a novší z `/run`) vo vlákne
     domov_zberaca_vo_vlakne(true, odosli.clone());
-    let mut d = Domov::so_stupnicou(udaje(pocasie.clone()), st);
+    let mut d = novy_domov(udaje(pocasie.clone()), st);
     // H383: počet dní počasia na Domove (Nastavenia, predvolené 3)
     d.nastav_dni_pocasia(dni_pocasia(&volby));
     d.nastav_vypnutie_spravcom(std::os::unix::process::parent_id() == 1); // H440: ponuka správcu systému
@@ -10504,6 +10513,9 @@ mod skusky {
         *KARTA_S3.lock().unwrap() = None;
         let _ = nastav_dlazdicu_s3(&mut d);
         assert_eq!(d.vlastne_meno(Aplikacia::MedialnyServer), None);
+        // bez karty aj zberača: názov z textov a ikona z programu
+        assert_eq!(d.meno_aplikacie(orchidea_tv::texty::Jazyk::Sk, Aplikacia::MedialnyServer), "Kinovna");
+        assert!(d.ikona_aplikacie(Aplikacia::MedialnyServer).is_some());
     }
 
     /// **H162:** riadok správcu systému `DOMOV_ZBERAC` nie je tlačidlo (vstup slučky nevznikne – spracuje ho vlákno).
@@ -13403,8 +13415,7 @@ mod skusky {
                 }
                 let mut d = Domov::so_stupnicou(u, st);
                 if plne {
-                    let _ =
-                        d.nastav_dlazdicu(Aplikacia::MedialnyServer, Some("Server médií"), ikona.as_deref());
+                    let _ = d.nastav_dlazdicu(Aplikacia::MedialnyServer, Some("Kinovna"), ikona.as_deref());
                     let _ = d.nastav_dlazdicu(Aplikacia::Doplnok, Some("Aplikácia"), None);
                 }
                 let mut pamat = PamatDomova::nova(1.0);

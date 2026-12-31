@@ -781,8 +781,8 @@ pub const CITAJ_ORCHIDEA: &str = "ORCHIDEA – spoločný priečinok krabičky (
 Verzia štruktúry: VERZIA.TXT\r
 \r
 PAMAT\\           vyrovnávacia pamäť – dá sa kedykoľvek zmazať, krabička si ju stiahne znova\r
-  S3\\            posledný domov servera médií (domov-1, domov-2: položky, názvy a cesty plagátov bez\r
-                 podpisov a tokenov) – Server médií sa otvorí hneď aj po reštarte\r
+  S3\\            posledný domov Kinovne (domov-1, domov-2: položky, názvy a cesty plagátov bez\r
+                 podpisov a tokenov) – Kinovna sa otvorí hneď aj po reštarte\r
   PLAGATY\\       plagáty a logá zmenšené na veľkosť karty (JPEG, PNG) v podpriečinkoch 0 až f;\r
                  STAV.TXT – šírky kariet, zmenšenia serverov, ktoré nejdú, a počty použití z karty\r
                  podľa veku (bez adries); ZMAZANE.TXT – mená súborov zmazaných pre vek za 30 dní\r

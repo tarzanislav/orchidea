@@ -1381,6 +1381,7 @@ mod skusky {
         for (t, d) in [
             ("s3", DruhSetrica::FilmyS3),
             ("Filmy zo servera médií", DruhSetrica::FilmyS3),
+            ("Filmy z Kinovne", DruhSetrica::FilmyS3),
             ("films", DruhSetrica::FilmyS3),
             ("striedat", DruhSetrica::Striedat),
             ("Střídat spořiče", DruhSetrica::Striedat),

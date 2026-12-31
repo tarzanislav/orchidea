@@ -77,12 +77,12 @@ pub(super) fn vypis(o: &PrijataOtazka, j: Jazyk) -> Obsah {
     }
     odseky.push(t(
         j,
-        "Všetko na tomto disku sa zmaže a nahradí kópiou systému so všetkými nastaveniami (IPTV, Kinovňa, počasie, \
+        "Všetko na tomto disku sa zmaže a nahradí kópiou systému so všetkými nastaveniami (IPTV, Kinovna, počasie, \
          obľúbené).",
-        "Vše na tomto disku se smaže a nahradí kopií systému se všemi nastaveními (IPTV, Kinovňa, počasí, \
+        "Vše na tomto disku se smaže a nahradí kopií systému se všemi nastaveními (IPTV, Kinovna, počasí, \
          oblíbené).",
         "Everything on this drive will be erased and replaced with a copy of the system with all settings (IPTV, \
-         Kinovňa, weather, favourites).",
+         Kinovna, weather, favourites).",
     ));
     odseky.push(t(
         j,

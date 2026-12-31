@@ -931,7 +931,7 @@ fn vlastna_dlazdica_meno_a_ikona() {
         d.nastav_dlazdicu(A::Doplnok, None, Some(b"nie je to PNG"));
         assert!(d.ikona_aplikacie(A::Doplnok).is_none());
         d.nastav_dlazdicu(A::MedialnyServer, None, None);
-        assert_eq!(d.meno_aplikacie(Jazyk::Sk, A::MedialnyServer), "Server médií");
+        assert_eq!(d.meno_aplikacie(Jazyk::Sk, A::MedialnyServer), "Kinovna");
         assert!(d.ikona_aplikacie(A::MedialnyServer).is_none());
     }
 }

@@ -511,6 +511,13 @@ fn main() {
     // vlákno F (R400, R408): pomocné procesy hybridu (spúšťa ich KLÍČ sám cez /proc/self/exe) a skúška
     // `klic --hybrid …` – len ako prvý argument
     match argumenty.get(1).map(String::as_str) {
+        Some("--licencie") => {
+            print!(
+                "Ikona Kinovna: https://github.com/Kinovna/kinovna-sdk\n\n{}",
+                domov_zberaca::LICENCIA_IKONY_KINOVNA
+            );
+            std::process::exit(0)
+        }
         Some("--hybrid-pomocnik") => std::process::exit(hybrid::pomocnik()),
         Some("--hybrid-relacia") => std::process::exit(hybrid::relacia()),
         Some("--hybrid-chroot") if std::process::id() != 1 => {

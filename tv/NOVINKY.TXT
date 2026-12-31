@@ -15,6 +15,17 @@
 #
 # Skúšky (orchidea-tv) overia, že sa súbor dá prečítať, poradie vydaní a že každý znak je v písme STONKA.
 
+[2026-12-31 10:00]
+ikona: film
+sk: Filmy a seriály majú všade názov Kinovna, aj s ikonou.
+cs: Filmy a seriály mají všude název Kinovna, i s ikonou.
+en: Films and series are called Kinovna everywhere, with its icon.
+
+ikona: info
+sk: Ďalšie menšie opravy.
+cs: Další menší opravy.
+en: More small fixes.
+
 [2026-12-31 08:00]
 ikona: nastavenia
 sk: Nastavenia, hlasitosť a prihlásenie sa načítajú, aj keď je pamäťová karta chvíľu zaneprázdnená.
@@ -66,7 +77,7 @@ en: Pictures come on the USB key, and more from your home network.
 ikona: info
 sk: Šetrič nič nesťahuje z Kinovne, takže ju nezaťažuje.
 cs: Spořič nic nestahuje z Kinovny, takže ji nezatěžuje.
-en: The screen saver downloads nothing from Kinovňa.
+en: The screen saver downloads nothing from Kinovna.
 
 [2026-12-27 22:00]
 ikona: nastavenia
@@ -87,7 +98,7 @@ en: Series have Previous episode and Go to series buttons.
 ikona: film
 sk: Pretáčanie filmov z Kinovne a IPTV je rýchlejšie a obraz sa už nezastaví.
 cs: Přetáčení filmů z Kinovny a IPTV je rychlejší a obraz se už nezastaví.
-en: Skipping in Kinovňa and IPTV films is faster, no frozen picture.
+en: Skipping in Kinovna and IPTV films is faster, no frozen picture.
 
 ikona: titulky
 sk: Keď zmeníte jazyk zvuku, titulky sa zapnú samy.

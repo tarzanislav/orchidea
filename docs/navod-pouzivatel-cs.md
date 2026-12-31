@@ -155,7 +155,7 @@ stanic a jejich program. **U velkých seznamů to může chvíli trvat** – po�
 
 Na Domově najdete:
 
-- **Aplikace:** **Kinovna** (filmy a seriály ze serveru médií), **Živá TV** (IPTV), **LÝRA**, **Stav krabičky**,
+- **Aplikace:** **Kinovna** (filmy a seriály z vašeho serveru), **Živá TV** (IPTV), **LÝRA**, **Stav krabičky**,
   **Nastavení**.
 - **Pokračovat ve sledování** a **Nově přidané** – plakáty filmů a seriálů z Kinovny. OK na plakátu otevře film
   a tlačítko **Pokračovat – zbývá … min** pustí film tam, kde jste skončili.
@@ -190,7 +190,7 @@ Na Domově najdete:
 ### Kinovna
 
 1. Na Domově otevřete **Kinovna**.
-2. Pokud se ukáže **„Připojit server médií“** s kódem, zadejte ten kód na telefonu nebo na webu serveru médií –
+2. Pokud se ukáže **„Připojit Kinovnu“** s kódem, zadejte ten kód na telefonu nebo na webu Kinovny –
    podle toho, jak vám to vysvětlil ten, kdo vám krabičku připravil. Heslo na televizoru psát nemusíte.
 3. Vyberte film nebo seriál, stiskněte **OK** a pak **Přehrát** (nebo **Pokračovat**).
 4. U seriálů může další díl začít sám. Po několika dílech za sebou se krabička zeptá **„Díváš se ještě?“** –

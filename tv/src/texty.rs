@@ -59,7 +59,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("aplikacia.fotografie", "Fotografie", "Fotografie", "Photos"),
     ("aplikacia.subory", "Soubory", "Súbory", "Files"),
     ("aplikacia.web", "Web", "Web", "Web"),
-    ("aplikacia.server_medii", "Server médií", "Server médií", "Media server"),
+    ("aplikacia.server_medii", "Kinovna", "Kinovna", "Kinovna"),
     ("aplikacia.doplnok", "Doplněk", "Doplnok", "Add-on"),
     // H34 (A): filmy a seriály z doplnkov LÝRY – vstup do prehľadu katalógov z Domova
     ("aplikacia.filmy_serialy", "Filmy a seriály", "Filmy a seriály", "Movies & TV"),
@@ -145,12 +145,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("pocasie.prve_spustenie.zadat_miesto", "Zadat místo", "Zadať miesto", "Set place"),
     ("pocasie.prve_spustenie.bez_pocasia", "Bez počasí", "Bez počasia", "No weather"),
     // server médií S3 – párovanie (meno ani adresa servera sa nepíšu)
-    ("s3.parovanie.nadpis", "Připojit server médií", "Pripojiť server médií", "Connect media server"),
+    ("s3.parovanie.nadpis", "Připojit Kinovnu", "Pripojiť Kinovnu", "Connect Kinovna"),
     (
         "s3.parovanie.navod",
-        "Na telefonu nebo na webu serveru médií zadejte tento kód. Heslo na televizoru psát nemusíte.",
-        "V telefóne alebo na webe servera médií zadajte tento kód. Heslo na televízore písať nemusíte.",
-        "Enter this code on your phone or on the media server's website. No password needed on the TV.",
+        "Na telefonu nebo na webu Kinovny zadejte tento kód. Heslo na televizoru psát nemusíte.",
+        "V telefóne alebo na webe Kinovne zadajte tento kód. Heslo na televízore písať nemusíte.",
+        "Enter this code on your phone or on the Kinovna website. No password needed on the TV.",
     ),
     (
         "s3.parovanie.plati_min",
@@ -170,21 +170,21 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.parovanie.ziadam_kod", "Žádám server o kód…", "Žiadam server o kód…", "Requesting a code…"),
     (
         "s3.parovanie.chyba",
-        "Server médií neodpovídá. Zkontrolujte, zda je zapnutý, adresu serveru a připojení k internetu.",
-        "Server médií neodpovedá. Skontrolujte, či je zapnutý, adresu servera a pripojenie na internet.",
-        "The media server is not responding. Check that it is on, the server address and the internet connection.",
+        "Kinovna neodpovídá. Zkontrolujte, zda je její server zapnutý, jeho adresu a připojení k internetu.",
+        "Kinovna neodpovedá. Skontrolujte, či je jej server zapnutý, jeho adresu a pripojenie na internet.",
+        "Kinovna is not responding. Check that its server is on, the server address and the internet connection.",
     ),
     ("s3.parovanie.znova", "OK – zkusit znovu", "OK – skúsiť znova", "OK – try again"),
     // H163: tokeny na karte sa nedajú prečítať – nie odhlásenie, nový kód sa nežiada
     (
         "s3.parovanie.karta",
-        "Kartu se nepodařilo přečíst – server médií počká. Nový kód není potřeba, otevřete ho znovu později.",
-        "Kartu sa nepodarilo prečítať – server médií počká. Nový kód netreba, otvorte ho znova neskôr.",
-        "The card could not be read – the media server will wait. No new code is needed; open it again later.",
+        "Kartu se nepodařilo přečíst – Kinovna počká. Nový kód není potřeba, otevřete ji znovu později.",
+        "Kartu sa nepodarilo prečítať – Kinovna počká. Nový kód netreba, otvorte ju znova neskôr.",
+        "The card could not be read – Kinovna will wait. No new code is needed; open it again later.",
     ),
     ("s3.spat_zrusit", "Zpět – zrušit", "Späť – zrušiť", "Back – cancel"),
     // server médií S3 – domov a karty položiek
-    ("s3.domov.nadpis", "Server médií", "Server médií", "Media server"),
+    ("s3.domov.nadpis", "Kinovna", "Kinovna", "Kinovna"),
     ("s3.domov.diely", "Díly", "Diely", "Episodes"),
     ("s3.nav.domov", "Domů", "Domov", "Home"),
     ("s3.nav.odhlasit", "Odhlásit", "Odhlásiť", "Sign out"),
@@ -205,9 +205,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.zoznamy.novy", "Nový seznam", "Nový zoznam", "New list"),
     (
         "s3.zoznamy.novy_navod",
-        "Seznam se uloží na server médií",
-        "Zoznam sa uloží na server médií",
-        "The list is saved on the media server",
+        "Seznam se uloží na server Kinovny",
+        "Zoznam sa uloží na server Kinovne",
+        "The list is saved on the Kinovna server",
     ),
     ("s3.zoznamy.meno", "Název seznamu", "Meno zoznamu", "List name"),
     (
@@ -219,9 +219,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.zoznamy.vytvorit", "Vytvořit", "Vytvoriť", "Create"),
     (
         "s3.zoznamy.meno_neplatne",
-        "Server médií tento název nepřijal.",
-        "Server médií toto meno neprijal.",
-        "The media server did not accept this name.",
+        "Kinovna tento název nepřijala.",
+        "Kinovna toto meno neprijala.",
+        "Kinovna did not accept this name.",
     ),
     (
         "s3.zoznamy.nevytvoreny",
@@ -246,7 +246,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.polozka.diel", "S{sezona} · D{diel}", "S{sezona} · D{diel}", "S{sezona} · E{diel}"),
     ("s3.polozka.pozrete", "zhlédnuto", "pozreté", "watched"),
     // server médií S3 – zadanie adresy
-    ("s3.adresa.nadpis", "Adresa serveru médií", "Adresa servera médií", "Media server address"),
+    ("s3.adresa.nadpis", "Adresa Kinovny", "Adresa Kinovne", "Kinovna address"),
     (
         "s3.adresa.navod",
         "Napište adresu serveru (v domácí síti nebo na internetu), například http://192.168.1.20.",
@@ -420,12 +420,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     // H207: okno Pridať do zoznamu v detaile
     ("s3.detail.zoznamy_navod", "OK přidá nebo odebere.", "OK pridá alebo odoberie.", "OK adds or removes."),
     ("s3.detail.zoznamy_znova", "Zkusit znovu", "Skúsiť znova", "Try again"),
-    (
-        "s3.detail.zoznamy_chyba",
-        "Server médií neodpovídá.",
-        "Server médií neodpovedá.",
-        "The media server is not responding.",
-    ),
+    ("s3.detail.zoznamy_chyba", "Kinovna neodpovídá.", "Kinovna neodpovedá.", "Kinovna is not responding."),
     ("s3.detail.verzia_auto", "Verze: automaticky", "Verzia: automaticky", "Version: automatic"),
     ("s3.detail.verzia_n", "Verze {n}", "Verzia {n}", "Version {n}"),
     ("s3.detail.zvolena", "zvolená", "zvolená", "selected"),
@@ -899,7 +894,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Spustiť {meno} hneď po štarte",
         "Start {meno} right after start-up",
     ),
-    ("nastavenia.s3_po_starte.server", "server médií", "server médií", "media server"),
+    ("nastavenia.s3_po_starte.server", "Kinovnu", "Kinovnu", "Kinovna"),
     // H383: počet dní predpovede v paneli Počasie na Domove
     ("nastavenia.dni_pocasia", "Počasí na Domově", "Počasie na Domove", "Weather on Home"),
     ("nastavenia.dni_pocasia.3", "3 dny", "3 dni", "3 days"),
@@ -1042,12 +1037,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Automatically by season",
     ),
     // H216 (vlastník 9. 12., bod 41b, d): filmy zo servera médií, striedanie šetričov
-    (
-        "nastavenia.setric.filmy",
-        "Filmy ze serveru médií",
-        "Filmy zo servera médií",
-        "Films from the media server",
-    ),
+    ("nastavenia.setric.filmy", "Filmy z Kinovny", "Filmy z Kinovne", "Films from Kinovna"),
     ("nastavenia.setric.striedat", "Střídat spořiče", "Striedať šetriče", "Rotate screen savers"),
     ("nastavenia.setric.striedaju_sa", "Střídají se", "Striedajú sa", "Rotating"),
     ("nastavenia.setric.kratko.nocna", "Orchidej", "Orchidea", "Orchid"),
@@ -1148,9 +1138,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "nastavenia.setric.filmy.poznamka",
-        "Pozadí filmů, které krabička už má v paměti (otevřené v Serveru médií) – spořič nic nestahuje.",
-        "Pozadia filmov, ktoré krabička už má v pamäti (otvorené v Serveri médií) – šetrič nič nesťahuje.",
-        "Backdrops of films the box already keeps (opened in the media server) – nothing is downloaded.",
+        "Pozadí filmů, které krabička už má v paměti (otevřené v Kinovně) – spořič nic nestahuje.",
+        "Pozadia filmov, ktoré krabička už má v pamäti (otvorené v Kinovni) – šetrič nič nesťahuje.",
+        "Backdrops of films the box already keeps (opened in Kinovna) – nothing is downloaded.",
     ),
     // H191 (krok 1 návrhu H185 §4.4): hodiny a prelínanie v jednom riadku „Na obrázku“
     ("nastavenia.setric.na_obrazku", "Na obrázku", "Na obrázku", "On the picture"),
@@ -1458,9 +1448,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.nastavenia.zrusit", "Zrušit", "Zrušiť", "Cancel"),
     (
         "s3.nastavenia.odhlasit_otazka",
-        "Odhlásit televizor ze serveru médií? Pro další přehrávání ho bude třeba znovu spárovat kódem.",
-        "Odhlásiť televízor zo servera médií? Na ďalšie prehrávanie ho bude treba znova spárovať kódom.",
-        "Sign this TV out of the media server? You will need to pair it again with a code to play.",
+        "Odhlásit televizor z Kinovny? Pro další přehrávání ho bude třeba znovu spárovat kódem.",
+        "Odhlásiť televízor z Kinovne? Na ďalšie prehrávanie ho bude treba znova spárovať kódom.",
+        "Sign this TV out of Kinovna? You will need to pair it again with a code to play.",
     ),
     // H215 (vlastník 10. 12. 18:59, 11. 12. 09:10): verzia filmu, seriály a riadky Domova S3 – predvolene inteligentne
     ("s3.nastavenia.verzia", "Verze filmu", "Verzia filmu", "Film version"),
@@ -1627,9 +1617,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.sablony.meno_nadpis", "Název šablony filtrů", "Meno šablóny filtrov", "Filter template name"),
     (
         "s3.sablony.navod",
-        "Uloží se na kartě krabičky pro toto konto serveru médií",
-        "Uloží sa na karte krabičky pre toto konto servera médií",
-        "Saved on the box card for this media server account",
+        "Uloží se na kartě krabičky pro toto konto Kinovny",
+        "Uloží sa na karte krabičky pre toto konto Kinovne",
+        "Saved on the box card for this Kinovna account",
     ),
     ("s3.sablony.meno", "Název šablony", "Meno šablóny", "Template name"),
     ("s3.sablony.ulozit", "Uložit", "Uložiť", "Save"),
@@ -1799,9 +1789,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.kniznica.nic", "Nic se nenašlo.", "Nič sa nenašlo.", "Nothing found."),
     (
         "s3.kniznica.chyba",
-        "Server médií neodpovídá. Zkuste to znovu.",
-        "Server médií neodpovedá. Skúste to znova.",
-        "The media server is not responding. Try again.",
+        "Kinovna neodpovídá. Zkuste to znovu.",
+        "Kinovna neodpovedá. Skúste to znova.",
+        "Kinovna is not responding. Try again.",
     ),
     // H202 (vlastník 10. 12. 19:59): obľúbené živé stanice a obľúbené filmy a seriály zvlášť; H452 (25. 12.): v menu
     // jedna položka Obľúbené (`menu.oblubene`), v stĺpci záložky Filmy · Seriály · TV
