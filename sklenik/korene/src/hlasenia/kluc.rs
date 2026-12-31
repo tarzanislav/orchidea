@@ -11,15 +11,20 @@ use super::oh2::{self, Chyba, ChybaZostavenia, Sprava, vymaz};
 use super::{hex, je_pseudonym};
 use orchidea_kryptografia::rovnake;
 use orchidea_kryptografia::{Odtlacok, sha2::Sha256};
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
 
 /// Meno súboru s kľúčom v priečinku `ORCHIDEA/HLASENIA` na 2. oddiele karty.
 pub const SUBOR_KLUCA: &str = "KLUC.TXT";
 /// Priečinok hlásení na 2. oddiele karty.
 pub const PRIECINOK_NA_KARTE: &str = "ORCHIDEA/HLASENIA";
+/// Cesta súboru s kľúčom na 2. oddiele karty (s `/`).
+pub const CESTA_NA_KARTE: &str = "ORCHIDEA/HLASENIA/KLUC.TXT";
 /// Verzia súboru.
 const VERZIA: &str = "1";
 /// Najväčší súbor kľúča (dlhší nie je náš).
-pub const NAJVIAC_SUBOR_B: usize = 1024;
+const NAJVIAC_SUBOR_B: usize = 1024;
 /// Náhodných bajtov na nový kľúč: 8 na pseudonym a 32 na `K`.
 pub const NAHODA_B: usize = 40;
 /// **Verejný skúšobný kľúč** zo vzorov `tests/vzory/oh2.json` – [`KlucKrabicky`] ho nikdy neprijme.
@@ -125,6 +130,23 @@ impl KlucKrabicky {
     /// Kľúč krabičky pre relé – [`oh2::kluc_rele`].
     pub fn kluc_rele(&self) -> [u8; 32] {
         oh2::kluc_rele(&self.k)
+    }
+
+    /// Kľúč zo súboru na karte; `Ok(None)` = súbor nie je. Poškodený alebo nečitateľný súbor je chyba (text bez obsahu
+    /// súboru).
+    pub fn zo_suboru(cesta: &Path) -> Result<Option<KlucKrabicky>, String> {
+        let chyba = |e: io::Error| format!("súbor s kľúčom hlásení sa nedá čítať: {e}");
+        let f = match File::open(cesta) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(chyba(e)),
+        };
+        let mut t = Vec::with_capacity(NAJVIAC_SUBOR_B + 1);
+        let r = f.take(NAJVIAC_SUBOR_B as u64 + 1).read_to_end(&mut t);
+        let k = KlucKrabicky::z_textu(&t);
+        vymaz(&mut t);
+        r.map_err(chyba)?;
+        k.map(Some).map_err(|e| e.to_string())
     }
 
     /// Text súboru s kľúčom (**tajný** – po zápise ho treba vymazať, [`vymaz_text`]).

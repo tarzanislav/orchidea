@@ -33,9 +33,14 @@
 //! - **Nastavenia na diaľku** ([`nastavenia_z_kanala`]): podpísané riadky `nastav …` v stave kanála H350 – len
 //!   z overeného podpisu, biely zoznam, medze, len novšie; uložené na 2. oddiele (`ORCHIDEA/HLASENIA/NASTAVENIA.TXT`).
 //!
+//! - **H499:** každá správa odchádza v tvare OH2 s kľúčom tejto krabičky ([`kluc`]). Vo fronte čaká text; riadok sa
+//!   zostaví tesne pred prvým pokusom (číslo správy je vtedy už na karte) a pri opakovaní ide presne ten istý.
+//!
 //! **Súkromie:** nikdy tituly, adresy, IP, mená, obec, SSID, server S3 ani IPTV – film len technické čísla
 //! (overené tvary), bez dátumu a času začiatku, trvanie po 10 min; riadky denníka cez `cierna_skrinka::cisti`.
 //! Autor vie, čia krabička je (pseudonym krabičky) – preto sa hlásenia nikde nenazývajú „anonymné“.
+
+mod kluc;
 
 use crate::cierna_skrinka::{self as cs, Skrinka, Udalost};
 use sklenik_korene::hlasenia::{self as hl, Druh, Pravidla};
@@ -75,6 +80,8 @@ pub const PRIECINOK: &str = "ORCHIDEA/HLASENIA";
 /// Uložené nastavenia na diaľku.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub const SUBOR_NASTAVENI: &str = "NASTAVENIA.TXT";
+/// **H499:** keď sa kľúč hlásení nedá použiť (poškodený, karta bez 2. oddielu), ďalší pokus najskôr o toľko.
+const KLUC_ZNOVA: Duration = Duration::from_secs(3600);
 /// Krok vlákna odosielania.
 const KROK: Duration = Duration::from_secs(60);
 /// Súhlas sa číta z karty najviac raz za toľko.
@@ -345,11 +352,21 @@ impl Hodiny {
 // plánovač (čistý)
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Správa čakajúca na odoslanie (už zašifrovaná).
+/// Správa čakajúca na odoslanie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cakajuca {
     pub druh: Druh,
-    pub sprava: String,
+    pub text: String,
+    /// zostavený riadok OH2 – od prvého pokusu; opakuje sa presne ten istý
+    pub riadok: Option<String>,
+    /// vlákno ju už vzalo na odoslanie – nič sa pred ňu nezaradí ani ju nevytlačí (čísla správ idú po poradí)
+    zacata: bool,
+}
+
+impl Cakajuca {
+    fn nova(druh: Druh, text: String) -> Cakajuca {
+        Cakajuca { druh, text, riadok: None, zacata: false }
+    }
 }
 
 /// Vstup plánovača v jednom kroku.
@@ -418,8 +435,8 @@ impl Planovac {
 
     /// **H398:** zaradí súhrn s obdobím od `od` ([`Planovac::zarad`]); kým nie je celý odoslaný, ďalší súhrn začne
     /// od `od`.
-    pub fn zarad_suhrn(&mut self, spravy: Vec<String>, od: u64) {
-        self.zarad(Druh::Suhrn, spravy);
+    pub fn zarad_suhrn(&mut self, texty: Vec<String>, od: u64) {
+        self.zarad(Druh::Suhrn, texty);
         self.suhrn_od = Some(od);
     }
 
@@ -494,27 +511,33 @@ impl Planovac {
         true
     }
 
-    /// Zaradí správy: nový súhrn nahradí neodoslané časti staršieho (nesie tie isté počítadlá novšie); kritické idú
-    /// pred súhrn. Fronta najviac [`FRONTA_NAJVIAC`] – odpadnú najstaršie súhrny, potom najstaršie kritické.
-    pub fn zarad(&mut self, druh: Druh, spravy: Vec<String>) {
+    /// Zaradí texty správ: nový súhrn nahradí neodoslané časti staršieho (nesie tie isté počítadlá novšie); kritické
+    /// idú pred súhrn. Fronta najviac [`FRONTA_NAJVIAC`] – odpadnú najstaršie súhrny, potom najstaršie kritické.
+    /// Správa, ktorá sa už odosiela, ostáva prvá.
+    pub fn zarad(&mut self, druh: Druh, texty: Vec<String>) {
         if druh == Druh::Suhrn {
             self.fronta.retain(|c| c.druh != Druh::Suhrn);
-            self.fronta.extend(spravy.into_iter().map(|sprava| Cakajuca { druh, sprava }));
+            self.fronta.extend(texty.into_iter().map(|t| Cakajuca::nova(druh, t)));
         } else {
-            let i = self.fronta.iter().position(|c| c.druh == Druh::Suhrn).unwrap_or(self.fronta.len());
-            for (j, sprava) in spravy.into_iter().enumerate() {
-                self.fronta.insert(i + j, Cakajuca { druh, sprava });
+            let i = self
+                .fronta
+                .iter()
+                .position(|c| c.druh == Druh::Suhrn && !c.zacata)
+                .unwrap_or(self.fronta.len());
+            for (j, t) in texty.into_iter().enumerate() {
+                self.fronta.insert(i + j, Cakajuca::nova(druh, t));
             }
         }
         while self.fronta.len() > FRONTA_NAJVIAC {
-            match self.fronta.iter().position(|c| c.druh == Druh::Suhrn) {
-                Some(i) => {
-                    self.fronta.remove(i);
-                }
-                None => {
-                    self.fronta.pop_front();
-                }
-            }
+            let i = self
+                .fronta
+                .iter()
+                .position(|c| c.druh == Druh::Suhrn && !c.zacata)
+                .or_else(|| self.fronta.iter().position(|c| !c.zacata));
+            match i {
+                Some(i) => self.fronta.remove(i),
+                None => break,
+            };
         }
     }
 
@@ -524,6 +547,21 @@ impl Planovac {
             return None;
         }
         self.fronta.front()
+    }
+
+    /// Ako [`Planovac::na_odoslanie`], ale správu označí za začatú – od tej chvíle ostáva prvá vo fronte.
+    pub fn vezmi(&mut self, mono: u64) -> Option<Cakajuca> {
+        self.na_odoslanie(mono)?;
+        let c = self.fronta.front_mut()?;
+        c.zacata = true;
+        Some(c.clone())
+    }
+
+    /// Prvá (začatá) správa má zostavený riadok – pri opakovaní sa pošle presne tento.
+    pub fn zostavena(&mut self, riadok: &str) {
+        if let Some(c) = self.fronta.front_mut().filter(|c| c.zacata) {
+            c.riadok = Some(riadok.to_string());
+        }
     }
 
     /// Správa odoslaná. Po poslednej časti súhrnu je jeho obdobie u vlastníka (ďalší súhrn začne od posledného).
@@ -1152,10 +1190,11 @@ pub fn nastavenia_z_kanala(stav: &[u8], podpis: Option<&str>) {
 fn vlakno() {
     let _ = crate::sys::nizka_priorita();
     let mut ohlasene: Option<bool> = None;
+    let mut bez_kluca: Option<(Instant, String)> = None;
     loop {
         std::thread::sleep(KROK);
         let u = unix();
-        let Some(skrinka) = cs::snimka() else { continue };
+        let Some(mut skrinka) = cs::snimka() else { continue };
         // podrobné meranie prvých N dní od prvého štartu
         let dnes = cs::datum_a_cas(u).0;
         let den = dni_medzi(&skrinka.prvy_start, &dnes);
@@ -1164,7 +1203,7 @@ fn vlakno() {
             cas_platny(u) && den.is_some_and(|d| d >= 0 && d < i64::from(podrobne_dni)),
             Ordering::Relaxed,
         );
-        if !cas_platny(u) || !hl::je_pseudonym(&skrinka.pseudonym) {
+        if !cas_platny(u) {
             continue;
         }
         // súhlas sa číta z karty len keď je čo poslať (kritická udalosť, fronta alebo čas súhrnu)
@@ -1202,6 +1241,24 @@ fn vlakno() {
             s_globalnym(|g| g.planovac.zahod());
             continue;
         }
+        // H499: kľúč krabičky (bez neho vznikne – súhlas je daný); chyba sa ohlási raz a skúsi sa znova o hodinu
+        if bez_kluca.as_ref().is_some_and(|(kedy, _)| kedy.elapsed() < KLUC_ZNOVA) {
+            continue;
+        }
+        let disk = s_globalnym(|g| g.disk.clone()).flatten();
+        skrinka.pseudonym = match kluc::pseudonym(disk.as_deref()) {
+            Ok(p) => p,
+            Err(e) => {
+                if bez_kluca.as_ref().is_none_or(|(_, stara)| *stara != e) {
+                    crate::linux::hlas(&format!(
+                        "hlásenia (H360): kľúč hlásení sa nedá použiť ({e}) – nič sa neposiela"
+                    ));
+                }
+                bez_kluca = Some((Instant::now(), e));
+                continue;
+            }
+        };
+        bez_kluca = None;
         let film = FILM.load(Ordering::Relaxed);
         let nastavenia_cas = s_globalnym(|g| g.nastavenia.as_ref().map_or(0, |n| n.cas)).unwrap_or(0);
         // kritické
@@ -1213,8 +1270,7 @@ fn vlakno() {
         if let Some((k, nad)) = kriticke {
             let id = nove_id();
             let texty = text_kritickej(&skrinka, &id, &cs::datum_a_cas(u).1, &k, nad);
-            let spravy = zasifruj_vsetky(&skrinka.pseudonym, &texty);
-            s_globalnym(|g| g.planovac.zarad(Druh::Kriticke, spravy));
+            s_globalnym(|g| g.planovac.zarad(Druh::Kriticke, texty));
         }
         // súhrn
         let suhrn = s_globalnym(|g| {
@@ -1245,10 +1301,9 @@ fn vlakno() {
         .flatten();
         if let Some(st) = suhrn {
             let texty = texty_suhrnu(&skrinka, &nove_id(), &cs::datum_a_cas(u).1, st);
-            let spravy = zasifruj_vsetky(&skrinka.pseudonym, &texty);
             s_globalnym(|g| {
                 g.planovac.nad_limit = 0;
-                g.planovac.zarad_suhrn(spravy, st.od);
+                g.planovac.zarad_suhrn(texty, st.od);
             });
             cs::zaznamenaj_suhrn(u);
         }
@@ -1257,12 +1312,22 @@ fn vlakno() {
             s_globalnym(|g| (g.planovac.pravidla.rele.clone(), g.planovac.pravidla.tema.clone()))
                 .unwrap_or_else(|| (hl::RELE.into(), hl::TEMA.into()));
         for _ in 0..4 {
-            let Some(c) =
-                s_globalnym(|g| g.planovac.na_odoslanie(g.start.elapsed().as_secs()).cloned()).flatten()
-            else {
+            let Some(c) = s_globalnym(|g| g.planovac.vezmi(g.start.elapsed().as_secs())).flatten() else {
                 break;
             };
-            match posli_https(&rele, &tema, &c.sprava) {
+            let riadok = match c.riadok {
+                Some(r) => Ok(r),
+                None => kluc::zostav(disk.as_deref(), &c.text, unix()).inspect(|r| {
+                    s_globalnym(|g| g.planovac.zostavena(r));
+                }),
+            };
+            let vysledok = match riadok {
+                Ok(r) => posli_https(&rele, &tema, &r),
+                Err(kluc::ChybaSpravy::Znova(e)) => Err(e),
+                // text, ktorý sa poslať nedá – vynechá sa, aby nezdržal ostatné
+                Err(kluc::ChybaSpravy::Vynechat) => Ok(()),
+            };
+            match vysledok {
                 Ok(()) => {
                     s_globalnym(|g| g.planovac.odoslane());
                 }
@@ -1285,7 +1350,7 @@ fn vlakno() {
 
 /// **H477 – hlásenie problému cez kanál hlásení:** len zapnuté hlásenia (režim používateľa), súhlas na krabičke
 /// (H364) a bez pozastavenia na diaľku. Text hlásenia (najviac 2 časti) a menšia fotka `fotka_rele` po častiach
-/// (base64, `sklenik_korene::problem`) sa zašifrujú a zaradia pred súhrn; PC fotku zloží. `false` = neodošle sa
+/// (base64, `sklenik_korene::problem`) sa zaradia pred súhrn; PC fotku zloží. `false` = neodošle sa
 /// (hlásenie ostane na kľúči).
 pub fn zarad_problem(h: &sklenik_korene::problem::Hlasenie, fotka_rele: Option<Vec<u8>>) -> bool {
     if !AKTIVNE.load(Ordering::Relaxed)
@@ -1294,32 +1359,21 @@ pub fn zarad_problem(h: &sklenik_korene::problem::Hlasenie, fotka_rele: Option<V
     {
         return false;
     }
-    let Some(skrinka) = cs::snimka() else { return false };
-    if !hl::je_pseudonym(&skrinka.pseudonym) {
-        return false;
-    }
+    let disk = s_globalnym(|g| g.disk.clone()).flatten();
+    let Ok(pseudonym) = kluc::pseudonym(disk.as_deref()) else { return false };
     let (id, cas) = (nove_id(), cs::datum_a_cas(unix()).1);
-    let hlavicka = |d: Druh| hl::hlavicka(d, &id, &skrinka.pseudonym, &cas);
+    let hlavicka = |d: Druh| hl::hlavicka(d, &id, &pseudonym, &cas);
     let mut texty = hl::rozdel(&hlavicka(Druh::Problem), &h.riadky(), hl::NAJVIAC_TEXT_B, 2);
     if let Some(f) = fotka_rele {
         let riadky = sklenik_korene::problem::riadky_fotky(&f);
         texty.extend(hl::rozdel(&hlavicka(Druh::ProblemFotka), &riadky, hl::NAJVIAC_TEXT_B, 40));
     }
-    let spravy = zasifruj_vsetky(&skrinka.pseudonym, &texty);
-    spravy.len() == texty.len() && s_globalnym(|g| g.planovac.zarad(Druh::Problem, spravy)).is_some()
+    s_globalnym(|g| g.planovac.zarad(Druh::Problem, texty)).is_some()
 }
 
 /// Náhodné id hlásenia (8 šestnástkových číslic).
 fn nove_id() -> String {
     nahoda::<4>().unwrap_or([0; 4]).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Zašifruje časti hlásenia (každá s vlastným jednorazovým kľúčom); bez náhody sa nič nezašifruje.
-fn zasifruj_vsetky(pseudonym: &str, texty: &[String]) -> Vec<String> {
-    texty
-        .iter()
-        .filter_map(|t| hl::zasifruj(hl::VEREJNY_KLUC, pseudonym, t.as_bytes(), &nahoda::<40>()?).ok())
-        .collect()
 }
 
 /// Súhlas: len voľba na krabičke (H364 – slot `DOMOV/nastavenia` na karte); číta sa najviac raz za 10 min (bez
@@ -1684,6 +1738,11 @@ fn posli_https(rele: &str, tema: &str, sprava: &str) -> Result<(), String> {
 mod skusky {
     use super::*;
 
+    /// Kľúč krabičky pre skúšky (nie zo vzorov OH2).
+    fn kluc_skusky() -> hl::KlucKrabicky {
+        hl::KlucKrabicky::novy(&std::array::from_fn(|i| (i as u8).wrapping_mul(43) ^ 0x6b)).unwrap()
+    }
+
     fn skrinka() -> Skrinka {
         let mut s = Skrinka {
             pseudonym: "0123456789abcdef".into(),
@@ -1823,20 +1882,48 @@ mod skusky {
         let mut p = Planovac::novy(Pravidla::default(), 0);
         p.zarad(Druh::Suhrn, vec!["s1a".into(), "s1b".into()]);
         p.zarad(Druh::Kriticke, vec!["k1".into()]);
-        assert_eq!(p.na_odoslanie(0).unwrap().sprava, "k1", "kritické pred súhrnom");
+        assert_eq!(p.na_odoslanie(0).unwrap().text, "k1", "kritické pred súhrnom");
         p.zarad(Druh::Suhrn, vec!["s2".into()]);
         assert_eq!(p.vo_fronte(), 2, "nový súhrn nahradil starý");
         p.zlyhalo(100);
         assert!(p.na_odoslanie(100 + OPAKOVANIE_S - 1).is_none(), "opakovanie najskôr o 5 min");
-        assert_eq!(p.na_odoslanie(100 + OPAKOVANIE_S).unwrap().sprava, "k1");
+        assert_eq!(p.na_odoslanie(100 + OPAKOVANIE_S).unwrap().text, "k1");
         p.odoslane();
-        assert_eq!(p.na_odoslanie(100 + OPAKOVANIE_S).unwrap().sprava, "s2", "po úspechu hneď ďalšia");
+        assert_eq!(p.na_odoslanie(100 + OPAKOVANIE_S).unwrap().text, "s2", "po úspechu hneď ďalšia");
         for i in 0..40 {
             p.zarad(Druh::Kriticke, vec![format!("k{i}")]);
         }
         assert_eq!(p.vo_fronte(), FRONTA_NAJVIAC);
         p.zahod();
         assert!(!p.caka());
+    }
+
+    /// **H499:** správa, ktorá sa už odosiela, ostáva prvá (ani kritická, ani plná fronta ju nepredbehne) a pri
+    /// opakovaní má presne ten istý riadok – čísla správ tak odchádzajú po poradí.
+    #[test]
+    fn h499_zacata_sprava_ostava_prva() {
+        let mut p = Planovac::novy(Pravidla::default(), 0);
+        p.zarad(Druh::Suhrn, vec!["s1".into(), "s2".into()]);
+        let c = p.vezmi(0).unwrap();
+        assert_eq!((c.text.as_str(), &c.riadok), ("s1", &None));
+        p.zarad(Druh::Kriticke, vec!["k1".into()]);
+        p.zostavena("riadok s1");
+        p.zlyhalo(0);
+        assert!(p.vezmi(OPAKOVANIE_S - 1).is_none());
+        for i in 0..40 {
+            p.zarad(Druh::Problem, vec![format!("p{i}")]);
+        }
+        assert_eq!(p.vo_fronte(), FRONTA_NAJVIAC);
+        let c = p.vezmi(OPAKOVANIE_S).unwrap();
+        assert_eq!((c.text.as_str(), c.riadok.as_deref()), ("s1", Some("riadok s1")));
+        p.odoslane();
+        let c = p.vezmi(OPAKOVANIE_S).unwrap();
+        assert!(c.text.starts_with('p') && c.riadok.is_none(), "{c:?}");
+        // riadok sa priradí len správe, ktorá sa odosiela
+        let mut p = Planovac::novy(Pravidla::default(), 0);
+        p.zarad(Druh::Kriticke, vec!["k".into()]);
+        p.zostavena("cudzí");
+        assert_eq!(p.na_odoslanie(0).unwrap().riadok, None);
     }
 
     /// **H360, H364:** filmy z riadkov prehrávača – len technické hodnoty (meno súboru nikdy), prepnutia zvuku, ‰,
@@ -1943,7 +2030,7 @@ mod skusky {
         assert!(vsetko.contains("den=2026-12-24"));
         for c in &t {
             assert!(c.len() <= hl::NAJVIAC_TEXT_B);
-            let z = hl::zasifruj(hl::VEREJNY_KLUC, &s.pseudonym, c.as_bytes(), &[7; 40]).unwrap();
+            let z = kluc_skusky().zasifruj(&[7; 16], 1, c).unwrap();
             assert!(z.len() <= hl::NAJVIAC_SPRAVA_B);
         }
         // veľa chýb v dennom súhrne: ≤ 3 správy, prednosť chyby, filmy a zvyšok len počtom; súkromie aj tak
@@ -2072,7 +2159,8 @@ mod skusky {
         for (i, c) in t.iter().enumerate() {
             assert!(c.len() <= hl::NAJVIAC_TEXT_B, "{}", c.len());
             assert!(c.contains(&format!("cast={}/{}\n", i + 1, t.len())));
-            let z = hl::zasifruj(hl::VEREJNY_KLUC, pseudonym, c.as_bytes(), &[i as u8; 40]).unwrap();
+            assert!(c.contains(&format!("\npseudonym={pseudonym}\n")));
+            let z = kluc_skusky().zasifruj(&[i as u8; 16], 1, c).unwrap();
             assert!(z.len() <= hl::NAJVIAC_SPRAVA_B, "zašifrovaná {} B", z.len());
         }
         let vsetko = t.join("\n");

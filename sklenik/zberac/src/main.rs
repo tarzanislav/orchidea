@@ -556,42 +556,30 @@ fn prikaz_kanala_s(prikaz: &str, arg: &[String], verejny: &str) -> Result<(), St
 }
 
 /// **H360:** nástroje hlásení z krabičiek mimo LAN – len na počítači vlastníka:
-/// - `--hlasenia-kluce <priečinok mimo repozitára>` vytvorí pár kľúčov hlásení P-256: tajný do `hlasenia-tajny.txt`
-///   (existujúci súbor neprepíše; priečinok v repozitári git odmietne), verejný vypíše (do
-///   `sklenik/korene/src/hlasenia.rs`, `VEREJNY_KLUC`). Na PC patrí tajný kľúč do `…\RPI\KLUCE\hlasenia-tajny.txt`
-///   (vedľa `ZBER_MERANI`).
+/// - `--kluc-krabicky <koreň 2. oddielu alebo karty>` (H499) prevezme kľúč hlásení z vloženej karty do chráneného
+///   priečinka `KLUCE\krabicky` vedľa priečinka meraní ([`hlasenia::prevezmi_kluc`]) a vypíše jednu vetu.
 /// - `--kanal-nastavenia <tajný súbor kanála> <súbor nastavení> <výstupný priečinok> [stabilny|skuska]` – podpísané
 ///   nastavenia na diaľku (frekvencia hlásení a pod., `sklenik_korene::kanal::POVOLENE`) bez novej verzie: keď vo
 ///   výstupe už je `stav-pouzivatel.txt` (s balíkom), balík ostane a nahradia sa len nastavenia; inak vznikne stav len
 ///   s nastaveniami. Zapíše `stav-pouzivatel.txt` a `.podpis` (overí verejným kľúčom v programe).
 fn prikaz_hlaseni(prikaz: &str, arg: &[String]) -> Result<(), String> {
-    use sklenik_korene::{hlasenia, kanal};
+    use sklenik_korene::kanal;
     use std::path::Path;
     let v_repozitari = |p: &Path| {
         std::fs::canonicalize(p).ok().is_some_and(|p| p.ancestors().any(|a| a.join(".git").exists()))
     };
-    if prikaz == "--hlasenia-kluce" {
-        let [priecinok] = arg else {
-            return Err("použitie: orchidea-zberac --hlasenia-kluce <priečinok mimo repozitára>".into());
+    if prikaz == "--kluc-krabicky" {
+        let [karta] = arg else {
+            return Err(
+                "použitie: orchidea-zberac --kluc-krabicky <písmeno disku alebo priečinok karty>".into()
+            );
         };
-        let d = Path::new(priecinok);
-        std::fs::create_dir_all(d).map_err(|e| format!("{priecinok}: {e}"))?;
-        if v_repozitari(d) {
-            return Err(format!("{priecinok} je v repozitári git – tajný kľúč tam nesmie byť"));
-        }
-        let cesta = d.join(hlasenia::SUBOR_TAJNEHO);
-        if cesta.exists() {
-            return Err(format!("{} už existuje – neprepisujem", cesta.display()));
-        }
-        let nahoda: [u8; 40] = orchidea_siet::http::nahoda_jadra(40)
-            .map_err(|e| format!("náhoda systému: {e}"))?
-            .try_into()
-            .map_err(|_| "náhoda systému: krátka")?;
-        let (tajny, verejny) = hlasenia::par_klucov(&nahoda);
-        std::fs::write(&cesta, hlasenia::tajny_do_textu(&tajny, &verejny))
-            .map_err(|e| format!("{}: {e}", cesta.display()))?;
-        println!("tajný kľúč hlásení: {}", cesta.display());
-        println!("verejný kľúč hlásení (do sklenik/korene/src/hlasenia.rs, VEREJNY_KLUC): {verejny}");
+        // „E:“ je vo Windows terajší priečinok disku, nie jeho koreň
+        let karta = if karta.ends_with(':') { format!("{karta}\\") } else { karta.clone() };
+        let koren = nacitaj_priecinok()
+            .ok_or("Priečinok meraní nie je známy – spustite najprv zberač, aby sa nastavil.")?;
+        let karta = Path::new(&karta);
+        println!("{}", hlasenia::prevezmi_kluc(karta, &hlasenia::dalsie_korene(karta), &koren)?);
         return Ok(());
     }
     let (tajny, subor, von, znacka) = match arg {
@@ -685,7 +673,7 @@ fn main() {
                 "--kanal-vydanie",
                 "--kanal-over",
                 "--kanal-nastavenia",
-                "--hlasenia-kluce",
+                "--kluc-krabicky",
             ]
             .contains(&a.as_str())
         });
@@ -738,8 +726,8 @@ fn main() {
             }
         });
     }
-    // H360: kľúče hlásení z krabičiek mimo LAN a podpísané nastavenia na diaľku (len počítač vlastníka)
-    if let Some(prikaz @ ("--hlasenia-kluce" | "--kanal-nastavenia")) = arg.first().map(String::as_str) {
+    // H360, H499: kľúč hlásení krabičky z karty a podpísané nastavenia na diaľku (len počítač vlastníka)
+    if let Some(prikaz @ ("--kluc-krabicky" | "--kanal-nastavenia")) = arg.first().map(String::as_str) {
         std::process::exit(match prikaz_hlaseni(prikaz, &arg[1..]) {
             Ok(()) => 0,
             Err(e) => {
@@ -983,14 +971,18 @@ fn main() {
             }
         });
     }
-    // H360: hlásenia z krabičiek mimo LAN – server sťahuje z relé (zašifrované), PC dešifruje svojím kľúčom
+    // H360: hlásenia z krabičiek mimo LAN – server sťahuje z relé (zašifrované), PC číta kľúčmi krabičiek
     {
         let h = hlas.clone();
         let h: std::sync::Arc<dyn Fn(&str) + Send + Sync> = std::sync::Arc::new(move |t: &str| h(t));
         if server {
             hlasenia::spusti_server(z.sklad.koren.clone(), h);
         } else {
-            hlasenia::spusti_pc(z.sklad.koren.clone(), h);
+            let z2 = z.clone();
+            let prehlad = move |t: &str| {
+                let _ = z2.sklad.zapis_do_prehladu(&format!("{} · {t}", sklad::cas_text((z2.cas)())));
+            };
+            hlasenia::spusti_pc(z.sklad.koren.clone(), h, std::sync::Arc::new(prehlad));
         }
     }
     if server {
