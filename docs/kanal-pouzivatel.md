@@ -20,6 +20,12 @@ konštanta `VEREJNY_KLUC` v `sklenik/korene/src/kanal.rs`. Vydanie podpísané i
 `KLUCE-VYTVORIT.bat` a `KLUCE-ZALOHA.bat`, pošle `VEREJNE-KLUCE.TXT` vláknu A, vlákno A doplní `VEREJNY_KLUC` (preklad stráži dĺžky
 a odmietne skúšobný kľúč) a nová zostava ide na kartu aj do zberača.
 
+**Kontrola kľúčov v programe (H503):** skúška `h503_verejny_kluc_v_programe` zastaví preklep (veľké číslice, bod mimo krivky).
+Odtlačok kľúčov v programe je v súhrne CI, na začiatku denníka zberača, v denníku krabičky
+(`aktualizácie (H503): verejné kľúče aktualizácií v tomto programe: odtlačok …`) a vypíše ho
+`orchidea-zberac --kluce-odtlacok` – ten ho aj porovná s `VEREJNE-KLUCE.TXT` (**SEDÍ** / **NESEDÍ**). Musí byť rovnaký ako
+`odtlacok=` v tom súbore; inak kartu nezapisuj.
+
 Nové kľúče (len keby sa staré stratili aj so zálohou alebo unikli): starý priečinok `KLUCE` odlož, spusti
 `KLUCE-VYTVORIT.bat` a doplň `VEREJNY_KLUC`. Krabičky so starými verejnými kľúčmi vtedy treba raz prepáliť (alebo im ešte
 starými kľúčmi vydať verziu s novými).

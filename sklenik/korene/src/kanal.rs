@@ -70,6 +70,19 @@ const _: () = assert!(
     "VEREJNY_KLUC: verejný skúšobný kľúč nesmie byť v programe"
 );
 
+/// **H503:** verejné kľúče v programe pre denník a súhrn CI – odtlačok musí byť rovnaký ako `odtlacok=` vo
+/// `VEREJNE-KLUCE.TXT` vlastníka.
+pub fn popis_klucov(k: &VerejneKluce<'_>) -> String {
+    if !k.nastavene() {
+        return "verejné kľúče aktualizácií v tomto programe ešte nie sú".into();
+    }
+    let o = dvojpodpis::odtlacok_klucov(k);
+    match dvojpodpis::skontroluj_kluce(k) {
+        Ok(()) => format!("verejné kľúče aktualizácií v tomto programe: odtlačok {o}"),
+        Err(e) => format!("verejné kľúče aktualizácií v tomto programe NEPLATIA ({e}), odtlačok {o}"),
+    }
+}
+
 /// Meno súboru vydania pre súbor balíka `cesta` (`/` nie je v mene súboru vydania dovolené): `klic-aarch64--init`,
 /// `klic-aarch64--usr--bin--hevc_meranie`.
 pub fn subor_vydania(druh: &str, arch: &str, cesta: &str) -> String {
@@ -753,6 +766,22 @@ mod skusky {
         // uložený text na krabičke tam a späť
         assert_eq!(NastaveniaKanala::z_textu(&n.riadky()).unwrap(), n);
         assert_eq!(NastaveniaKanala::z_textu("nastav hlasenia_suhrn_dni=3\n"), None, "bez času neplatí");
+    }
+
+    /// **H503:** kľúče vyplnené v programe sú platné (malé číslice, bod na krivke) – preklep zastaví už skúška, nie až
+    /// krabička, ktorá by neprijala žiadnu aktualizáciu. Popis do denníka má odtlačok.
+    #[test]
+    fn h503_verejny_kluc_v_programe() {
+        if VEREJNY_KLUC.nastavene() {
+            assert_eq!(dvojpodpis::skontroluj_kluce(VEREJNY_KLUC), Ok(()), "VEREJNY_KLUC v kanal.rs");
+        }
+        println!("{}", popis_klucov(VEREJNY_KLUC));
+        assert!(popis_klucov(&VerejneKluce { p384: "", slhdsa: "" }).contains("ešte nie sú"));
+        let k = dvojpodpis::SKUSOBNE_KLUCE;
+        let t = popis_klucov(&k);
+        assert!(t.ends_with(&dvojpodpis::odtlacok_klucov(&k)) && !t.contains("NEPLATIA"), "{t}");
+        let zly = k.p384.replacen("044f", "044e", 1);
+        assert!(popis_klucov(&VerejneKluce { p384: &zly, ..k }).contains("NEPLATIA"));
     }
 
     /// **H356:** skúšobný kanál – značka podľa nastavenia, adresa; stabilný kanál ostáva presne ako H350.

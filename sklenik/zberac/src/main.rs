@@ -20,7 +20,8 @@
 //! `media.txt` – nástroj CI) · `--podpis-balika <priečinok balíka> <priečinok KLUCE>` (H328: podpis balíka –
 //! nástroj vydania, pozri [`podpis`]) · `--kanal-vydanie <priečinok KLUCE> <priečinok balíka> <výstup>
 //! [stabilny|skuska]` (H350: kanál obrazu u používateľa – `sklenik_korene::kanal`; H356: voľba kanála) ·
-//! `--kanal-kluce`, `--kluce-zaloha`, `--kluce-obnova` (H500: tajné kľúče vydavateľa, pozri [`kluce`]).
+//! `--kanal-kluce`, `--kluce-zaloha`, `--kluce-obnova` (H500: tajné kľúče vydavateľa, pozri [`kluce`]),
+//! `--kluce-odtlacok` (H503: odtlačok verejných kľúčov v programe).
 //!
 //! R264: aktualizácie krabičiek a samotného zberača z podpriečinka `_aktualizacia` (pozri [`aktualizacia`]).
 //!
@@ -642,6 +643,18 @@ fn brana_obrazkov(z: &Arc<siet::Zberac>) -> Arc<dyn Fn() -> setrice::Brana + Sen
     })
 }
 
+/// **R266 – začiatok behu do denníka:** verzia, priečinok, zoznam zariadení, kľúč domácnosti; H503: odtlačok
+/// verejných kľúčov aktualizácií (porovná sa s `VEREJNE-KLUCE.TXT`, aj `--kluce-odtlacok`).
+fn zaciatok_dennika(hlas: &dyn Fn(&str), zostavenie: &str, priecinok: &std::path::Path, zariadeni: usize) {
+    hlas(&format!(
+        "zberač spustený · verzia {}{zostavenie} · priečinok {} · zariadení v zozname {zariadeni} · kľúč domácnosti {}",
+        env!("CARGO_PKG_VERSION"),
+        priecinok.display(),
+        if sklenik_korene::zber::nacitaj_kluc().is_some() { "✓" } else { "chýba" }
+    ));
+    hlas(&sklenik_korene::kanal::popis_klucov(sklenik_korene::kanal::VEREJNY_KLUC));
+}
+
 fn main() {
     let arg: Vec<String> = std::env::args().skip(1).collect();
     // Windows: zberač s oknom (bez konzoly); príkazy `--balik` a `--server` píšu do príkazového riadka
@@ -655,6 +668,7 @@ fn main() {
                 "--kanal-kluce",
                 "--kluce-zaloha",
                 "--kluce-obnova",
+                "--kluce-odtlacok",
                 "--kanal-vydanie",
                 "--kanal-over",
                 "--kanal-nastavenia",
@@ -691,7 +705,7 @@ fn main() {
         }
     }
     // H500: tajné kľúče vydavateľa – tvorba, záloha na USB, obnova (len počítač vlastníka)
-    if let Some(prikaz @ ("--kanal-kluce" | "--kluce-zaloha" | "--kluce-obnova")) =
+    if let Some(prikaz @ ("--kanal-kluce" | "--kluce-zaloha" | "--kluce-obnova" | "--kluce-odtlacok")) =
         arg.first().map(String::as_str)
     {
         std::process::exit(match kluce::prikaz(prikaz, &arg[1..], cas()) {
@@ -845,14 +859,7 @@ fn main() {
         }
     }
     let hlas = Arc::new(hlasatel(Some(priecinok.join(DENNIK))));
-    // R266: začiatok behu do denníka – verzia, priečinok, zoznam zariadení, kľúč
-    hlas(&format!(
-        "zberač spustený · verzia {}{zostavenie} · priečinok {} · zariadení v zozname {} · kľúč domácnosti {}",
-        env!("CARGO_PKG_VERSION"),
-        priecinok.display(),
-        z_zoznam,
-        if sklenik_korene::zber::nacitaj_kluc().is_some() { "✓" } else { "chýba" }
-    ));
+    zaciatok_dennika(&*hlas, &zostavenie, &priecinok, z_zoznam);
     let z = Arc::new(siet::Zberac {
         sklad,
         ponuky,

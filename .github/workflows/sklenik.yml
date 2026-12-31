@@ -820,6 +820,9 @@ jobs:
           strings "$b/usr/lib/orchidea/lyra/libmpv.so.2" | grep -m1 'ORCHIDEA-LYRA-VERZIA: ' | tee -a "$GITHUB_STEP_SUMMARY"
           cargo run --locked --release -q -p sklenik-zberac -- --balik "$b" klic aarch64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > /tmp/popis.txt
           { echo "### Balík aktualizácie klic-aarch64 (R264) – ${GITHUB_SHA::7}"; echo '```'; cat /tmp/popis.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          # H503: odtlačok verejných kľúčov kanála – musí sa zhodovať s odtlacok= vo VEREJNE-KLUCE.TXT vlastníka
+          ( set -o pipefail
+            cargo run --locked --release -q -p sklenik-zberac -- --kluce-odtlacok | sed 's/^/- H503: /' | tee -a "$GITHUB_STEP_SUMMARY" )
       - uses: actions/upload-artifact@v4
         if: matrix.id == 'v8'
         with:

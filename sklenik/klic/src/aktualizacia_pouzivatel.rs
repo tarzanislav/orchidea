@@ -683,6 +683,8 @@ pub fn spusti(skuska: bool) {
         hlas(BEZ_KLUCOV);
         return;
     }
+    // H503: odtlačok sa porovná s VEREJNE-KLUCE.TXT vlastníka
+    hlas(&format!("aktualizácie (H503): {}", kanal::popis_klucov(kanal::VEREJNY_KLUC)));
     rucna::zapni_kanal();
     let r = std::thread::Builder::new().name("kanal-pouzivatel".into()).spawn(move || {
         let _ = crate::sys::nizka_priorita();

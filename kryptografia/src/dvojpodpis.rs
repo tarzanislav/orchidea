@@ -333,6 +333,21 @@ impl TajneKluce {
     }
 }
 
+/// Skontroluje verejné kľúče bez podpisu: presná dĺžka, malé šestnástkové číslice, bod P-384 na krivke. Verejný kľúč
+/// SLH-DSA je ľubovoľných 32 bajtov – preklep v ňom ukáže až odtlačok ([`odtlacok_klucov`]) alebo podpis.
+pub fn skontroluj_kluce(k: &VerejneKluce<'_>) -> Result<(), Chyba> {
+    if !k.nastavene() {
+        return Err(Chyba::BezKlucov);
+    }
+    let kp: [u8; 97] = z_hex(k.p384).ok_or(Chyba::Kluc("P-384"))?;
+    z_hex::<{ slhdsa::VEREJNY_B }>(k.slhdsa).ok_or(Chyba::Kluc("SLH-DSA"))?;
+    // tá istá cesta ako pri overovaní podpisu: kľúč posúdi skôr ako podpis (1, 1), ktorý neplatí
+    match ec::over(ec::Krivka::P384, &kp, &[0; 48], &[1], &[1]) {
+        Err(ec::Chyba::ZlyKluc) => Err(Chyba::Kluc("P-384")),
+        _ => Ok(()),
+    }
+}
+
 /// Krátky odtlačok dvojice verejných kľúčov (`xxxx-xxxx-xxxx-xxxx`): SHA-256(P-384 ‖ 0x0A ‖ SLH-DSA) nad zápisom
 /// šestnástkovo. Len na porovnanie očami.
 pub fn odtlacok_klucov(k: &VerejneKluce<'_>) -> String {
@@ -383,6 +398,36 @@ mod skusky {
         assert_eq!(&do_textu(&p, &s), text, "tam a späť");
         assert!(text.starts_with("alg=ecdsa-p384-sha384+slh-dsa-sha2-128s\np384="));
         assert_eq!(text.lines().count(), 3);
+    }
+
+    /// **H503:** preklep v kľúči P-384 (bod mimo krivky), veľké číslice, zlá dĺžka či predpona sa zistia bez podpisu;
+    /// zmena ktoréhokoľvek kľúča zmení odtlačok.
+    #[test]
+    fn h503_kontrola_verejnych_klucov() {
+        let v = verejne();
+        assert_eq!(skontroluj_kluce(&v), Ok(()));
+        assert_eq!(skontroluj_kluce(&SKUSOBNE_KLUCE), Ok(()));
+        let zmen = |t: &str, i: usize| {
+            let mut b = t.as_bytes().to_vec();
+            b[i] = if b[i] == b'0' { b'1' } else { b'0' };
+            String::from_utf8(b).unwrap()
+        };
+        for i in [2, 97, 98, 193] {
+            let p = zmen(v.p384, i);
+            let zly = VerejneKluce { p384: &p, ..v };
+            assert_eq!(skontroluj_kluce(&zly), Err(Chyba::Kluc("P-384")), "číslica {i}");
+            assert_ne!(odtlacok_klucov(&zly), odtlacok_klucov(&v));
+        }
+        let (velke, bez04, sv) = (v.p384.to_uppercase(), zmen(v.p384, 1), v.slhdsa.to_uppercase());
+        for p384 in [&velke, &bez04, &v.p384[2..]] {
+            assert_eq!(skontroluj_kluce(&VerejneKluce { p384, ..v }), Err(Chyba::Kluc("P-384")));
+        }
+        for slhdsa in [&sv, &v.slhdsa[2..]] {
+            assert_eq!(skontroluj_kluce(&VerejneKluce { slhdsa, ..v }), Err(Chyba::Kluc("SLH-DSA")));
+        }
+        assert_eq!(skontroluj_kluce(&VerejneKluce { p384: "", ..v }), Err(Chyba::BezKlucov));
+        let s = zmen(v.slhdsa, 63);
+        assert_ne!(odtlacok_klucov(&VerejneKluce { slhdsa: &s, ..v }), odtlacok_klucov(&v));
     }
 
     /// Platia len oba: zmenený bit v ktoromkoľvek z podpisov, vymenený jeden podpis, iný kontext, správa, kľúč.

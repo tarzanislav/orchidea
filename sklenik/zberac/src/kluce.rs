@@ -8,6 +8,9 @@
 //! - `--kluce-obnova <súbor zálohy> <priečinok KLUCE>` – na novom počítači z hesla obnoví [`SUBOR_TAJNYCH`]. Starý
 //!   súbor, ktorý tento počítač neotvorí alebo je poškodený, premenuje ([`odloz`]) – **nikdy ho nezmaže**.
 //!
+//! - `--kluce-odtlacok [priečinok KLUCE]` – vypíše odtlačok verejných kľúčov zostavených v programe a porovná ho
+//!   s [`SUBOR_VEREJNYCH`], keď tam je (H503). Tajné kľúče nečíta.
+//!
 //! **Tvar zálohy** (text, konce riadkov LF): komentáre `#`, potom presne riadky `format=`, `kdf=pbkdf2-hmac-sha256`,
 //! `kroky=`, `sol=` (32 B), `nonce=` (12 B), `odtlacok=` (verejných kľúčov), `data=` – všetko šestnástkovo. Kľúč
 //! AES-256 = PBKDF2-HMAC-SHA-256(heslo v UTF-8, soľ, kroky); `data` = šifra ‖ značka AES-256-GCM, AAD sú riadky
@@ -27,6 +30,7 @@ use orchidea_kryptografia::aes::AesGcm;
 use orchidea_kryptografia::dvojpodpis::{self, NAHODA_KLUCOV_B, TajneKluce, VerejneKluce};
 use orchidea_kryptografia::{pbkdf2, rovnake, zotri};
 use sklenik_korene::hlasenia::{KlucKrabicky, je_pseudonym, kluce_pc, rele};
+use sklenik_korene::kanal;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -745,7 +749,31 @@ fn predvoleny_priecinok() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.parent()?.join("KLUCE"))
 }
 
-/// Príkazy `--kanal-kluce`, `--kluce-zaloha`, `--kluce-obnova`.
+/// `--kluce-odtlacok`: kľúče v programe `program`, porovnané so súborom verejných kľúčov v priečinku `kluce`. Chyba =
+/// kľúče neplatia alebo sú iné ako vlastníkove (taká zostava nesmie na kartu).
+fn odtlacok(program: &VerejneKluce<'_>, kluce: Option<&Path>) -> Result<String, String> {
+    let popis = kanal::popis_klucov(program);
+    if program.nastavene() {
+        dvojpodpis::skontroluj_kluce(program).map_err(|_| popis.clone())?;
+    }
+    let Some(t) = kluce.and_then(|d| fs::read_to_string(d.join(SUBOR_VEREJNYCH)).ok()) else {
+        return Ok(popis);
+    };
+    let moje = VerejneKluce {
+        p384: pole(&t, "p384").unwrap_or_default(),
+        slhdsa: pole(&t, "slhdsa").unwrap_or_default(),
+    };
+    let o = dvojpodpis::odtlacok_klucov(&moje);
+    match program {
+        p if *p == moje => Ok(format!("{popis}\n{SUBOR_VEREJNYCH}: odtlačok {o} – SEDÍ")),
+        p if !p.nastavene() => Ok(format!("{popis}\n{SUBOR_VEREJNYCH}: odtlačok {o}")),
+        _ => Err(format!(
+            "{popis}\n{SUBOR_VEREJNYCH}: odtlačok {o} – NESEDÍ, v programe sú iné kľúče; kartu nezapisuj a napíš vláknu A"
+        )),
+    }
+}
+
+/// Príkazy `--kanal-kluce`, `--kluce-zaloha`, `--kluce-obnova`, `--kluce-odtlacok`.
 pub fn prikaz(prikaz: &str, arg: &[String], cas: crate::sklad::Cas) -> Result<(), String> {
     let von = match (prikaz, arg) {
         ("--kanal-kluce", [d]) => vytvor(Path::new(d), &SYSTEM)?,
@@ -757,9 +785,14 @@ pub fn prikaz(prikaz: &str, arg: &[String], cas: crate::sklad::Cas) -> Result<()
         ("--kluce-obnova", [zaloha, d]) => {
             obnov(Path::new(zaloha), Path::new(d), &SYSTEM, &mut heslo_z_konzoly, cas)?
         }
+        ("--kluce-odtlacok", d) if d.len() < 2 => {
+            let kluce = d.first().map(PathBuf::from).or_else(predvoleny_priecinok);
+            odtlacok(kanal::VEREJNY_KLUC, kluce.as_deref())?
+        }
         _ => {
             return Err("použitie: orchidea-zberac --kanal-kluce <priečinok KLUCE> | --kluce-zaloha <priečinok na USB> \
-                        [priečinok KLUCE] | --kluce-obnova <súbor zálohy> <priečinok KLUCE>"
+                        [priečinok KLUCE] | --kluce-obnova <súbor zálohy> <priečinok KLUCE> | --kluce-odtlacok \
+                        [priečinok KLUCE]"
                 .into());
         }
     };
@@ -976,6 +1009,33 @@ pub mod skusky {
             vrat_ostatne(&d.join("CUDZI"), &o, CAS).contains("nie je v poriadku")
                 && !d.join("CUDZI").exists()
         );
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **S6:** odtlačok kľúčov v programe proti `VEREJNE-KLUCE.TXT` – sedí, nesedí, súbor nie je, kľúč neplatí.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn h503_odtlacok_klucov() {
+        let d = docasny("odtlacok");
+        fs::create_dir_all(&d).unwrap();
+        let (a, b) =
+            (TajneKluce::z_nahody(&[3; NAHODA_KLUCOV_B]), TajneKluce::z_nahody(&[4; NAHODA_KLUCOV_B]));
+        let (pa, sa) = a.verejne();
+        let (pb, sb) = b.verejne();
+        let (a_v, b_v) = (VerejneKluce { p384: &pa, slhdsa: &sa }, VerejneKluce { p384: &pb, slhdsa: &sb });
+        assert!(odtlacok(&a_v, None).unwrap().ends_with(&a.odtlacok()));
+        assert!(odtlacok(&a_v, Some(&d)).unwrap().ends_with(&a.odtlacok()), "súbor nie je");
+        uloz_verejne(&d, &a).unwrap();
+        let t = odtlacok(&a_v, Some(&d)).unwrap();
+        assert!(t.ends_with("SEDÍ") && t.matches(&a.odtlacok()).count() == 2, "{t}");
+        let e = odtlacok(&b_v, Some(&d)).unwrap_err();
+        assert!(e.contains("NESEDÍ") && e.contains(&a.odtlacok()) && e.contains(&b.odtlacok()), "{e}");
+        let bez = VerejneKluce { p384: "", slhdsa: "" };
+        assert!(odtlacok(&bez, Some(&d)).unwrap().contains(&a.odtlacok()));
+        let velke = pa.to_uppercase();
+        assert!(odtlacok(&VerejneKluce { p384: &velke, ..a_v }, None).unwrap_err().contains("NEPLATIA"));
+        // príkaz s kľúčmi, ktoré sú v programe naozaj
+        prikaz("--kluce-odtlacok", &[d.join("nie").display().to_string()], CAS).unwrap();
         let _ = fs::remove_dir_all(&d);
     }
 

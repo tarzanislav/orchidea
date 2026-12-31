@@ -595,6 +595,9 @@ jobs:
           target/release/orchidea-zberac.exe --balik "$b" zberac windows-x86_64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > "$t/balik-popis.txt"
           cmp "$t/balik-popis.txt" "$b/popis.txt" || { echo "::error::--balik: výstup sa nezhoduje s popis.txt (podsystém GUI)"; exit 1; }
           tee -a "$GITHUB_STEP_SUMMARY" < "$t/balik-popis.txt"
+          # H503: odtlačok verejných kľúčov kanála v zberači; neplatné kľúče zastavia beh
+          target/release/orchidea-zberac.exe --kluce-odtlacok > "$t/odtlacok.txt" 2>&1 || { cat "$t/odtlacok.txt"; echo "::error::verejné kľúče kanála v programe neplatia"; exit 1; }
+          sed 's/^/- H503: /' "$t/odtlacok.txt" | tee -a "$GITHUB_STEP_SUMMARY"
       # H468: sťahovač IPTV ide do vydania rovnako ako zberač – priečinok baliky/stahovac-windows-x86_64 (exe a návod)
       # H469: aplikácia ORCHIDEA s oknom – orchidea.exe (podsystém GUI – výstup volieb ide do súboru); --snimka nakreslí
       # prvú obrazovku (pridanie zdroja) bez okna do PNG – skúška, že obrazovky TV bežia vo Windows
