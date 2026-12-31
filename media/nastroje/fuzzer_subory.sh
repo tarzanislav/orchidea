@@ -1,6 +1,6 @@
 #!/bin/sh
 # Malé umelé súbory, ktoré fuzzer (media/tests/fuzzer_suborov.rs) náhodne poškodzuje: obrazec a tón z FFmpegu,
-# Malé umelé súbory, ktoré fuzzer (media/tests/fuzzer_suborov.rs) náhodne poškodzuje: obrazec a tón z FFmpegu,
+# zápis kontajnera cudzím programom (FFmpeg, jeden mkvmerge). Len dáta na skúšky, v repozitári sú hotové.
 #   sh media/nastroje/fuzzer_subory.sh media/tests/data/fuzzer
 set -e
 kam="$1"
