@@ -3146,6 +3146,9 @@ impl RelaciaIptv {
         &mut self,
         v: &orchidea_tv::kreslenie::Vzhlad,
     ) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
+        // H497: iná obrazovka IPTV – OK a Späť stlačené pred ňou sa na nej nevykonajú
+        let druh = std::mem::discriminant(&self.obrazovka);
+        crate::ovladanie::brana::obrazovka(crate::ovladanie::brana::stopa(("iptv", druh, self.spat.len())));
         let vzhlad = crate::s3::kluc_vzhladu(v);
         // H62: návrat zo zásobníka s nezmeneným obrazom – len ho vrátiť (bez kreslenia)
         if let Some((vz, k)) = self.navrat.take()

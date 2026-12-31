@@ -488,6 +488,11 @@ impl FrontaDomova {
 
     /// Panel `druh`: iný panel sa najprv skryje (naraz len jeden); ten istý druh sa len zmení.
     fn ukaz(&mut self, druh: DruhPrekryvu, o: &mut Obrazovka, v: &Vzhlad, st: &StupnicaTv) {
+        // H497: OK stlačené skôr, než človek oznam alebo upozornenie videl, ho nepotvrdí (hlasitosť OK neberie)
+        let ten_isty = |p: &Prekryv| std::mem::discriminant(&p.druh) == std::mem::discriminant(&druh);
+        if !matches!(druh, DruhPrekryvu::Hlasitost { .. }) && !self.prekryv.as_ref().is_some_and(ten_isty) {
+            crate::ovladanie::brana::nova_obrazovka();
+        }
         match self.prekryv.as_mut() {
             Some(p) if std::mem::discriminant(&p.druh) == std::mem::discriminant(&druh) => {
                 o.zmen_prekryv(p, druh, v, st);

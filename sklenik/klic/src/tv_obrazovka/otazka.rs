@@ -28,6 +28,11 @@ const BEZ_SPRAVY: Duration = Duration::from_secs(15 * 60);
 /// Toľko po otvorení panelu sa klávesy neberú (len pre tento druh; panely, ktoré otvára človek, bez zmeny).
 const OCHRANA_KLAVESU: Duration = Duration::from_millis(800);
 
+/// **H497 (V1):** po odoslaní odpovede (tlačidlo je na paneli stlačené) sa ďalšie klávesy neberú, kým správca systému
+/// nepošle ďalší stav alebo `OTAZKA_ZAVRI` – druhé OK nič nepotvrdí. Keby odpoveď nevybavil, po tomto čase panel
+/// znova reaguje (pri ďalšom klávese, bez časovača).
+const CAKANIE_NA_SPRAVCU: Duration = Duration::from_secs(3);
+
 /// **H443:** kláves `od_otvorenia` po otvorení panelu druhu `druh` sa nezoberie (ochrana pred omylom).
 fn klaves_v_ochrane(druh: &str, od_otvorenia: Duration) -> bool {
     druh == crate::hlasenia_von::DRUH_OTAZKY && od_otvorenia < OCHRANA_KLAVESU
@@ -413,6 +418,8 @@ pub(super) fn relacia_otazky(
     // H443: kedy sa otvoril panel tejto otázky (ochrana klávesu) a či už bol ignorovaný kláves v denníku
     let mut otvorena = Instant::now();
     let mut ochrana_ohlasena = false;
+    // H497: kedy odišla odpoveď, na ktorú správca ešte nereagoval
+    let mut odoslana: Option<Instant> = None;
     loop {
         let cakaj = (posledna_sprava + BEZ_SPRAVY).saturating_duration_since(Instant::now());
         if cakaj.is_zero() {
@@ -459,8 +466,10 @@ pub(super) fn relacia_otazky(
                 Some(RiadokOtazky::Otazka(n)) => {
                     posledna_sprava = Instant::now();
                     let Some(x) = obsah(&n, v.jazyk) else { continue };
+                    odoslana = None;
                     if n.id != aktualna.id {
                         println!("TV otázka {} (id {})", n.druh, n.id);
+                        crate::ovladanie::brana::nova_obrazovka(); // OK stlačené pre starú otázku novú neodpovie
                         p = panel(st, &x);
                         otvorena = Instant::now();
                         ochrana_ohlasena = false;
@@ -470,6 +479,8 @@ pub(super) fn relacia_otazky(
                         p.text = x.odseky.clone();
                         p.priebeh = x.priebeh;
                         p.nastav_tlacidla(x.tlacidla.iter().map(|(_, t)| t.clone()).collect(), x.zamerane);
+                    } else if p.odoslane() {
+                        p.zrus_odoslane();
                     } else {
                         continue;
                     }
@@ -483,6 +494,11 @@ pub(super) fn relacia_otazky(
             },
             Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(..))) => {
                 let Some(&k) = kluce_vstupu(&x, false, None).first() else { continue };
+                if odoslana.is_some_and(|t| t.elapsed() < CAKANIE_NA_SPRAVCU) {
+                    continue;
+                }
+                odoslana = None;
+                p.zrus_odoslane();
                 if klaves_v_ochrane(&aktualna.druh, otvorena.elapsed()) {
                     if !ochrana_ohlasena {
                         ochrana_ohlasena = true;
@@ -512,14 +528,21 @@ pub(super) fn relacia_otazky(
                 }
                 match p.kluc(k) {
                     Volba::Pohyb => o.prenes(&p.kresli(v, o.mierka)),
+                    // H497: odpoveď najprv odíde (správca ju vybavuje), potom sa ukáže stlačené tlačidlo
                     Volba::Tlacidlo(i) => {
                         if let Some((slovo, _)) = obsah_teraz.tlacidla.get(i) {
                             pri_odpovedi(&aktualna, slovo);
                             println!("{}", crate::otazka::riadok_odpovede(aktualna.id, slovo));
+                            odoslana = Some(Instant::now());
+                            p.odosli(Some(i));
+                            o.prenes(&p.kresli(v, o.mierka));
                         }
                     }
                     Volba::Spat => {
-                        println!("{}", crate::otazka::riadok_odpovede(aktualna.id, crate::otazka::SPAT))
+                        println!("{}", crate::otazka::riadok_odpovede(aktualna.id, crate::otazka::SPAT));
+                        odoslana = Some(Instant::now());
+                        p.odosli(None);
+                        o.prenes(&p.kresli(v, o.mierka));
                     }
                     Volba::Nic => {}
                 }

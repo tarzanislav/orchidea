@@ -15,21 +15,31 @@
 #
 # Skúšky (orchidea-tv) overia, že sa súbor dá prečítať, poradie vydaní a že každý znak je v písme STONKA.
 
-[2026-12-31 10:00]
+[2026-12-31 13:00]
+ikona: hviezda
+sk: Krabička reaguje na ovládač hneď, netreba klikať dvakrát.
+cs: Krabička reaguje na ovladač hned, není třeba klikat dvakrát.
+en: The box reacts to the remote at once; no need to press twice.
+
 ikona: film
-sk: Filmy a seriály majú všade názov Kinovna, aj s ikonou.
-cs: Filmy a seriály mají všude název Kinovna, i s ikonou.
-en: Films and series are called Kinovna everywhere, with its icon.
+sk: Film po pauze pokračuje hneď.
+cs: Film po pauze pokračuje hned.
+en: A film resumes at once after a pause.
 
 ikona: domov
 sk: OK na plagáte na Domove najprv ukáže tlačidlá, film sa sám nespustí.
 cs: OK na plakátu na Domově nejdřív ukáže tlačítka, film se sám nespustí.
 en: OK on a poster on Home shows the buttons first; the film does not start by itself.
 
+ikona: serial
+sk: Filmy a seriály majú všade názov Kinovna, aj s ikonou.
+cs: Filmy a seriály mají všude název Kinovna, i s ikonou.
+en: Films and series are called Kinovna everywhere, with its icon.
+
 ikona: info
-sk: Ďalšie menšie opravy.
-cs: Další menší opravy.
-en: More small fixes.
+sk: Úvodná obrazovka je pokojnejšia, text pod orchideou sa už nepohne.
+cs: Úvodní obrazovka je klidnější, text pod orchidejí se už nepohne.
+en: The start screen is calmer; the text under the orchid no longer moves.
 
 [2026-12-31 08:00]
 ikona: nastavenia

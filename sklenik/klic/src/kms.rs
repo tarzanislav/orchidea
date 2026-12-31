@@ -2970,6 +2970,16 @@ impl Kms {
         sys::ioctl_struct(self.fd(), WAIT_VBLANK, &mut c)
     }
 
+    /// **H497:** počká na začiatok obnovenia displeja (zatmenie), najviac `ms`; `false` = neprišlo.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn cakaj_zatmenie(&mut self, ms: u64) -> io::Result<bool> {
+        self.cakaj_na_obnovu()?;
+        if sys::cakaj_na_citanie(&[self.fd()], Some(ms))? != [true] {
+            return Ok(false);
+        }
+        Ok(self.udalosti()?.iter().any(|u| !u.prepnutie))
+    }
+
     /// Prečíta čakajúce udalosti (volať, keď poll hlási čítanie – inak by čítanie čakalo).
     pub fn udalosti(&mut self) -> io::Result<Vec<UdalostObrazu>> {
         use std::io::Read;

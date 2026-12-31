@@ -80,6 +80,9 @@ pub enum Udalost {
     /// H35: to isté tlačidlo podržané – televízor opakuje `<User Control Pressed>` bez `<User Control Released>`
     /// medzi nimi (do [`MEDZERA_DRZANIA_NS`] od predošlého).
     Opakovanie(u8),
+    /// **H497:** druhé stlačenie toho istého tlačidla bez Released, o ktorom sa až teraz vie, že nie je držanie
+    /// (`ovladanie::cec`) – hybrid ho už dostal ako [`Udalost::Opakovanie`], Domov a film ešte nie.
+    DruheStlacenie(u8),
     /// Televízor ide spať.
     TvSpi,
     /// Televízor chce ukazovať krabičku (zvolil jej vstup).
@@ -103,7 +106,7 @@ pub fn prebudenie(u: &Udalost) -> Option<crate::vypnutie::Prebudenie> {
         Udalost::Tlacidlo(_) => Some(P::TlacidloTv),
         Udalost::ChceMa => Some(P::VstupTv),
         Udalost::TvSaPyta => Some(P::TvZapnuty),
-        Udalost::Opakovanie(_) | Udalost::TvSpi | Udalost::InyZdroj => None,
+        Udalost::Opakovanie(_) | Udalost::DruheStlacenie(_) | Udalost::TvSpi | Udalost::InyZdroj => None,
     }
 }
 
@@ -511,6 +514,10 @@ pub struct Cec {
     cakanie_ms: Option<u64>,
     /// H35: podržané tlačidlo ovládača TV (opakovanie vs. nové stlačenie)
     drzanie: DrzanieCec,
+    /// H497: druhé OK, Späť … bez Released – držanie alebo nové stlačenie?
+    druhe: crate::ovladanie::cec::DruheStlacenie,
+    /// H497: časy stlačení (monotónne ms) k udalostiam `Tlacidlo`, `Opakovanie` a `DruheStlacenie` v ich poradí
+    casy: std::collections::VecDeque<u64>,
     /// H135: riadky denníka k opakovaniam číslic ([`DrzanieCec::riadok_opakovania_cislice`])
     opakovania_cislic: Vec<String>,
     /// H73: zvuk na zbernici (AV prijímač, odmietnutie hlasitosti) a fyzická adresa, pre ktorú platí
@@ -563,6 +570,8 @@ impl Cec {
             tlacidiel: 0,
             cakanie_ms: None,
             drzanie: DrzanieCec::default(),
+            druhe: Default::default(),
+            casy: Default::default(),
             opakovania_cislic: Vec::new(),
             tv_spal: 0,
             odoslanych_ok: 0,
@@ -855,6 +864,10 @@ impl Cec {
     /// Prečíta všetky čakajúce správy, odpovie na otázky a vráti udalosti pre KLÍČ.
     pub fn prijmi(&mut self, obraz: bool) -> Vec<Udalost> {
         let mut udalosti = Vec::new();
+        self.casy.clear();
+        if let Some(x) = self.druhe.vyprsane(sys::monotonny_ns().max(0) as u64) {
+            self.druhe_stlacenie(x, &mut udalosti);
+        }
         self.oprav_adresu(self.adresy());
         let adresy = self.adresy();
         self.zvuk_pre(adresy.map(|(_, pa)| pa));
@@ -896,6 +909,7 @@ impl Cec {
             }
             if pustene(&s.msg[..n], ja) {
                 self.drzanie.pustene();
+                self.druhe.pustene();
                 continue;
             }
             let (mut u, odpoved) = spracuj(&s.msg[..n], ja, pa, obraz, self.aktivny);
@@ -909,7 +923,13 @@ impl Cec {
                         self.cakanie_ms = Some(self.cakanie_ms.map_or(ms, |c| c.max(ms)));
                     }
                     // H35: televízor pri podržaní opakuje Pressed – volajúci pošle ďalej len navigačné tlačidlá
-                    if self.drzanie.stlacene(k, if s.rx_ts > 0 { s.rx_ts } else { teraz_ns }) {
+                    let cas_ns = if s.rx_ts > 0 { s.rx_ts } else { teraz_ns };
+                    let opakovanie = self.drzanie.stlacene(k, cas_ns);
+                    if let Some(x) = self.druhe.stlacene(k, cas_ns, opakovanie) {
+                        self.druhe_stlacenie(x, &mut udalosti);
+                    }
+                    self.casy.push_back(cas_ns / 1_000_000);
+                    if opakovanie {
                         u = Some(Udalost::Opakovanie(k));
                         // H135 (H131 d8): časy opakovaní číslic do denníka (podklad pre podržanú číslicu)
                         if let Some(r) = self.drzanie.riadok_opakovania_cislice(k) {
@@ -917,7 +937,7 @@ impl Cec {
                         }
                     }
                 }
-                Some(Udalost::Opakovanie(_)) => {}
+                Some(Udalost::Opakovanie(_) | Udalost::DruheStlacenie(_)) => {}
                 Some(Udalost::TvSpi) => {
                     self.tv_spal += 1;
                     self.aktivny = false;
@@ -934,6 +954,28 @@ impl Cec {
             }
         }
         udalosti
+    }
+
+    /// H497: druhé stlačenie (kód, čas ns) medzi udalosti aj s časom.
+    fn druhe_stlacenie(&mut self, (kod, ns): (u8, u64), udalosti: &mut Vec<Udalost>) {
+        udalosti.push(Udalost::DruheStlacenie(kod));
+        self.casy.push_back(ns / 1_000_000);
+    }
+
+    /// H497: čas (monotónne ms) ďalšieho stlačenia z posledného [`Self::prijmi`] – v poradí udalostí.
+    pub fn cas_stlacenia(&mut self) -> u64 {
+        self.casy.pop_front().unwrap_or_else(crate::ovladanie::teraz_ms)
+    }
+
+    /// H497: o koľko treba slučku prebudiť, aby rozhodla o druhom stlačení; `None` = nič nečaká.
+    pub fn cakat_najviac(&self) -> Option<std::time::Duration> {
+        let teraz = sys::monotonny_ns().max(0) as u64;
+        self.druhe.termin_ns().map(|t| std::time::Duration::from_nanos(t.saturating_sub(teraz) + 1_000_000))
+    }
+
+    /// H497: počty pre riadok `OVLADANIE`.
+    pub fn vezmi_pocty(&mut self) -> crate::ovladanie::cec::Pocty {
+        self.druhe.vezmi_pocty()
     }
 
     /// H27: čakanie tlačidla ovládača TV v jadre od posledného volania (ms).
@@ -1021,7 +1063,11 @@ impl InyVstup {
     pub fn udalost(&mut self, u: &Udalost) -> Option<bool> {
         let novy = match u {
             Udalost::InyZdroj => true,
-            Udalost::ChceMa | Udalost::Tlacidlo(_) | Udalost::Opakovanie(_) | Udalost::TvSpi => false,
+            Udalost::ChceMa
+            | Udalost::Tlacidlo(_)
+            | Udalost::Opakovanie(_)
+            | Udalost::DruheStlacenie(_)
+            | Udalost::TvSpi => false,
             // H382: otázka televízora na aktívny zdroj nemení, čo ukazuje
             Udalost::TvSaPyta => return None,
         };

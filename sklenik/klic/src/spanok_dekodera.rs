@@ -7,15 +7,16 @@
 //!    nežiada udalosť pri každom obnovení displeja (`DRM_IOCTL_WAIT_VBLANK`) – budí sa len na príkaz (budík
 //!    [`budik`] – vlákno príkazov po každom riadku štandardného vstupu), na dekodér alebo raz za
 //!    [`BUDENIE_V_TICHU_MS`] (hlásenie S3, meranie teploty).
-//! 2. **Spánok dekodéra** ([`uspat`]): v pauze po [`SPANOK_PO`] pri meson-vdec (S905X3) sa posledná snímka
+//! 2. **Spánok dekodéra** ([`uspat`]): v pauze po [`SPANOK_PO`] (H497: 10 min) pri meson-vdec (S905X3) sa posledná snímka
 //!    skopíruje do vlastnej snímky v pamäti obrazu (rovina videa ju ukazuje ďalej) a fronta toku sa zastaví
 //!    (`VIDIOC_STREAMOFF` OUTPUT – dokumentácia jadra Linux `dev-decoder.rst`). Ovládač meson-vdec pri zastavení
 //!    bežiacej relácie volá `vdec_poweroff` → `vdec_1_stop` / `vdec_hevc_stop`: izolácia a vypnutie napájania
 //!    obvodu dekodéra (`AO_RTI_GEN_PWR_SLEEP0`), pamäte dekodéra vypnuté (`DOS_MEM_PD_*`) a takt
 //!    `clk_disable_unprepare` (drivers/staging/media/meson/vdec/vdec.c, vdec_1.c, vdec_hevc.c). Pokračovať =
-//!    posun na miesto pauzy (presný – od predošlej kľúčovej snímky, zobrazí sa až od miesta pauzy); rovina videa
-//!    ukazuje kópiu, kým nepríde prvá nová snímka (bez čiernej). **H141 (nález H140 D3):** film zo siete (S3,
-//!    stanica s trvaním) až po [`SPANOK_PO_SIET`] – obnova po spánku musí znova stiahnuť miesto pauzy.
+//!    posun na miesto pauzy (od predošlej kľúčovej snímky; H497: zobrazí a hrá sa od nej, najviac 1 s pred miestom
+//!    pauzy – `crate::pokracovanie`); rovina videa ukazuje kópiu, kým nepríde prvá nová snímka (bez čiernej).
+//!    **H497:** horúcu krabičku uspí skôr – po [`SPANOK_PO_HORUCO`], film zo siete po [`SPANOK_PO_HORUCO_SIET`]
+//!    (H141: obnova po spánku musí znova stiahnuť miesto pauzy).
 //!
 //! Riadky denníka (krátke, raz za pauzu):
 //! ```text
@@ -30,19 +31,25 @@ use std::time::Duration;
 
 /// Ticho slučky: pauza a žiadna činnosť (pauza, posun, snímka z dekodéra) aspoň toľko.
 pub const TICHO_PO: Duration = Duration::from_secs(1);
-/// Spánok dekodéra: pauza bez činnosti aspoň toľko (krátke pauzy – napr. dvojklik OK – dekodér nebudia odznova).
-// A 9. 12.: 10 s namiesto 2 s – krátka pauza (do 10 s) ostane bez spánku a bez posunu pri pokračovaní;
-// tepelne je to jedno (časová konštanta krabičky ~840 s, H133)
-pub const SPANOK_PO: Duration = Duration::from_secs(10);
-/// **H141 (nález H140 D3):** spánok dekodéra pri filme zo siete (S3, stanica s trvaním): pokračovanie po spánku je
-/// presný posun – pri HLS znova stiahne segment s miestom pauzy (sieť, TLS); obraz stojí a zvuk mlčí celý čas obnovy
-/// a bez údajov do 6 s strážca posunu S3 spustí nový plán (nový prehrávač). Preto až po dlhšej pauze; tepelne skoro
-/// to isté (časová konštanta krabičky ~840 s, H133).
-pub const SPANOK_PO_SIET: Duration = Duration::from_secs(60);
+/// Spánok dekodéra: pauza bez činnosti aspoň toľko, zo súboru aj zo siete. **H497 (vlastník 31. 12.: „sekundu čaká a až
+/// potom sa spustí“):** 10 min (bolo 10 s, zo siete 60 s) – pokračovanie po spánku znamená reštart dekodéra
+/// a dekódovanie od kľúčovej snímky; bežná pauza ho už nestojí. Procesor v tichu slučky nerobí viac (4 kolá za
+/// sekundu ako pri spiacom dekodéri), zapnutý ostáva len obvod dekodéra.
+pub const SPANOK_PO: Duration = Duration::from_secs(600);
+/// **H497:** horúca krabička (`crate::pokracovanie::Horuco`) – dekodér zaspí ako predtým: A 9. 12. po 10 s.
+pub const SPANOK_PO_HORUCO: Duration = Duration::from_secs(10);
+/// **H141 (nález H140 D3), H497:** horúca krabička a film zo siete (S3, stanica s trvaním) – až po 60 s: pokračovanie
+/// po spánku pri HLS znova stiahne segment s miestom pauzy (sieť, TLS) a bez údajov do 6 s strážca posunu S3 spustí
+/// nový plán (nový prehrávač).
+pub const SPANOK_PO_HORUCO_SIET: Duration = Duration::from_secs(60);
 
-/// H141: po akom tichu v pauze sa dekodér uspí – súbor [`SPANOK_PO`], film zo siete [`SPANOK_PO_SIET`].
-pub fn spanok_po(siet: bool) -> Duration {
-    if siet { SPANOK_PO_SIET } else { SPANOK_PO }
+/// Po akom tichu v pauze sa dekodér uspí.
+pub fn spanok_po(siet: bool, horuco: bool) -> Duration {
+    match (horuco, siet) {
+        (false, _) => SPANOK_PO,
+        (true, false) => SPANOK_PO_HORUCO,
+        (true, true) => SPANOK_PO_HORUCO_SIET,
+    }
 }
 /// Najdlhšie čakanie slučky v tichu (ms) – hlásenie S3, meranie teploty, lehoty.
 pub const BUDENIE_V_TICHU_MS: u64 = 250;
@@ -71,8 +78,10 @@ pub struct Podmienky {
     pub meson: bool,
     /// Film má trvanie (súbor, S3) – živý prúd sa neuspáva (pokračovanie posunom by preskočilo vysielanie).
     pub posunutelny: bool,
-    /// H141 (nález H140 D3): film zo siete (S3, stanica) – spánok až po [`SPANOK_PO_SIET`].
+    /// H141 (nález H140 D3): film zo siete (S3, stanica) – horúca krabička ho uspí až po [`SPANOK_PO_HORUCO_SIET`].
     pub siet: bool,
+    /// **H497:** krabička je horúca – dekodér zaspí skôr ([`spanok_po`]).
+    pub horuco: bool,
     /// Prvá snímka už bola na obrazovke a hodiny majú čas (miesto pauzy je známe).
     pub obraz_a_cas: bool,
     /// V tejto pauze sa už uspávanie nepodarilo (neskúšať znova každé kolo).
@@ -81,7 +90,7 @@ pub struct Podmienky {
 
 /// Uspať dekodér teraz? `Ok(())` = áno; `Err(dôvod)` = nie (dôvod do denníka, len keď by inak spal).
 pub fn uspat(p: &Podmienky) -> Result<(), &'static str> {
-    let po = spanok_po(p.siet);
+    let po = spanok_po(p.siet, p.horuco);
     if !p.ticho || p.od_cinnosti < po || p.od_snimky < po || p.zlyhalo {
         return Err("caka");
     }
@@ -318,6 +327,7 @@ mod skusky {
             meson: true,
             posunutelny: true,
             siet: false,
+            horuco: false,
             obraz_a_cas: true,
             zlyhalo: false,
         }
@@ -353,21 +363,24 @@ mod skusky {
         assert_eq!(uspat(&Podmienky { obraz_a_cas: false, ..podmienky() }), Err("bez_obrazu"));
     }
 
-    /// H141 (nález H140 D3): film zo siete (S3 HLS) sa uspí až po 60 s ticha – pokračovanie po spánku musí znova
-    /// stiahnuť miesto pauzy (strážca posunu S3 by po 6 s bez údajov spustil nový plán); súbor ostáva 10 s.
+    /// H497: dekodér zaspí až po 10 min pauzy (súbor aj sieť); horúca krabička ho uspí skôr – súbor po 10 s, film zo
+    /// siete po 60 s (H141 – pokračovanie po spánku musí znova stiahnuť miesto pauzy).
     #[test]
-    fn h141_siet_uspi_az_po_minute() {
+    fn h497_dekoder_zaspi_po_10_minutach_horuci_skor() {
         let s = Duration::from_secs;
-        let siet = |po: Duration| Podmienky { siet: true, od_cinnosti: po, od_snimky: po, ..podmienky() };
-        assert_eq!(uspat(&siet(s(11))), Err("caka"), "sieť po 11 s ešte nie");
-        assert_eq!(uspat(&siet(s(59))), Err("caka"));
-        assert_eq!(uspat(&siet(s(60))), Ok(()));
-        assert_eq!(
-            uspat(&Podmienky { od_cinnosti: s(10), od_snimky: s(10), ..podmienky() }),
-            Ok(()),
-            "súbor 10 s"
-        );
-        assert_eq!((spanok_po(true), spanok_po(false)), (SPANOK_PO_SIET, SPANOK_PO));
+        let p = |siet: bool, horuco: bool, po: u64| Podmienky {
+            siet,
+            horuco,
+            od_cinnosti: s(po),
+            od_snimky: s(po),
+            ..podmienky()
+        };
+        for siet in [false, true] {
+            assert_eq!(uspat(&p(siet, false, 599)), Err("caka"), "sieť {siet}");
+            assert_eq!(uspat(&p(siet, false, 600)), Ok(()));
+        }
+        assert_eq!((uspat(&p(false, true, 9)), uspat(&p(false, true, 10))), (Err("caka"), Ok(())));
+        assert_eq!((uspat(&p(true, true, 59)), uspat(&p(true, true, 60))), (Err("caka"), Ok(())));
     }
 
     /// H136: riadky denníka sú krátke, v pevnom tvare a bez medzier v hodnotách.
