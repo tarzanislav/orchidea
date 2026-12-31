@@ -467,6 +467,16 @@
       "odtlacky": "kryptografia/tests/wycheproof/zdroj.json"
     },
     {
+      "meno": "skúšobné vzory NIST ACVP pre SLH-DSA (usnistgov/ACVP-Server, gen-val/json-files) – H500",
+      "trieda": "B",
+      "licencia": "verejná služba NIST (License v README.md repozitára ACVP-Server; dielo zamestnancov NIST bez autorskej ochrany v USA)",
+      "kde": "len skúšky – 3 súbory JSON v kryptografia/tests/acvp/ (≈ 340 kB, výber sady SLH-DSA-SHA2-128s z commitu 3adf0837732eab0f801b387692b2db2166687208; pôvod, zmeny a SHA-256 v zdroj.json, výber zopakuje nastroje/acvp_vyber.py); zahrnuté do skúšok cez include_str!, nie sú v programe",
+      "ucel": "oficiálny rozhodca vlastného podpisu SLH-DSA-SHA2-128s (FIPS 205): tvorba kľúčov, podpis a overenie – len dáta (vstupy a očakávané výsledky), žiadny kód; zdrojový kód servera ACVP sa nečíta",
+      "posudenie_charty": "verejné skúšobné dáta úradu pre normy (NIST) bez vojenského účelu; použité len ako rozhodca správnosti (R13)",
+      "verzia": "commit 3adf0837732eab0f801b387692b2db2166687208 (21. 12. 2026)",
+      "odtlacky": "kryptografia/tests/acvp/zdroj.json"
+    },
+    {
       "meno": "skúšobné vzory TV programu Večernica (tarzanislav/vecernica, 03-data/vektory) – H472, H473 (vzory v2)",
       "trieda": "B",
       "licencia": "Apache-2.0 (projekt Večernica vlastníka ORCHIDEE)",

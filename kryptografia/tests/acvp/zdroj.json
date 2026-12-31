@@ -1,0 +1,20 @@
+{
+  "popis": "Oficiálne skúšobné vzory NIST ACVP pre SLH-DSA (FIPS 205) – malý výber sady SLH-DSA-SHA2-128s pre vlastný podpis (H500, 31. 12. 2026). Len dáta (JSON), žiadny kód.",
+  "repozitar": "https://github.com/usnistgov/ACVP-Server",
+  "commit": "3adf0837732eab0f801b387692b2db2166687208",
+  "datum_commitu": "2026-12-21",
+  "priecinok": "gen-val/json-files",
+  "licencia": "verejná služba NIST (License v README.md repozitára; dielo zamestnancov NIST bez autorskej ochrany v USA)",
+  "autorske_pravo": "Source: National Institute of Standards and Technology (NIST), ACVP-Server. NIST-developed software is expressly provided \"AS IS\".",
+  "zmeny": "31. 12. 2026: vybrané len prípady sady SLH-DSA-SHA2-128s v čistom režime s kontextom a len použité polia; hodnoty sú bez zmeny (vyrobí a overí nastroje/acvp_vyber.py)",
+  "povodne_subory_sha256": {
+    "SLH-DSA-keyGen-FIPS205/internalProjection.json": "37e3005b8c9592ea602157e46eb7d9cd17d95455b9c5fc0c1a1a4726609c8592",
+    "SLH-DSA-sigGen-FIPS205/internalProjection.json": "88ebee9d9aa95a38cd4ecf6c0bb63668782c3af9a931acbcd6364f86e6693347",
+    "SLH-DSA-sigVer-FIPS205/internalProjection.json": "fc63f0985992bad1e68d24a74b3eec2b82199b4a94b06ba7195b61c44ec092d0"
+  },
+  "subory_sha256": {
+    "slh_dsa_sha2_128s_keyGen.json": "6c82218284c91ede87bcf3e82ddc896245e0dd73bf90f6257e82931c151541ec",
+    "slh_dsa_sha2_128s_sigGen.json": "4397248839d0d20a6c1c5df78d1514a2002eb3e775ac642d6cecbe3f033cb6d8",
+    "slh_dsa_sha2_128s_sigVer.json": "2c38dbc0db9d51ba50bfaa0eaa11df319cc1438538a6eed9ae17ff420e86765c"
+  }
+}

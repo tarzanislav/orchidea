@@ -136,6 +136,19 @@ jobs:
             cargo test --locked --release -p orchidea-kryptografia -p orchidea-siet -p sklenik-korene --test wycheproof \
               -- --nocapture | grep '^WYCHEPROOF'
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # H500: dvojitý podpis aktualizácií (ECDSA P-384 a SLH-DSA-SHA2-128s) krížovo s OpenSSL oboma smermi. OpenSSL
+      # na stroji CI je 3.0 a SLH-DSA nevie, preto obraz Pythonu na Debiane 13 (libcrypto 3.5); bez siete, len číta
+      - name: H500 – dvojitý podpis krížovo s OpenSSL (kontajner Debian 13)
+        if: matrix.meno == 'Linux x86-64'
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --locked --release -p orchidea-kryptografia --example dvojpodpis
+          docker pull -q python:3.13-slim-trixie
+          { echo "### Dvojitý podpis (H500) – rozhodca OpenSSL"; echo '```'
+            docker run --rm --network none -v "$PWD:/w:ro" -w /w python:3.13-slim-trixie \
+              python3 -I nastroje/dvojpodpis_rozhodca.py target/release/examples/dvojpodpis
+            echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       # F8: KRESLENIE (snímka NV12 → rámec aplikácie) v skutočnom OpenGL ES – Mesa llvmpipe je nezávislý rozhodca
       # (výrobok knižnice Mesa nelinkuje, funkcie GL dostane od aplikácie). Najprv presne ES 2.0 ako vc4 (RPi 3 B+),
       # potom ES 3.x ako Panfrost (S905X3) – vtedy má „aplikácia“ viazaný aj vlastný VAO.
