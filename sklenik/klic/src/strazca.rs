@@ -472,6 +472,21 @@ impl Regulator {
         self.pred_parkovanim.is_some()
     }
 
+    /// **H497 (V3 kontroly H496):** človek stlačil kláves – čas pokoja sa počíta odznova a zaparkovaná krabička sa
+    /// hneď vráti na úroveň spred zaparkovania (nie až keď ďalší krok nameria prácu – prvé kreslenie potom beží na
+    /// jednom jadre a najnižšom takte). Za rovnakých podmienok ako návrat pri práci
+    /// ([`Self::krok_s_vytazenim`]): teplota známa, mimo núdze a predpoveď pod cieľom. `true` = úroveň sa zmenila.
+    pub fn clovek(&mut self) -> bool {
+        self.necinny_s = 0.0;
+        let (Some(p), Some(t)) = (self.pred_parkovanim, self.posledna) else { return false };
+        if self.nudza() || t + self.sklon.max(0.0) * HORIZONT_S >= self.profil.ciel {
+            return false;
+        }
+        self.pred_parkovanim = None;
+        self.nastav(p.min(self.urovne.len() - 1));
+        true
+    }
+
     /// R126: pri horúcom okolí sa aj nečinnosť šetrí – každý watt navyše zostáva v doske (poučenie z vrtov
     /// a Venuše: keď je okolie horúce, jediná páka je vlastný ohrev). V nečinnosti strážca klesne na úspornú
     /// úroveň (najviac polovičný príkon); keď príde práca, zvyšuje ako obvykle.

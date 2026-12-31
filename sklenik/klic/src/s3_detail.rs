@@ -12,7 +12,7 @@
 //!   [`CERSTVY_DETAIL`] sa zo servera po OK znova nepýta;
 //! - **detail vopred:** po [`POKOJ_VOPRED`] bez klávesu na karte domova či knižnice (ako náhľad menu H96) vypýta
 //!   vlákno S3 detail zameranej karty do [`PamatDetailov`] (LRU, [`NAJVIAC_DETAILOV`]); to isté id najskôr po
-//!   [`VOPRED_ZNOVA`]. Riadok `S3: detail vopred (id skryté) · X ms`;
+//!   [`VOPRED_ZNOVA`], rôzne najviac jeden za [`VOPRED_ROZOSTUP`] (H497). Riadok `S3: detail vopred (id skryté) · X ms`;
 //! - **plagát z RAM:** najširší plagát toho istého obrázka z RAM služby plagátov (karta knižnice či domova,
 //!   `plagaty::plagat_z_ram`) ide do detailu hneď (kreslič ho zväčší); ostrejší v šírke detailu sa stiahne na
 //!   pozadí a nahradí ho;
@@ -30,8 +30,11 @@ use std::time::{Duration, Instant};
 use lyra_s3::{DetailPolozky, SuhrnPolozky};
 use orchidea_tv::navigacia::Obdlznik;
 
-/// Pokoj (bez klávesu) na karte, po ktorom sa vypýta detail vopred – ako náhľad menu H96.
-pub const POKOJ_VOPRED: Duration = Duration::from_millis(300);
+/// Pokoj (bez klávesu) na karte, po ktorom sa vypýta detail vopred. **H497 (S4 kontroly H496):** 750 ms (bolo
+/// 300 ms) – pomalý beh cez plagáty (krok za 0,3 až 0,7 s) predtým vypýtal zo servera detail každého z nich.
+pub const POKOJ_VOPRED: Duration = Duration::from_millis(750);
+/// **H497:** najkratší čas medzi dvoma žiadosťami vopred – aj pri zastavení na každom plagáte najviac jedna za 2 s.
+pub const VOPRED_ROZOSTUP: Duration = Duration::from_secs(2);
 /// Najviac detailov v RAM (detail ≈ 5–50 kB – herci, verzie so stopami).
 pub const NAJVIAC_DETAILOV: usize = 16;
 /// Najviac súhrnov kariet v RAM (≈ 0,5 kB; knižnica vlastníka ≈ 1000 titulov a domov).
@@ -250,6 +253,12 @@ pub struct ZiadostiVopred {
 }
 
 impl ZiadostiVopred {
+    /// **H497:** kedy sa smie vypýtať detail karty zameranej `teraz` – po pokoji a rozostupe od poslednej žiadosti.
+    pub fn termin(&self, teraz: Instant) -> Instant {
+        let po_pokoji = teraz + POKOJ_VOPRED;
+        self.v.front().map_or(po_pokoji, |(_, t)| po_pokoji.max(*t + VOPRED_ROZOSTUP))
+    }
+
     /// Smie sa `id` vypýtať vopred (naposledy pred viac ako [`VOPRED_ZNOVA`] alebo nikdy)? Ak áno, zapamätá si ho.
     pub fn smie(&mut self, id: &str, teraz: Instant) -> bool {
         if self.v.iter().any(|(x, t)| x == id && teraz.saturating_duration_since(*t) < VOPRED_ZNOVA) {
@@ -282,6 +291,8 @@ pub struct DetailHned {
     pub plagat_z_ram: PlagatZRam,
     /// verzia obrazovky pred práve spracúvaným klávesom (H62: OK obraz na televízore nezmenil – do zásobníka s ním)
     pub verzia_pred_klucom: Option<u64>,
+    /// **H497:** detail na ceste zo servera – ďalšie OK ho nepýta znova
+    pub ziadany: crate::s3::ovladanie::ZiadanyDetail,
 }
 
 impl Default for DetailHned {
@@ -296,6 +307,7 @@ impl Default for DetailHned {
             ostry_plagat: None,
             plagat_z_ram: crate::plagaty::plagat_z_ram,
             verzia_pred_klucom: None,
+            ziadany: Default::default(),
         }
     }
 }

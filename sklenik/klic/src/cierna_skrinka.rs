@@ -834,6 +834,8 @@ const DOLEZITE: &[&str] = &[
     "SIET_POPIS",
     // H458: kláves pri otvorenom hľadaní (IPTV, Kinovňa) nad 300 ms – rozpis času (bez textu hľadania)
     "HLADANIE_KLAVES_POMALY",
+    // H497: ovládanie – počty stlačení a odozva raz za 10 min, len keď sa stláčalo (bez klávesov a názvov)
+    "OVLADANIE cast=",
     // H431 K0 (B): sonda sťahovania z Kinovne (sonda_k0=ano) – mená polí a čísla, bez adries, id a názvov
     "S3_K0",
     // H464: sonda archívu IPTV (iptv_sonda=ano) – stopy, jazyky, dni archívu, stavy HTTP; bez adries a mien

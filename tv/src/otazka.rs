@@ -51,6 +51,9 @@ pub struct Otazka {
     pub priebeh: Option<u16>,
     tlacidla: Vec<String>,
     zamerane: usize,
+    /// **H497:** odpoveď je odoslaná a čaká sa na hostiteľa – vybraté tlačidlo (`None` = Späť) sa kreslí stlačené,
+    /// ostatné stlmené
+    odoslane: Option<Option<usize>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,11 +81,26 @@ impl Otazka {
         let mut tlacidla = tlacidla;
         tlacidla.truncate(NAJVIAC_POD_SEBOU);
         let zamerane = zamerane.min(tlacidla.len().saturating_sub(1));
-        Otazka { stupnica: st, nadpis, text, priebeh: None, tlacidla, zamerane }
+        Otazka { stupnica: st, nadpis, text, priebeh: None, tlacidla, zamerane, odoslane: None }
     }
 
     pub fn zamerane(&self) -> usize {
         self.zamerane
+    }
+
+    /// **H497 (vlastník 31. 12.: „keď som vyvolal menu na vypnutie, dvakrát kliknúť“):** odpoveď odoslaná – panel to
+    /// hneď ukáže (`tlacidlo` stlačené s „…“, ostatné stlmené); `None` = Späť. Zruší ju [`Self::nastav_tlacidla`]
+    /// (nový stav od hostiteľa) alebo [`Self::zrus_odoslane`].
+    pub fn odosli(&mut self, tlacidlo: Option<usize>) {
+        self.odoslane = Some(tlacidlo);
+    }
+
+    pub fn zrus_odoslane(&mut self) {
+        self.odoslane = None;
+    }
+
+    pub fn odoslane(&self) -> bool {
+        self.odoslane.is_some()
     }
 
     pub fn tlacidla(&self) -> &[String] {
@@ -97,6 +115,7 @@ impl Otazka {
             self.zamerane = zamerane.min(tlacidla.len().saturating_sub(1));
         }
         self.tlacidla = tlacidla;
+        self.odoslane = None;
     }
 
     /// Kláves ovládača. **H455 (posudok Fable 25. 12. – pohyb dookola):** ▶ ▼ z posledného tlačidla idú na prvé,
@@ -243,12 +262,19 @@ impl Otazka {
             }
         }
         for (i, (o, text)) in ro.tlacidla.iter().zip(&self.tlacidla).enumerate() {
-            let farba =
-                if i == self.zamerane { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+            // H497: po odoslaní odpovede je vybraté tlačidlo plné s „…“, ostatné splynú s panelom a rámik zmizne
+            let stlacene = self.odoslane.map(|x| x == Some(i));
+            let (farba, pismo) = match stlacene {
+                Some(true) => (t.akcent_stlaceny, t.akcent_text),
+                Some(false) => (t.plocha, t.text_vypnuty),
+                None if i == self.zamerane => (zmiesaj(t.plocha_vyssia, t.akcent, 70), t.text),
+                None => (t.plocha_vyssia, t.text),
+            };
             k.obdlznik(o.x, o.y, o.w, o.h, r(12.0), farba);
-            let text = skrat(&k, text, o.w - r(24.0), st.text);
-            k.text_v_strede(&text, o.x, o.w, zakladna_v_strede(o.y, o.h, st.text), st.text, t.text);
-            if i == self.zamerane {
+            let text = if stlacene == Some(true) { format!("{text} …") } else { text.clone() };
+            let text = skrat(&k, &text, o.w - r(24.0), st.text);
+            k.text_v_strede(&text, o.x, o.w, zakladna_v_strede(o.y, o.h, st.text), st.text, pismo);
+            if i == self.zamerane && stlacene.is_none() {
                 prvky_tv::zameranie(&mut k, t, o.x, o.y, o.w, o.h, r(12.0));
             }
         }
@@ -374,6 +400,31 @@ mod skusky {
         // z ponuky na „Reštartujem…“ bez tlačidiel (ten istý panel)
         o.nastav_tlacidla(Vec::new(), 0);
         assert!(o.tlacidla().is_empty() && o.kluc(Kluc::Ok) == Volba::Nic);
+    }
+
+    /// **H497:** odoslaná odpoveď zmení obraz hneď (stlačené tlačidlo, bez rámika) a nový stav hostiteľa ju zruší.
+    #[test]
+    fn h497_odoslana_odpoved_je_vidiet() {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::VSETKY[0]));
+        let v = Vzhlad {
+            tema: &orchidea_vzhlad::tema::NOC,
+            pozadie: PozadieDomova::Farebne,
+            jazyk: crate::texty::Jazyk::Sk,
+        };
+        let mut o = otazka(st, 2);
+        let pred = o.kresli(&v, 0.5).p.body;
+        o.odosli(Some(0));
+        assert!(o.odoslane());
+        let stlacene = o.kresli(&v, 0.5).p.body;
+        let zmenenych = pred.iter().zip(&stlacene).filter(|(a, b)| a != b).count();
+        assert!(zmenenych > 1000, "{zmenenych}");
+        o.odosli(None);
+        assert_ne!(o.kresli(&v, 0.5).p.body, stlacene, "Späť – žiadne tlačidlo stlačené");
+        o.zrus_odoslane();
+        assert_eq!(o.kresli(&v, 0.5).p.body, pred);
+        o.odosli(Some(1));
+        o.nastav_tlacidla(vec!["A".into(), "B".into()], 0);
+        assert!(!o.odoslane());
     }
 
     /// ◀ ▶ menia zameranie dookola (H455), OK vyberie zamerané, Späť a Domov vrátia Spat.

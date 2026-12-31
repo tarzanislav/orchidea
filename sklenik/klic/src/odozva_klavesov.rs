@@ -164,6 +164,10 @@ impl SledovanieOdozvy {
         self.obrazov += 1;
         let ms = |a: std::time::Instant, b: std::time::Instant| b.saturating_duration_since(a).as_millis();
         let spolu = ms(prijaty, koniec);
+        // H497: do súhrnu OVLADANIE (kláves, ktorý čakal na údaje zo siete, nie je odozva kreslenia)
+        if udaje.is_none() {
+            crate::ovladanie::brana::odozva(ms(prijaty, vybrany), spolu);
+        }
         (spolu > POMALA_ODOZVA_MS || self.obrazov.is_multiple_of(KAZDY_ODOZVY)).then(|| {
             let mut r = format!(
                 "TV vstup ({obrazovka}): kláves → obraz {spolu} ms (čítanie {} ms, kreslenie {} ms, prenos {} ms)",

@@ -160,6 +160,7 @@ use crate::sys;
 /// **H394, H440:** plagát Kinovne na Domove TV – detail titulu a hneď prehrávanie (`RelaciaS3::prehraj_z_domova_tv`).
 mod domov_tv;
 mod kniznica_vlakna;
+pub(crate) mod ovladanie; // H497: detail raz, stopa obrazovky
 /// **H478:** Predchádzajúci diel v prehrávači – z pamäte detailu seriálu, bez požiadavky na server.
 mod predosly_diel;
 /// **H384:** prevzatie súkromných údajov z obrazu pre používateľa (označenia S3 a krajiny z 1. oddielu).
@@ -12305,6 +12306,7 @@ impl RelaciaS3 {
                 self.kreslic.get_or_insert(k);
             }
         }
+        ovladanie::otvara(&o);
         let stara = std::mem::replace(&mut self.obrazovka, o);
         if !matches!(stara, ObrazovkaS3::Ziadna) {
             self.spat.push(stara);
@@ -13988,6 +13990,7 @@ impl RelaciaS3 {
                         if nad_obrazovkou && (self.novy_detail || !na_detaile) =>
                     {
                         self.novy_detail = false;
+                        self.koniec_nacitania();
                         let detail = Box::new(orchidea_tv::s3::DetailS3::novy(*d, self.stupnica));
                         self.otvor(ObrazovkaS3::Detail(detail), &mut v);
                     }
@@ -14521,6 +14524,9 @@ impl RelaciaS3 {
                 }
                 if operacia == "detail" {
                     self.novy_detail = false;
+                    if self.koniec_nacitania() {
+                        v.krok = KrokS3::Kresli;
+                    }
                 }
                 match &mut self.obrazovka {
                     ObrazovkaS3::Parovanie(o) => {
@@ -14568,7 +14574,8 @@ impl RelaciaS3 {
         };
         let Some((d, zdroj, cerstvy)) = z_pamate.filter(|_| nad) else {
             self.novy_detail = true;
-            v.prikazy.push(PrikazS3::Polozka(id));
+            self.vypytaj_detail(id, v);
+            self.ukaz_nacitanie(v);
             return;
         };
         let mut detail = Box::new(orchidea_tv::s3::DetailS3::novy(d, self.stupnica));
@@ -14586,7 +14593,7 @@ impl RelaciaS3 {
         if !cerstvy {
             self.detail_hned.doplnenie.retain(|x| *x != id);
             self.detail_hned.doplnenie.push(id.clone());
-            v.prikazy.push(PrikazS3::Polozka(id.clone()));
+            self.vypytaj_detail(id.clone(), v);
         }
         self.detail_hned.meranie = Some(MeranieDetailu::nove(&id, zdroj, cerstvy, plagat));
     }
@@ -14636,7 +14643,7 @@ impl RelaciaS3 {
     /// **H117:** naplánuje detail vopred zameranej karty po pokoji ([`crate::s3_detail::POKOJ_VOPRED`]); karta bez
     /// zmeny – termín ostáva (obrázky ho neposúvajú); detail v pamäti (mladší ako `VOPRED_ZNOVA`) – nič.
     fn naplanuj_vopred(&mut self, po_klavese: bool) {
-        use crate::s3_detail::{POKOJ_VOPRED, VOPRED_ZNOVA, zamkni};
+        use crate::s3_detail::{VOPRED_ZNOVA, zamkni};
         let Some(id) = self.zamerana_karta() else {
             self.detail_hned.vopred = None;
             return;
@@ -14648,7 +14655,10 @@ impl RelaciaS3 {
         }
         match &self.detail_hned.vopred {
             Some((x, _)) if *x == id && !po_klavese => {}
-            _ => self.detail_hned.vopred = Some((id, Instant::now() + POKOJ_VOPRED)),
+            _ => {
+                let t = self.detail_hned.ziadosti_vopred.termin(Instant::now());
+                self.detail_hned.vopred = Some((id, t));
+            }
         }
     }
 
@@ -14680,6 +14690,7 @@ impl RelaciaS3 {
             p.suhrny.vloz(&d.suhrn);
         }
         let id = d.suhrn.id.clone();
+        self.detail_hned.ziadany.prisiel(&id);
         let Some(i) = self.detail_hned.doplnenie.iter().position(|x| *x == id) else { return Some(d) };
         self.detail_hned.doplnenie.remove(i);
         let ms = self.detail_hned.meranie.as_ref().filter(|m| m.id == id).map(|m| m.od.elapsed().as_millis());

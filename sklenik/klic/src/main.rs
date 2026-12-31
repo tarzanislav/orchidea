@@ -313,6 +313,10 @@ mod tempo;
 // A8: diaľkový ovládač – tlačidlá CEC a IR (kódy KEY_*) pre Domov a prehrávač
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod ovladac;
+// H497: ovládanie krabičky – stlačenia z prijímača IR a CEC, výkon a budík pri stlačení, súhrn OVLADANIE
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+mod ovladanie;
 // A6: prehrávač filmu – obraz na KMS bez kopírovania (dmabuf z dekodéra V4L2), samostatný proces `klic --prehraj`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prehravac;
