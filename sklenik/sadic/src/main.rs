@@ -38,6 +38,8 @@ mod hybrid_karta;
 mod iso;
 /// H339: kľúč u používateľa – adresa servera S3 a obec pre počasie (`POLOHA.TXT`) z okna „Zápis karty“.
 #[cfg_attr(not(windows), allow(dead_code))]
+mod kluc_hlaseni;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod kluc_pouzivatela;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod kontrola;
@@ -1065,8 +1067,10 @@ mod platforma {
         if zariadenie.info != d {
             return Err(Chyba(2, "disk sa medzitým zmenil (vymenená karta?) – nič sa nezapísalo".into()));
         }
-        if let Ok(mut g) = ZACHOVANIE.lock() {
-            *g = None;
+        for g in [&ZACHOVANIE, &KLUC_HLASENI] {
+            if let Ok(mut g) = g.lock() {
+                *g = None;
+            }
         }
         // H263: Zachovať nastavenia – údaje 2. oddielu starej karty na PC skôr, než sa čokoľvek zmení (aj pred
         // zrušením tabuľky oddielov); nestačí miesto alebo sa nedajú prečítať → nič sa nezačne
@@ -1083,6 +1087,23 @@ mod platforma {
             )?
         } else {
             None
+        };
+        let aj_sklenik = u.nastavenie.meno.is_none() && u.nastavenie.wifi.is_none();
+        // H499: kľúč hlásení krabičky – zo starej karty alebo nový (karta pre používateľa); na počítači je skôr ako na
+        // karte. Zápis obrazu (H390) nechá na počítači len obraz – kľúč si vytvorí krabička.
+        let kluc_hlaseni = if u.zapisovat && orchidea && !presne {
+            crate::kluc_hlaseni::pre_zapis(
+                zaloha.as_ref().map(|z| &z.0),
+                aj_sklenik,
+                nastavenie.pouzivatel,
+                crate::kluc_hlaseni::priecinok_na_pc().as_deref(),
+                || {
+                    let mut n = [0u8; sklenik_korene::hlasenia::kluc::NAHODA_B];
+                    windows::nahodne(&mut n).ok().map(|()| n)
+                },
+            )
+        } else {
+            Default::default()
         };
         let mut zvysok = || -> Vysledok<String> {
             // H371: kľúč sa pripraví sám (zväzky, atribúty, rozloženie MBR/GPT, začiatok a koniec disku) – až po
@@ -1179,6 +1200,7 @@ mod platforma {
                         &zdroj_druheho,
                         domov.as_ref(),
                         zaloha.as_ref().map(|z| &z.0),
+                        &kluc_hlaseni,
                         priebeh,
                     )
                 }) {
@@ -1207,7 +1229,6 @@ mod platforma {
                 && skutocny == ocakavany
                 && chyba_druheho.is_none()
             {
-                let aj_sklenik = u.nastavenie.meno.is_none() && u.nastavenie.wifi.is_none();
                 let mut p = DiskPrudom { d: &mut zariadenie, poz: 0 };
                 let r = crate::zachovaj::vrat_prvy(
                     &mut p,
@@ -1284,6 +1305,8 @@ mod platforma {
 
     /// H263: posledné zachovanie údajov karty (riadok pre okno a výstup; bez mien súborov).
     pub static ZACHOVANIE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    /// H499: čo sa stalo s kľúčom hlásení krabičky (veta bez kľúča) – [`crate::kluc_hlaseni`].
+    pub static KLUC_HLASENI: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
     /// **H263 – kroky 1 a 2 „Zachovať nastavenia“:** na karte je náš 2. oddiel → zoznam, kontrola miesta na PC a na
     /// novej karte, záloha na PC (overená odtlačkom). Karta bez 2. oddielu → nedokončená záloha toho istého disku
@@ -1453,20 +1476,28 @@ mod platforma {
         obraz: &std::path::Path,
         domov: Option<&crate::domov_karta::DomovZPc>,
         zaloha: Option<&crate::zachovaj::Zaloha>,
+        kluc: &crate::kluc_hlaseni::NaKartu,
         priebeh: &mut dyn FnMut(Faza, u64, u64),
     ) -> (String, String, Option<String>, Option<usize>) {
         use crate::domov_karta as dk;
         use sklenik_korene::oddiel;
+        let ohlas_kluc = |zapisane: bool| {
+            if let Ok(mut g) = KLUC_HLASENI.lock() {
+                *g = kluc.veta(zapisane);
+            }
+        };
         if zariadenie.sektor != 512 {
             let t = format!("druhý oddiel nie – sektor {} B", zariadenie.sektor);
             let r = dk::riadok_zapisu_obrazu(domov, Err(t.as_str()), None);
             let c = (zip::zdroj_druheho(obraz).0 > 0 || zaloha.is_some()).then(|| t.clone());
+            ohlas_kluc(false);
             return (t, r, c, None);
         }
-        let (dalsie, chyba_domova) = match dk::subory_pre_obraz(domov) {
+        let (mut dalsie, chyba_domova) = match dk::subory_pre_obraz(domov) {
             Ok(v) => (v, None),
             Err(e) => (Vec::new(), Some(e)),
         };
+        dalsie.extend(kluc.subor());
         let cislo = oddiely::teraz() as u32;
         let mut p = DiskPrudom { d: zariadenie, poz: 0 };
         let v = zip::druhy_oddiel_s_hybridom(
@@ -1480,6 +1511,10 @@ mod platforma {
             &mut |h, n| priebeh(Faza::Kopirovanie, h, n),
             &mut |p| p.d.dokonci(),
         );
+        if let Some((_, tajny)) = dalsie.iter_mut().find(|s| crate::kluc_hlaseni::je_kluc(&s.0)) {
+            sklenik_korene::hlasenia::kluc::vymaz_text(tajny);
+        }
+        ohlas_kluc(matches!(v.dalsie, Some(Ok(_))));
         // H182 (H188 D3): chyba, pre ktorú karta nie je hotová, a či je S2 na karte – pred rozobratím výsledku
         let (chyba, z_obrazu, s2) = (v.chyba(), v.z_obrazu, v.s2);
         let vratenych = v.zachovane.as_ref().and_then(|r| r.as_ref().ok().copied());
@@ -1636,8 +1671,10 @@ mod platforma {
         if let Some(t) = DRUHY_ODDIEL.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat) {
             println!("{t}");
         }
-        if let Some(t) = ZACHOVANIE.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat) {
-            println!("{t}");
+        for g in [&ZACHOVANIE, &KLUC_HLASENI] {
+            if let Some(t) = g.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat) {
+                println!("{t}");
+            }
         }
         let nastavenia = NASTAVENIA_KARTY.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat);
         if let Some(t) = &nastavenia {
