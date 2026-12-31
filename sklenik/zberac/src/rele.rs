@@ -332,7 +332,16 @@ mod skusky {
 
     fn sprava(k: &KlucKrabicky, n: u64) -> (String, String) {
         let s: [u8; 16] = std::array::from_fn(|i| (n >> (8 * (i % 8))) as u8 ^ i as u8);
-        (T.to_string(), k.zasifruj(&s, n, &format!("hlasenie=1\ndruh=suhrn\ncislo={n}\n")).unwrap())
+        (
+            T.to_string(),
+            k.zasifruj(
+                &s,
+                n,
+                &(hl::hlavicka(hl::Druh::Suhrn, "a1b2c3d4", k.pseudonym(), "2026-12-31 12:00:00")
+                    + &format!("cislo={n}\n")),
+            )
+            .unwrap(),
+        )
     }
 
     /// **H501:** zápis krabičky sám a raz; čítanie 100 + 100 + 7 riadkov v jednom kole, ďalšie kolo len nové; správy
@@ -379,6 +388,47 @@ mod skusky {
 
     fn napodobnene_cas() -> u64 {
         super::napodobnene_rele::CAS
+    }
+
+    /// **H501 – skutočné relé spustené na tomto počítači** (nikdy živá služba): zápis → odoslanie → čítanie →
+    /// dešifrovanie. Len keď je `ORCHIDEA_RELE_MIESTNE=127.0.0.1:<port>`; kľúče relé sú skúšobné `[1; 32]` a `[2; 32]`.
+    #[test]
+    #[ignore = "potrebuje miestne spustené relé (ORCHIDEA_RELE_MIESTNE)"]
+    fn h501_skutocne_rele_miestne() {
+        let adresa: std::net::SocketAddr = std::env::var("ORCHIDEA_RELE_MIESTNE").unwrap().parse().unwrap();
+        assert!(adresa.ip().is_loopback(), "len tento počítač");
+        struct Most(std::net::SocketAddr);
+        impl Volanie for Most {
+            fn volaj(&mut self, m: Metoda, a: &str, k: &KlucVolania, t: &str) -> Option<(u16, String)> {
+                let cesta = a.strip_prefix("https://rele.example.org/").unwrap();
+                volaj_http(m, &format!("http://{}/{cesta}", self.0), k, t, None)
+            }
+        }
+        let (d, koren, _, kl) = pocitac("skutocne");
+        let mut v = Most(adresa);
+        let r = Rele2::nove("https://rele.example.org", T).unwrap();
+        let mut posli =
+            |telo: &str| v.volaj(Metoda::Post, &r.odoslanie(), &kl.volanie_rele(), telo).unwrap().0;
+        assert_eq!(posli(&sprava(&kl, 1).1), 404, "nezapísaná krabička");
+        assert!(prikaz_zapisu(&mut Most(adresa), &koren).unwrap().contains("(1), teraz pribudlo 1"));
+        for n in 1..=5 {
+            assert_eq!(posli(&sprava(&kl, n).1), 200, "{n}");
+        }
+        assert_eq!(posli(&sprava(&kl, 5).1), 200, "opakovanie");
+        assert_eq!(
+            posli(&kl.zasifruj(&[3; 16], 6, &"x".repeat(hl::NAJVIAC_TEXT_B)).unwrap()),
+            200,
+            "najdlhšia"
+        );
+        assert_eq!(posli(&kluc(2).zasifruj(&[3; 16], 6, &"x".repeat(80)).unwrap()), 403);
+        assert_eq!(posli("smeti"), 400);
+        assert_eq!(posli(&format!("{}{}", sprava(&kl, 7).1, "A".repeat(4096))), 413);
+        println!("najkratší text: stav {}", posli(&kl.zasifruj(&[4; 16], 8, ".").unwrap()));
+        let k = Klient::default().kolo(&mut Most(adresa), &koren);
+        assert!(k.problemy.is_empty() && k.ulozene.nove >= 6, "{k:?}");
+        let c = crate::hlasenia::kolo_pc(&koren).unwrap();
+        assert_eq!((c.nove, c.smeti, c.nizsie.len()), (k.ulozene.nove, 0, 0), "{c:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// **H501:** presne 100 riadkov – ešte jedna otázka a koniec; chyba uprostred stránok – prečítané ostane, ďalšie

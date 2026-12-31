@@ -1,4 +1,4 @@
-# Hlásenia chýb a meranie z krabičky u používateľa (H360, tvar OH2 – H499)
+# Hlásenia chýb a meranie z krabičky u používateľa (H360, tvar OH2 – H499, vlastné relé – H501)
 
 Krabička s obrazom **u používateľa** (`rezim=pouzivatel`, H340 – napr. kľúč pre rodinu kamaráta, mimo LAN vlastníka,
 bez zberača) posiela vlastníkovi **šifrované** technické údaje o poruchách – **len keď súhlas dal človek na
@@ -38,28 +38,34 @@ krabičke** (H364: otázka pri prvom štarte alebo Nastavenia → Hlásenia chý
 Pri štarte je v denníku riadok `HLASENIA_SUHLAS zapisovac=ano|nie|- na_krabicke=ano|nie|- otazka=ano|nie (H364)`.
 32-bitové dosky (bez Domova) sa nepýtajú a neposielajú nič.
 
-Kód: `sklenik/korene/src/hlasenia.rs` (texty, relé, server) a `sklenik/korene/src/hlasenia/` (`oh2.rs` – tvar správy,
+Kód: `sklenik/korene/src/hlasenia.rs` (texty, rozbor odpovedí) a `sklenik/korene/src/hlasenia/` (`rele.rs` – vlastné relé,
+`surove.rs` – ukladanie a ochrana pred zahltením, `oh2.rs` – tvar správy,
 `kluc.rs` – kľúč krabičky, `kluce_pc.rs` – kľúče na PC, `pc.rs` – čítanie na PC, `oh1.rs` – staré správy, len čítanie),
-`sklenik/klic/src/hlasenia_von.rs` (krabička), `sklenik/klic/src/hlasenia_von/kluc.rs` (kľúč a číslo správy na karte),
+`sklenik/klic/src/hlasenia_von.rs` (krabička), `sklenik/klic/src/hlasenia_von/kluc.rs` (kľúč a číslo správy na karte), `…/cesty.rs` (relé a záložná cesta),
 `sklenik/sadic/src/kluc_hlaseni.rs` (Zapisovač), `sklenik/klic/src/cierna_skrinka.rs` (počítadlá a podrobné meranie – H357), `sklenik/zberac/src/hlasenia.rs`
-(server, PC a `--kluc-krabicky`), `sklenik/korene/src/kanal.rs` (nastavenia na diaľku).
+(server, PC a `--kluc-krabicky`), `sklenik/zberac/src/rele.rs` (relé na PC), `sklenik/korene/src/kanal.rs` (nastavenia na diaľku).
 
 ## Tok správ
 
 ```text
-krabička ──HTTPS POST──▶ relé ntfy.sh/<téma> ◀──HTTPS GET poll (15 min)── server zberača 07 ──synchronizácia──▶ PC
- zašifruje (K)            vidí šifru a IP          ukladá zašifrované (_externe)                     prečíta (K)
+hlavná   krabička ──POST──▶ vlastné relé https://<relé>/<téma2> ◀──GET (15 min)── PC vlastníka ── prečíta (K)
+záložná  krabička ──POST──▶ ntfy.sh/<téma> ◀──GET (15 min)── server zberača 07 ──synchronizácia──▶ PC ── prečíta (K)
 ```
+
+Na obe cesty ide **ten istý riadok OH2** – relé aj server vidia len šifru. Bez nastaveného relé ide všetko záložnou
+cestou ako predtým.
 
 Všetko ide **len odchádzajúcim spojením** (domácnosť vlastníka nemá verejnú IP ani otvorené porty).
 
-1. **Krabička** zostaví text, zašifruje ho a pošle `POST https://ntfy.sh/<téma>` (overený TLS – autority Mozilla,
+1. **Krabička** zostaví text, zašifruje ho a pošle najprv na vlastné relé (ak ho má na karte), inak alebo pri neúspechu
+   `POST https://ntfy.sh/<téma>` (overený TLS – autority Mozilla,
    pole `X-Firebase: no`). Správa ≤ 4 096 B. Bez siete čaká vo fronte v pamäti (najviac 24), ďalší pokus najskôr
    o 5 min. Vo fronte je text; riadok OH2 vznikne tesne pred prvým pokusom a pri opakovaní ide presne ten istý.
 2. **Relé** (ntfy.sh, bez účtu) drží správy ~12 h.
 3. **Server zberača (07)** raz za 15 min stiahne nové (`GET …/<téma>/json?poll=1&since=<posledné id>`) a uloží ich
    **zašifrované** do `MERANIA/_externe/RRRR-MM/<pseudonym>/SIFRA_RRRR-MM-DD.txt` (riadok `<id> <čas> <správa>`,
-   len pripisuje). Nič nedešifruje – kľúče nemá, kontroluje len tvar. Najviac 200 správ za deň; smeti bez tvaru hlásenia zahodí.
+   len pripisuje). Nič nedešifruje – kľúče nemá, kontroluje len tvar. Stropy pozri
+   [Zahltenie](#zahltenie); smeti bez tvaru hlásenia zahodí.
 4. **Synchronizácia** prenesie `SIFRA_…` na PC do `ZBER_MERANI\_externe\…` ako ostatné merania (v `ZBER_MERANI` sa
    nič nemaže). Dešifrované súbory a stavové súbory sa nesynchronizujú (nikdy na server).
 5. **PC zberač** raz za 5 min prečíta nové riadky do čitateľných
@@ -72,6 +78,67 @@ Všetko ide **len odchádzajúcim spojením** (domácnosť vlastníka nemá vere
    | tá istá správa prijatá znova (rovnaká značka) | ticho sa vynechá |
    | nižšie číslo s inou značkou | uloží sa s poznámkou, do `_prehlad.txt` jeden riadok – nie je to poplach |
    | nesedí značka alebo tvar | zahodí sa a ráta |
+
+## Vlastné relé – hlavná cesta (H501)
+
+**Adresa relé nie je v kóde, v obraze ani v repozitári** – je len na PC vlastníka a na kartách.
+
+### Na PC vlastníka
+
+| Súbor v `KLUCE` | Čo v ňom je | Tajné |
+|---|---|---|
+| `rele.txt` | `adresa=https://<relé>` a `tema=…`; keď téma chýba, zberač ju vytvorí a doplní | nie |
+| `rele-citaci.txt` | čítací kľúč relé (43 znakov) | **áno** |
+| `rele-registracny.txt` | registračný kľúč relé (43 znakov) | **áno** |
+| `rele-zapisane.txt` | ktoré krabičky sú už zapísané (vedie zberač) | nie |
+
+Zberač na PC (nie server 07) krátko po štarte a potom raz za 15 min:
+1. **zapíše na relé nové krabičky** z `KLUCE\krabicky` – pseudonym, odtlačok kľúča pre relé a tému. Hneď sa to dá príkazom
+   `orchidea-zberac --rele-zapis` (odpoveď je jedna veta). Výmenu kľúča krabičky zberač nikdy nežiada sám;
+2. **prečíta nové správy** do `RELE_RRRR-MM-DD.txt` vedľa `SIFRA_…` (na server sa neprenášajú). Posledné id zapíše až po
+   uložení. Tá istá správa z oboch ciest je v `HLASENIA_…` raz.
+
+Keď relé odpovie 429 (minutý denný limit účtu) alebo 404 (nesedí kľúč či adresa), zberač to napíše raz do okna.
+
+### Na karte
+
+`SKLENIK.TXT`: `hlasenia_rele2=https://<relé>` a `hlasenia_tema2=<téma>`. Zapisovač ich doplní z `KLUCE\rele.txt` na každú
+kartu pre používateľa, aj pri „Zachovať nastavenia“; bez toho súboru kartu nemení. Platia len spolu a len keď sú obe
+platné (https, bez cesty a portu, nie `ntfy.sh`; téma 24–64 znakov). Na diaľku sa nemenia. Do kariet, ktoré Zapisovač
+nezapisoval, sa dajú dopísať ručne.
+
+### Čo robí krabička podľa odpovede
+
+| Odpoveď relé | Krabička |
+|---|---|
+| 200 | hotovo |
+| 400, 403, 413 | túto správu na relé už neposiela, pošle ju záložnou cestou a pokračuje ďalšou |
+| 404, 503, iný stav, presmerovanie, bez spojenia | záložná cesta hneď; relé skúsi s ďalšou správou najskôr o hodinu |
+| 429 | to isté, čaká podľa `Retry-After` (1 min až 24 h) |
+
+Kľúč pre relé (`Authorization`) ide **len na relé**, nikdy na `ntfy.sh` ani za presmerovaním. Keď nejde relé ani záložná
+cesta pre chýbajúce spojenie, je bez siete krabička – relé sa neodkladá. Správa, ktorú relé odmietlo a záložná cesta práve
+nejde, počká hodinu na konci frontu a ostatné nezdrží.
+
+Do denníka a čiernej skrinky ide len zmena cesty: `HLASENIA_CESTA cesta=rele|zaloha|ziadna rele_stav=… rele=N zaloha=N
+odmietnute=N (H360)`.
+
+## Zahltenie
+
+Tému na `ntfy.sh` môže poznať aj cudzí človek. Pravosť správy overí až PC (značka), server vidí len tvar a pseudonym.
+PC preto do `ZBER_MERANI\_hlasenia-krabicky.txt` pripisuje pseudonymy svojich krabičiek a synchronizácia ich dá serveru.
+
+| Strop | Server 07 (`ntfy.sh`) | PC (relé) |
+|---|---|---|
+| známa krabička | 48 správ za hodinu | 1000 za hodinu (relé má vlastný denný strop) |
+| všetky neznáme pseudonymy spolu | 100 za deň, najviac 20 nových priečinkov | to isté |
+| všetko spolu | 5 000 za deň (asi 20 MB) | to isté |
+| server ešte nemá zoznam krabičiek | neznáme 200 za deň (ako predtým) | – |
+
+- Nad strop sa správa neuloží, len spočíta. Počty idú do denníka hneď pri prvej a potom najviac raz za 6 h; do prehľadu nič.
+- Odpoveď dlhšia ako 4 MB sa číta po častiach od poslednej správy, takže smeti nezastavia čítanie skutočných správ.
+- **Čo to nezaručí:** kto pozná tému aj pseudonym krabičky, vie na `ntfy.sh` minúť jej hodinový strop a správa z tej hodiny sa
+  môže stratiť. Hlavnej cesty sa to netýka (relé pustí len kľúč krabičky) a ďalší súhrn nesie počítadlá aspoň 7 dní.
 
 ## Čo krabička posiela
 
@@ -210,7 +277,8 @@ OH2 <pseudonym: 16 malých šestnástkových> <base64url bez „=“: S (16 B) �
 - AES-256-GCM (SP 800-38D), pridané údaje `OH2 <pseudonym>`. Vnútro: počítadlo (8 B, najvyšší bajt prvý) ‖ text UTF-8.
 - Počítadlo = väčšie z (posledné + 1, čas UTC v sekundách); na kartu sa uloží **skôr**, než správa odíde.
 - Pôvod dokazuje značka GCM – `K` poznajú len krabička a PC vlastníka.
-- Pripravený kľúč pre relé: `K_rele` = HKDF z `K` s tou istou soľou a info `rele` (32 B). Zatiaľ sa neposiela.
+- Kľúč pre relé: `K_rele` = HKDF z `K` s tou istou soľou a info `rele` (32 B), v `Authorization: Bearer` ako base64url. Relé
+  má uložený len jeho odtlačok SHA-256; `K` sa z neho získať nedá.
 
 **Skúšobné vzory** (dobré aj zlé, aj pre relé): `sklenik/korene/tests/vzory/oh2.json`. Počíta ich nezávisle
 `python3 nastroje/vzory_oh2.py` (Python `cryptography`; bez voľby porovná súbor, `--zapis` ho zapíše). Kľúč `00 01 … 1f`
@@ -218,7 +286,7 @@ vo vzoroch je **verejný skúšobný** – program ho ako kľúč krabičky odmi
 
 ## Bezpečnosť a súkromie
 
-- **V obraze je len téma, žiadny kľúč.** Smeti na téme PC zahodí a ráta, server uloží najviac 200 správ za deň.
+- **V obraze je len téma, žiadny kľúč.** Smeti na téme PC zahodí a ráta ([Zahltenie](#zahltenie)).
 - **Kto má v ruke kartu krabičky, má aj jej kľúč** – len tejto jednej; ostatných krabičiek sa to netýka.
 - **Nikto nezistí vlastníka:** v obraze nie je nič o ňom (žiadna adresa, meno, účet); téma je náhodný reťazec.
 - **Prevádzkovateľ relé** vidí len šifru, pseudonym, čas a IP domácnosti, ktorá posiela – a IP siete vlastníka, z
@@ -243,6 +311,10 @@ vo vzoroch je **verejný skúšobný** – program ho ako kľúč krabičky odmi
   posledných 7 dní; obdobie strateného súhrnu sa už neopakuje (je na karte v čiernej skrinke).
 
 ## Skúška na krabičke 02 (pred vydaním rodine)
+
+0. **Relé:** `KLUCE\rele.txt` a oba kľúče na PC, nový zberač na PC aj serveri 07, kartu zapísať Zapisovačom (alebo doplniť
+   dva riadky do `SKLENIK.TXT` a prevziať kľúč `--kluc-krabicky`). `orchidea-zberac --rele-zapis` má povedať, že sú zapísané
+   všetky krabičky. Po prvej správe je v denníku krabičky `HLASENIA_CESTA cesta=rele rele_stav=200`.
 
 1. Kľúč s `rezim=pouzivatel`, `hlasenia_von=ano` (Zapisovač: „Pri prvom štarte sa opýtať na hlásenia chýb“),
    `kanal_pouzivatel=skuska`. Po štarte v denníku `HLASENIA_SUHLAS zapisovac=ano na_krabicke=- otazka=ano (H364)`,
