@@ -317,6 +317,11 @@ impl Vlakno {
     }
 
     fn stiahni(&mut self, z: &ZiadostObrazka, p: &Pristup) -> Result<(), Chyba> {
+        let c = subor(&self.priecinok, z);
+        // dosťahoval sa práve vtedy, keď si ho stránka pýtala znova
+        if c.exists() {
+            return Ok(());
+        }
         if self.klient.as_ref().is_none_or(|(t, _)| *t != p.token) {
             let prenos = PrenosSoStrazcom { vnutro: prenos(&p.server), strazca: self.strazca.clone() };
             let k = Klient::novy(&p.server, Box::new(prenos), Box::new(LenToken(p.token.clone())))?;
@@ -339,7 +344,6 @@ impl Vlakno {
         if f.odpojeni != odpojeni {
             return Err(Chyba::Nesparovane);
         }
-        let c = subor(&self.priecinok, z);
         let nove = c.with_extension("nove");
         // bez miesta na disku sa obrázok neukáže, program ide ďalej
         let _ = std::fs::create_dir_all(&self.priecinok);
