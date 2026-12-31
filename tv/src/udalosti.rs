@@ -238,10 +238,10 @@ pub enum Akcia {
     /// spustiť aplikáciu (LÝRA, živá TV, fotografie, … aj Nastavenia, Stav krabičky, Aktualizácie)
     Spusti(Aplikacia),
     /// **H394:** plagát `i` z `UdajeDomova::pokracovanie` – hostiteľ otvorí detail titulu v Kinovni (zameraný
-    /// „Pokračovať“; Späť → Domov). **H440:** len ☰ a Info na plagáte (OK a ▶ = [`Akcia::PokracujHned`])
+    /// „Pokračovať“; Späť → Domov): OK, ☰ a Info na plagáte
     Pokracuj(usize),
     /// **H440 (posudok Fable 25. 12., bod 1 – pokračovanie na 1 stlačenie):** plagát `i` z
-    /// `UdajeDomova::pokracovanie`, OK alebo ▶ – hostiteľ hneď pokračuje v prehrávaní od uloženej polohy (detail
+    /// `UdajeDomova::pokracovanie`, len ▶ – hostiteľ hneď pokračuje v prehrávaní od uloženej polohy (detail
     /// Kinovne je pod filmom; po filme detail, Späť → Domov). Zamknutý či chýbajúci titul – len detail
     PokracujHned(usize),
     /// **H394:** plagát `i` z `UdajeDomova::novinky` – detail filmu či seriálu v Kinovni (Späť → Domov)

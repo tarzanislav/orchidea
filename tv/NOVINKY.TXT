@@ -21,6 +21,11 @@ sk: Filmy a seriály majú všade názov Kinovna, aj s ikonou.
 cs: Filmy a seriály mají všude název Kinovna, i s ikonou.
 en: Films and series are called Kinovna everywhere, with its icon.
 
+ikona: domov
+sk: OK na plagáte na Domove najprv ukáže tlačidlá, film sa sám nespustí.
+cs: OK na plakátu na Domově nejdřív ukáže tlačítka, film se sám nespustí.
+en: OK on a poster on Home shows the buttons first; the film does not start by itself.
+
 ikona: info
 sk: Ďalšie menšie opravy.
 cs: Další menší opravy.
