@@ -142,12 +142,18 @@ impl Pokracovanie {
             Some(Beh { od_ns, pauza, kol: self.kol, spal, spat_ms: 0, obraz_ns: None, zvuk_ns: None, hrane });
     }
 
+    /// Posun (aj po prebudení) – zariadenie zvuku sa vyprázdni a jeho rámce sa počítajú od nuly.
+    pub fn posun(&mut self) {
+        if let Some(b) = self.beh.as_mut() {
+            b.hrane = b.hrane.map(|_| 0);
+        }
+    }
+
     /// Posun po prebudení na miesto pauzy `ciel_ns` (kontajner vrátil `cas_ns`) – prah zobrazenia.
     pub fn prebudeny(&mut self, ciel_ns: i64, cas_ns: i64) -> i64 {
         self.caka_na_kluc = Some(ciel_ns);
         let prah = prah_po_spanku(ciel_ns, (cas_ns < ciel_ns).then_some(cas_ns));
         if let Some(b) = self.beh.as_mut() {
-            b.hrane = b.hrane.map(|_| 0); // zariadenie sa po posune počíta od nuly
             b.spat_ms = (ciel_ns - prah) / 1_000_000;
         }
         prah
@@ -279,6 +285,12 @@ mod skusky {
         );
         assert!(crate::cierna_skrinka::je_dolezity(&r));
         assert_eq!(q.riadok(teraz), None, "raz");
+        // po posune sa rámce zariadenia počítajú od nuly – zvuk sa nájde aj po dlhom filme
+        let mut p = Pokracovanie::nove(true);
+        p.zacni(Duration::from_secs(700), true, Some(90_000_000));
+        p.posun();
+        p.zvuk(&m(24_000, 19_200, crate::sys::monotonny_ns() + S), 48_000);
+        assert!(p.beh.unwrap().zvuk_ns.is_some());
         // film bez zvuku a pokračovanie, ktoré obraz nedostalo
         let mut p = Pokracovanie::nove(true);
         p.zacni(Duration::from_secs(700), true, None);

@@ -2659,6 +2659,7 @@ fn slucka(
             };
             // B 26. 12.: pretáčanie filmu zo siete – od kľúča, ktorý našiel kontajner
             let prah_siete = prah_siete_po_posune(p, siet, presne, od, ciel_ns, r.cas_ns);
+            pokracovanie.posun();
             if prebudenie == Some(Prebudenie::Pokracuj) {
                 p.nastav_prah_posunu(Some(pokracovanie.prebudeny(ciel_ns, r.cas_ns))); // H497: najviac 1 s späť
             }
