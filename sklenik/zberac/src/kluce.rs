@@ -389,8 +389,32 @@ fn disk(p: &Path) -> Option<std::ffi::OsString> {
     }
 }
 
-/// `--kluce-zaloha`: zašifruje kľúče z priečinka `kluce` heslom do nového súboru v `ciel` a skúšobne ho otvorí.
+/// Záloha na tom istom disku ako kľúče by pri poruche disku zmizla s nimi (mimo Windows sa disky nerozlišujú).
+fn over_disk(ciel: &Path, kluce: &Path) -> Result<(), String> {
+    match (disk(ciel), disk(kluce)) {
+        (Some(a), Some(b)) if a == b => {
+            Err("cieľ je na tom istom disku ako kľúče – záloha patrí na USB kľúč".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `--kluce-zaloha`: zašifruje kľúče z priečinka `kluce` heslom do nového súboru v `ciel` (na inom disku) a skúšobne
+/// ho otvorí.
 pub fn zalohuj(
+    ciel: &Path,
+    kluce: &Path,
+    o: &Ochrana,
+    heslo: &mut Heslo<'_>,
+    cas: crate::sklad::Cas,
+) -> Result<String, String> {
+    fs::create_dir_all(ciel).map_err(|e| format!("{}: {e}", ciel.display()))?;
+    over_disk(ciel, kluce)?;
+    zalohuj_do(ciel, kluce, o, heslo, cas)
+}
+
+/// [`zalohuj`] bez kontroly disku (skúšky majú len jeden disk).
+fn zalohuj_do(
     ciel: &Path,
     kluce: &Path,
     o: &Ochrana,
@@ -401,11 +425,6 @@ pub fn zalohuj(
     fs::create_dir_all(ciel).map_err(|e| format!("{}: {e}", ciel.display()))?;
     if v_repozitari(ciel) {
         return Err(format!("{} je v repozitári git – záloha tam nesmie byť", ciel.display()));
-    }
-    if let (Some(a), Some(b)) = (disk(ciel), disk(kluce))
-        && a == b
-    {
-        return Err("cieľ je na tom istom disku ako kľúče – záloha patrí na USB kľúč".into());
     }
     let subor = ciel.join(format!(
         "ORCHIDEA-ZALOHA-KLUCOV-{:04}-{:02}-{:02}_{:02}-{:02}-{:02}.txt",
@@ -557,7 +576,7 @@ pub mod skusky {
         assert_eq!(fs::read_to_string(kluce.join(SUBOR_TAJNYCH)).unwrap(), tajne);
         // záloha: krátke heslo, nerovnaké heslá, potom dobré
         let mut h = hesla(&["kratke", HESLO, "iné dlhé heslo 1234", HESLO, HESLO]);
-        let t = zalohuj(&usb, &kluce, &SKUSKA, &mut h, CAS).unwrap();
+        let t = zalohuj_do(&usb, &kluce, &SKUSKA, &mut h, CAS).unwrap();
         let subor = usb.join("ORCHIDEA-ZALOHA-KLUCOV-2027-01-01_10-20-30.txt");
         assert!(t.contains("skúšobne otvorená") && subor.is_file() && !t.contains(HESLO));
         let zaloha = fs::read_to_string(&subor).unwrap();
@@ -565,7 +584,7 @@ pub mod skusky {
             !zaloha.contains(HESLO) && !zaloha.contains(&hex(&b[..16])) && zaloha.contains("kroky=1000000\n")
         );
         // existujúca záloha sa neprepíše
-        assert!(zalohuj(&usb, &kluce, &SKUSKA, &mut hesla(&[HESLO, HESLO]), CAS).is_err());
+        assert!(zalohuj_do(&usb, &kluce, &SKUSKA, &mut hesla(&[HESLO, HESLO]), CAS).is_err());
         assert_eq!(fs::read_to_string(&subor).unwrap(), zaloha);
         // obnova na „novom počítači“: raz zlé heslo, potom dobré
         let t = obnov(&subor, &novy, &SKUSKA, &mut hesla(&["zle heslo 123456", HESLO])).unwrap();
@@ -590,6 +609,36 @@ pub mod skusky {
         // repozitár git
         fs::create_dir_all(d.join("repo/.git")).unwrap();
         assert!(vytvor(&d.join("repo/KLUCE"), &SKUSKA).unwrap_err().contains("repozitári"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Záloha na ten istý disk: vo Windows sa odmietne skôr, ako sa pýta heslo, a nič nevznikne; inde sa disky
+    /// nerozlišujú (tu skončí až na hesle).
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn h503_zaloha_na_ten_isty_disk() {
+        let d = docasny("disk");
+        let (kluce, ciel) = (d.join("KLUCE"), d.join("USB"));
+        fs::create_dir_all(&kluce).unwrap();
+        uloz(&kluce, &TajneKluce::z_nahody(&[6; NAHODA_KLUCOV_B]), &SKUSKA).unwrap();
+        let mut pytane = 0;
+        let e = zalohuj(
+            &ciel,
+            &kluce,
+            &SKUSKA,
+            &mut |_: &str| {
+                pytane += 1;
+                Err(io::Error::other("koniec vstupu"))
+            },
+            CAS,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (e.contains("na tom istom disku"), pytane),
+            (cfg!(windows), usize::from(!cfg!(windows))),
+            "{e}"
+        );
+        assert_eq!(fs::read_dir(&ciel).unwrap().count(), 0);
         let _ = fs::remove_dir_all(&d);
     }
 
