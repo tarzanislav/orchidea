@@ -26,9 +26,11 @@ $c = Pohlad
 if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Output 'program sa sám neskončil' }
 if (Test-Path $subor) { Get-Content $subor -Encoding utf8 } else { throw "výsledok chýba (kód $($p.ExitCode))" }
 
-# stred obrazovky: film musí byť vidno (farebný) a hýbať sa
+# stred obrazovky: film musí byť vidno (farebný) a hýbať sa. Umelý film mení za 0,7 s len 3 až 9 % plochy, stojaci
+# obraz nič; mriežka je preto hustá (1 600 bodov, pri 400 bodoch vyšlo raz 1,75 % a raz 4,5 % z tej istej plochy)
 $farebnych = 0; $inych = 0; $n = 0
-for ($y = 0.3; $y -lt 0.7; $y += 0.02) { for ($x = 0.3; $x -lt 0.7; $x += 0.02) {
+for ($r = 0; $r -lt 40; $r++) { for ($s = 0; $s -lt 40; $s++) {
+  $y = 0.3 + $r / 100; $x = 0.3 + $s / 100
   $k = $a.GetPixel([int]($a.Width * $x), [int]($a.Height * $y)); $d = $b.GetPixel([int]($b.Width * $x), [int]($b.Height * $y))
   $n++
   if ($k.GetSaturation() -gt 0.5 -and $k.GetBrightness() -gt 0.1) { $farebnych++ }
@@ -43,4 +45,4 @@ foreach ($x in @(@('A', $a), @('B', $b), @('C', $c))) {
 }
 if ($p.ExitCode -ne 0) { throw "skúška neprešla (kód $($p.ExitCode))" }
 # film v HDR prevedie na bežnú obrazovku systém, sýtosť farieb potom nič nehovorí
-if ((-not $Hdr -and $farebnych -lt $n / 2) -or $inych -lt $n / 50) { throw 'film pod stránkou nevidno' }
+if ((-not $Hdr -and $farebnych -lt $n / 2) -or $inych -lt $n / 100) { throw 'film pod stránkou nevidno' }
