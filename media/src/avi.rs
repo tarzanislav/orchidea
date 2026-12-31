@@ -130,7 +130,7 @@ pub(crate) fn kodek_obrazu(meno: [u8; 4]) -> Kodek {
         b"AV01" => Kodek::Av1,
         b"WMV3" | b"WVC1" => Kodek::Vc1,
         b"DIV3" | b"DIV4" | b"DIV5" | b"MP43" | b"COL1" => Kodek::Neznamy("DivX 3".into()),
-        b"MJPG" => Kodek::Neznamy("Motion JPEG".into()),
+        b"MJPG" | b"AVRN" | b"JPEG" | b"DMB1" => Kodek::Mjpeg,
         _ => Kodek::Neznamy(String::from_utf8_lossy(&meno).trim().to_string()),
     }
 }

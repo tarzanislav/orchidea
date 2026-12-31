@@ -276,6 +276,7 @@ fn kodek(codec_id: &str, bitov: Option<u8>) -> Kodek {
         "V_AV1" => Kodek::Av1,
         "V_VP9" => Kodek::Vp9,
         "V_VP8" => Kodek::Vp8,
+        "V_MJPEG" => Kodek::Mjpeg,
         "V_MPEG1" | "V_MPEG2" => Kodek::Mpeg2Video,
         "V_MPEG4/ISO/SP" | "V_MPEG4/ISO/ASP" | "V_MPEG4/ISO/AP" => Kodek::Mpeg4Cast2,
         // H193: WebVTT v Matroske/WebM (Matroska Codec Specifications) – text značky WebVTT ako textová stopa

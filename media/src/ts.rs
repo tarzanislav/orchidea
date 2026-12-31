@@ -182,6 +182,7 @@ pub(crate) fn klucova_jednotka(kodek: &Kodek, d: &[u8]) -> Option<bool> {
             0xB6 => Some(n.get(1)? >> 6 == 0),
             _ => None,
         }),
+        Kodek::Mjpeg => Some(true),
         _ => None,
     }
 }

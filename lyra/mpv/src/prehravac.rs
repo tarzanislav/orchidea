@@ -336,6 +336,7 @@ fn meno_kodeku(k: &Kodek) -> String {
         Kodek::Vp8 => "vp8".into(),
         Kodek::Mpeg2Video => "mpeg2video".into(),
         Kodek::Mpeg4Cast2 => "mpeg4".into(),
+        Kodek::Mjpeg => "mjpeg".into(),
         Kodek::Vc1 => "vc1".into(),
         Kodek::TextUtf8 => "subrip".into(),
         Kodek::Ass => "ass".into(),

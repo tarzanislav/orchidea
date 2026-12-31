@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! **Dekódovanie procesorom** vlastnými dekodérmi: H.264, keď to grafická karta nevie alebo jej ovládač chýba,
-//! a MPEG-2, MPEG-1 a MPEG-4 časť 2 (DivX, Xvid) vždy, lebo je to pre procesor málo práce (MPEG-2 1080i asi 7 ms na
+//! a MPEG-2, MPEG-1, MPEG-4 časť 2 (DivX, Xvid) a Motion JPEG vždy, lebo je to pre procesor málo práce (MPEG-2 1080i asi 7 ms na
 //! snímku).
 //!
 //! HEVC tu nie je: softvérový dekodér HEVC má v projekte výnimku len pre krabičky (R214).
 
 use crate::dekodovanie::Dekodovac;
+use orchidea_formaty::jpeg::film as mjpeg;
+use orchidea_formaty::obraz::Limity;
 use orchidea_h264::Sps;
 use orchidea_h264::nal::typ;
 use orchidea_h264::rozsah::over_sps;
@@ -149,6 +151,67 @@ impl Dekodovac for SoftverH264 {
     fn posun(&mut self) {
         self.dekoder.reset();
     }
+}
+
+/// Motion JPEG: každý paket je samostatná snímka (staré fotoaparáty a webkamery).
+#[derive(Default)]
+pub struct SoftverMjpeg {
+    zasoba: Arc<Zasoba>,
+    skryte: Vec<u64>,
+}
+
+/// Najväčšia snímka: 8K, spolu s koeficientmi do 512 MB.
+const NAJVIAC_MJPEG: Limity = Limity { pixelov: 8_192 * 4_608, bajtov: 512 << 20, metadat: 1 << 20 };
+
+impl Dekodovac for SoftverMjpeg {
+    type Snimka = SnimkaPamate;
+
+    fn volno(&self) -> bool {
+        Arc::strong_count(&self.zasoba) <= NAJVIAC_SNIMOK
+    }
+
+    fn paket(
+        &mut self,
+        data: &[u8],
+        id: u64,
+        len_prechod: bool,
+        von: &mut Vec<(u64, SnimkaPamate)>,
+    ) -> Result<(), String> {
+        // poškodená alebo prázdna snímka (fotoaparát ju vynechal): ostane vidno predošlú
+        let snimka = if len_prechod { None } else { mjpeg::citaj(data, &NAJVIAC_MJPEG).ok() };
+        let Some(s) = snimka else {
+            self.skryte.push(id);
+            return Ok(());
+        };
+        // JFIF: plný rozsah, matica BT.601
+        let popis = PopisObrazu::nove(Some((1, 1, 6)), true, None);
+        let polovica = s.sirka.div_ceil(2);
+        let hotova =
+            SnimkaPamate::nova(&self.zasoba, (s.sirka, s.vyska), popis, s.polia, |jas, farba, krok| {
+                for (c, z) in jas.chunks_mut(krok).zip(s.roviny[0].chunks_exact(s.sirka)) {
+                    c[..s.sirka].copy_from_slice(z);
+                }
+                let farby = s.roviny[1].chunks_exact(polovica).zip(s.roviny[2].chunks_exact(polovica));
+                for (c, (b, r)) in farba.chunks_mut(krok).zip(farby) {
+                    for (c, (b, r)) in c.as_chunks_mut::<2>().0.iter_mut().zip(b.iter().zip(r)) {
+                        *c = [*b, *r];
+                    }
+                }
+                Ok(())
+            });
+        von.extend(hotova.map(|h| (id, h)));
+        Ok(())
+    }
+
+    fn koniec(&mut self, _: &mut Vec<(u64, SnimkaPamate)>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn skryte(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.skryte)
+    }
+
+    fn posun(&mut self) {}
 }
 
 /// MPEG-2 a MPEG-1: staršie stanice, DVD a súbory MPG.

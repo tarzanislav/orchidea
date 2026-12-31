@@ -13,6 +13,7 @@
 pub mod bezstratovo;
 pub mod dct;
 mod dekoder;
+pub mod film;
 mod koder;
 
 pub use dekoder::{

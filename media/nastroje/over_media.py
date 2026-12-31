@@ -106,6 +106,9 @@ VARIANTY = [
     ("flv_sorenson_pcm", "flv", OBRAZ + ZVUK44 + ["-c:v", "flv", "-c:a", "pcm_s16le"]),
     ("flv_alaw", "flv", ZVUK + ["-ar", "8000", "-ac", "1", "-c:a", "pcm_alaw"]),
     # AVI: obrazy B (MPEG-4), rôzny zvuk, veľký index OpenDML
+    ("avi_mjpeg_pcm8", "avi", OBRAZ + ZVUK + ["-c:v", "mjpeg", "-pix_fmt", "yuvj422p", "-c:a", "pcm_u8"]),
+    ("mov_mjpeg_pcm", "mov", OBRAZ + ZVUK + ["-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-c:a", "pcm_s16le"]),
+    ("mkv_mjpeg_mp3", "mkv", OBRAZ + ZVUK + ["-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-c:a", "libmp3lame"]),
     ("avi_mpeg4_mp3", "avi", OBRAZ + ZVUK + ["-c:v", "mpeg4", "-bf", "2", "-g", "24", "-c:a", "libmp3lame"]),
     ("avi_mpeg4_ac3", "avi", OBRAZ + ZVUK + ["-c:v", "mpeg4", "-bf", "2", "-g", "12", "-c:a", "ac3"]),
     ("avi_mpeg4_pcm", "avi", OBRAZ + ZVUK44 + ["-c:v", "mpeg4", "-c:a", "pcm_s16le"]),
