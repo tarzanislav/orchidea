@@ -1,9 +1,10 @@
 //! **Vlákno Kinovny:** jediný klient servera v programe. Povely vybavuje po jednom, najprv to, na čo človek čaká; keď
 //! nič nečaká, urobí najviac jeden krok zoznamu titulov a inak spí.
 
-use super::karta::{Co, Udaj, Znacka};
+use super::karta::{Co, POZRETE_OD, Udaj, Znacka};
 use super::obrazky::{Obrazky, Pristup};
 use super::pamat::{self, Pamat};
+use super::plany::{Kto, Rozostup};
 use super::strazca::{PrenosSoStrazcom, Strazca};
 use super::{SUBOR, Spolocne, StavKinovny, meno_servera};
 use crate::prehravanie::ChybaZdroja;
@@ -19,7 +20,7 @@ use orchidea_tvprogram::{DruhTitulu, Titul};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SendError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,12 @@ const ULOZIT_UDAJE_PO: Duration = Duration::from_secs(300);
 /// Hlásenie miesta, ktoré pre sieť neprešlo, sa skúsi znova; potom sa vzdá.
 const PRIEBEH_ZNOVA: [Duration; 3] =
     [Duration::from_secs(3), Duration::from_secs(10), Duration::from_secs(30)];
+/// Kým odstup po chybe trvá najviac toľkoto, pustenie filmu naň počká; dlhší sa človeku povie.
+const PLAN_POCKA: Duration = Duration::from_secs(10);
+/// Najdlhší spánok: keď sa medzitým opravia hodiny počítača, plán obnovy zoznamu sa prepočíta.
+const NAJDLHSI_SPANOK: Duration = Duration::from_secs(6 * 3600);
+/// Poistka: vlákno sa samo nezobudí častejšie, ani keby sa kvôli chybe budilo dookola.
+const NAJKRATSI_SPANOK: Duration = Duration::from_millis(50);
 
 /// Plán prehrávania s úplnými adresami; do výpisu nikdy.
 pub struct Prehratelne {
@@ -92,7 +99,8 @@ pub enum Povel {
     Zapnute(ZapnuteTituly),
     /// človek otvoril kartu Kinovne: treba filmy aj seriály, nielen to, čo majú značky
     Karta,
-    Nacitaj(Co, bool),
+    /// čo, koľko sekúnd odpoveď platí a či ju človek chce nanovo
+    Nacitaj(Co, i64, bool),
     /// obrázky potrebujú token; `true` = doterajší server odmietol
     Pristup(bool),
     Oznac {
@@ -102,7 +110,7 @@ pub enum Povel {
         predtym: Option<UdajePouzivatela>,
     },
     Zoznam(UpravaZoznamu),
-    Plan(Box<PlanZiadost>, Sender<Result<Prehratelne, ChybaZdroja>>),
+    Plan(Box<PlanZiadost>, Kto),
     Priebeh(Box<Priebeh>),
     /// server prestane prúd pripravovať
     KoniecPrudu(String),
@@ -136,14 +144,19 @@ pub(super) fn prenos(adresa: &str) -> Box<dyn Prenos + Send> {
 
 /// Čo sa stalo, slovami pre človeka.
 pub(super) fn text_chyby(e: &Chyba) -> String {
+    if let Chyba::Odlozene(d) = e {
+        return match d.as_secs().div_ceil(60) {
+            0..=2 => "Server Kinovny teraz nestíha. Skús to o chvíľu znova.".into(),
+            min @ 3..=60 => format!("Server Kinovny teraz nestíha. Znova to pôjde približne o {min} min."),
+            min => {
+                let h = min.div_ceil(60);
+                format!("Na server Kinovny išlo dnes priveľa otázok. Znova to pôjde približne o {h} h.")
+            }
+        };
+    }
     match (e, e.stav()) {
         (Chyba::Siet { .. }, _) => "Server Kinovny teraz neodpovedá. Skontroluj internet a skús to znova.",
-        (Chyba::Odlozene(d), _) if d.as_secs() > 6 * 3600 => {
-            "Otázok na server Kinovny bolo dnes priveľa. Zajtra to pôjde znova."
-        }
-        (Chyba::Odlozene(_), _) | (_, Some(429 | 503)) => {
-            "Server Kinovny má teraz veľa práce. Skús to o chvíľu znova."
-        }
+        (_, Some(429 | 503)) => "Server Kinovny má teraz veľa práce. Skús to o chvíľu znova.",
         (_, Some(404 | 410)) => "Na serveri Kinovny to už nie je.",
         (_, Some(403)) => "Server Kinovny to nedovolil.",
         (Chyba::Nesparovane | Chyba::Odhlasene(_), _) => ODHLASENE,
@@ -205,6 +218,7 @@ pub(super) struct Vlakno {
     neulozene: Option<Instant>,
     /// značka posledného prehľadu: nezmenený server neposiela znova
     etag: Option<String>,
+    plany: Rozostup,
     /// hlásenia miesta, ktoré pre sieť neprešli: koľký ďalší pokus a kedy
     odlozene: Vec<(Box<Priebeh>, usize, Instant)>,
     koniec: bool,
@@ -241,6 +255,7 @@ impl Vlakno {
             nove_udaje: HashMap::new(),
             neulozene: None,
             etag: None,
+            plany: Rozostup::default(),
             odlozene: Vec::new(),
             koniec: false,
         };
@@ -266,8 +281,14 @@ impl Vlakno {
         f(&self.spolocne.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// Rozpracovaný zápis zoznamu; po páde programu môže ostať na disku.
+    fn novy_subor(&self) -> PathBuf {
+        self.subor().with_extension("nove")
+    }
+
     /// Stav po štarte programu (bez siete).
     fn nacitaj(&mut self) {
+        let _ = std::fs::remove_file(self.novy_subor());
         let nacitaj = |m| (self.tajne.nacitaj)(&self.priecinok, m);
         if let (Some(a), Some(_)) = (nacitaj(TAJNA_ADRESA), nacitaj(TAJNY_TOKEN)) {
             let odtlacok = lyra_s3::tituly::odtlacok_servera(&a);
@@ -275,6 +296,7 @@ impl Vlakno {
                 .ok()
                 .and_then(|t| ZoznamTitulov::z_textu(&t, &odtlacok))
                 .unwrap_or_else(|| ZoznamTitulov::novy(&odtlacok));
+            self.zoznam.oprav_hodiny(crate::system::teraz());
             self.adresa = Some(a);
         }
         self.ukaz(None);
@@ -338,14 +360,19 @@ impl Vlakno {
     }
 
     fn uloz_zoznam(&mut self, koniec: bool) {
+        if self.adresa.is_none() {
+            // po odpojení nie je čo ukladať; nezapísané údaje by vlákno budili dookola
+            self.nove_udaje.clear();
+            self.neulozene = None;
+            return;
+        }
         self.zapracuj_udaje();
         let udaje = self.neulozene.is_some_and(|od| koniec || od.elapsed() >= ULOZIT_UDAJE_PO);
-        if self.adresa.is_none() || !(self.zoznam.treba_ulozit() || udaje) {
+        if !(self.zoznam.treba_ulozit() || udaje) {
             return;
         }
         self.neulozene = None;
-        let c = self.subor();
-        let nove = c.with_extension("nove");
+        let (c, nove) = (self.subor(), self.novy_subor());
         let _ = c.parent().map(std::fs::create_dir_all);
         // bez miesta na disku ostane starý súbor, program ide ďalej z pamäte
         let _ = std::fs::write(&nove, self.zoznam.text()).and_then(|()| std::fs::rename(&nove, &c));
@@ -381,10 +408,15 @@ impl Vlakno {
         let parovanie = self.parovanie.as_ref().map(|c| c.dalsia.saturating_duration_since(teraz));
         let zoznam = (self.adresa.as_ref())
             .filter(|_| self.parovanie.is_none())
-            .and_then(|_| self.zoznam.budenie(crate::system::teraz(), self.sledovane()));
+            .and_then(|_| self.zoznam.budenie(crate::system::teraz(), self.sledovane()))
+            .map(|d| d.min(NAJDLHSI_SPANOK));
         let odlozene = self.odlozene.iter().map(|x| x.2.saturating_duration_since(teraz));
         let ulozit = self.neulozene.map(|od| ULOZIT_UDAJE_PO.saturating_sub(od.elapsed()));
-        parovanie.into_iter().chain(zoznam).chain(odlozene).chain(ulozit).min()
+        let plany = self.povely.iter().filter_map(|p| match p {
+            Povel::Plan(z, _) => Some(self.plany.za(z, teraz)),
+            _ => None,
+        });
+        parovanie.into_iter().chain(zoznam).chain(odlozene).chain(ulozit).chain(plany).min()
     }
 
     pub fn bez(mut self, prijmi: &Receiver<Povel>) {
@@ -400,7 +432,7 @@ impl Vlakno {
                 break;
             }
             let povel = match self.budenie() {
-                Some(d) => prijmi.recv_timeout(d),
+                Some(d) => prijmi.recv_timeout(d.max(NAJKRATSI_SPANOK)),
                 None => prijmi.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match povel {
@@ -436,7 +468,12 @@ impl Vlakno {
     }
 
     fn dalsi_povel(&mut self) -> Option<Povel> {
-        let i = self.povely.iter().enumerate().min_by_key(|(i, p)| (p.poradie(), *i))?.0;
+        // človek medzitým klikol inam: plán, ktorý ešte neodišiel, už netreba
+        self.povely.retain(|p| !matches!(p, Povel::Plan(_, kto) if !kto.este_caka()));
+        let teraz = Instant::now();
+        let smie = |p: &Povel| !matches!(p, Povel::Plan(z, _) if !self.plany.za(z, teraz).is_zero());
+        let povely = self.povely.iter().enumerate().filter(|(_, p)| smie(p));
+        let i = povely.min_by_key(|(i, p)| (p.poradie(), *i))?.0;
         // plán má poznať miesto, kde ten istý titul pred chvíľou skončil
         let skor = match &self.povely[i] {
             Povel::Plan(z, _) => {
@@ -465,14 +502,7 @@ impl Vlakno {
         match p {
             Povel::Sparuj(a) => self.zacni_parovanie(a),
             Povel::ZrusParovanie => self.koniec_parovania(None),
-            Povel::Odhlas => {
-                if let Some(a) = self.adresa.clone()
-                    && let Ok(mut k) = self.novy_klient(&a)
-                {
-                    let _ = k.odhlas();
-                }
-                self.zabudni(None);
-            }
+            Povel::Odhlas => self.odhlas(),
             Povel::Zapnute(z) => {
                 self.zapnute = z;
                 self.ukaz(None);
@@ -483,18 +513,11 @@ impl Vlakno {
                     self.zmen(|s| s.stav.nacitava = nacitava);
                 }
             }
-            Povel::Nacitaj(co, znova) => self.nacitaj_udaj(&co, znova),
+            Povel::Nacitaj(co, plati_s, znova) => self.nacitaj_udaj(&co, plati_s, znova),
             Povel::Pristup(odmietnuty) => self.pristup(odmietnuty),
             Povel::Oznac { id, co, ano, predtym } => self.oznac(&id, co, ano, predtym),
             Povel::Zoznam(u) => self.uprav_zoznam(u),
-            Povel::Plan(z, odpoved) => {
-                // človek medzitým odišiel: server nemá pripravovať prúd, ktorý nikto neotvorí
-                if let Err(SendError(Ok(p))) = odpoved.send(self.plan(&z))
-                    && let Some(r) = p.plan.relacia
-                {
-                    let _ = self.server(|k| k.hls_koniec(&r));
-                }
-            }
+            Povel::Plan(z, kto) => self.vybav_plan(z, kto),
             Povel::Priebeh(p) => self.priebeh(p, 0),
             Povel::KoniecPrudu(r) => drop(self.server(|k| k.hls_koniec(&r))),
             // vybavené pri príchode
@@ -509,6 +532,7 @@ impl Vlakno {
         }
         let sledovane = self.sledovane();
         let teraz = crate::system::teraz();
+        self.zoznam.oprav_hodiny(teraz);
         if self.zoznam.budenie(teraz, sledovane) != Some(Duration::ZERO) {
             return;
         }
@@ -559,7 +583,7 @@ impl Vlakno {
     // ------------------------------------------------------------------------------- údaje karty
 
     /// Čo je na disku a ešte platí, sa zo servera nepýta. Staršie sa ukáže hneď a vymení sa, keď príde nové.
-    fn nacitaj_udaj(&mut self, co: &Co, znova: bool) {
+    fn nacitaj_udaj(&mut self, co: &Co, plati_s: i64, znova: bool) {
         let teraz = crate::system::teraz();
         let ma = self.citaj(|s| s.karta.ma(co));
         if !znova
@@ -567,7 +591,7 @@ impl Vlakno {
             && let Some((druh, id)) = na_disku(co)
             && let Some((kedy, j)) = self.pamat.nacitaj(druh, id)
         {
-            let platne = (0..co.plati_s()).contains(&(teraz - kedy));
+            let platne = (0..plati_s).contains(&(teraz - kedy));
             let kde = if platne { Odkial::Disk } else { Odkial::StaryDisk };
             if self.prevezmi(co, &j.zapis(), kedy, kde).is_ok() && platne {
                 return;
@@ -604,7 +628,7 @@ impl Vlakno {
                     self.pamat.uloz(druh, id, teraz, &j);
                 }
             }
-            Err(e) => self.zmen(|s| s.karta.neprisla(co, text_chyby(&e))),
+            Err(e) => self.zmen(|s| s.karta.neprisla(co, text_chyby(&e), teraz)),
         }
     }
 
@@ -639,7 +663,8 @@ impl Vlakno {
                 self.dopln_zanre(id, zanre);
             }
             Co::Deti(id) => {
-                let v = rozober_deti(telo.as_bytes())?;
+                let mut v = rozober_deti(telo.as_bytes())?;
+                v.retain(|p| p.id != *id);
                 let ids = self.pridaj(v, ulozene);
                 self.zmen(|s| kde.zapis(s.karta.deti.entry(id.clone()).or_default(), ids, kedy));
             }
@@ -698,7 +723,7 @@ impl Vlakno {
                 }
                 s.karta.zoznamy.prisla(v, teraz);
             }),
-            Err(e) => self.zmen(|s| s.karta.zoznamy.neprisla(text_chyby(&e))),
+            Err(e) => self.zmen(|s| s.karta.zoznamy.neprisla(text_chyby(&e), teraz)),
         }
     }
 
@@ -707,10 +732,13 @@ impl Vlakno {
             Ok(z) => {
                 let druh = z.zoznam.druh;
                 let ids = self.pridaj(z.polozky, false);
-                self.zmen(|s| s.karta.obsah.entry(id.into()).or_default().prisla(ids.clone(), teraz));
+                self.zmen(|s| {
+                    s.karta.obsah.entry(id.into()).or_default().prisla(ids.clone(), teraz);
+                    s.karta.uprac();
+                });
                 self.zosulad_znacky(&druh, &ids);
             }
-            Err(e) => self.zmen(|s| s.karta.neprisla(&Co::Obsah(id.into()), text_chyby(&e))),
+            Err(e) => self.zmen(|s| s.karta.neprisla(&Co::Obsah(id.into()), text_chyby(&e), teraz)),
         }
     }
 
@@ -790,7 +818,37 @@ impl Vlakno {
 
     // --------------------------------------------------------------------------------- prehrávanie
 
-    fn plan(&mut self, z: &PlanZiadost) -> Result<Prehratelne, ChybaZdroja> {
+    fn vybav_plan(&mut self, z: Box<PlanZiadost>, kto: Kto) {
+        let r = self.plan(&z);
+        if let Err(Chyba::Odlozene(o)) = &r {
+            if *o <= PLAN_POCKA && !self.koniec {
+                self.plany.odloz(Instant::now() + *o);
+                self.povely.push_front(Povel::Plan(z, kto));
+                return;
+            }
+        } else {
+            self.plany.odisiel(*z, Instant::now());
+        }
+        let r = r.map_err(|e| ChybaZdroja {
+            text: text_chyby(&e),
+            znova: matches!(e, Chyba::Siet { .. } | Chyba::Odlozene(_)) || e.stav().is_some_and(|s| s >= 429),
+        });
+        let r = r.and_then(|p| {
+            p.ok_or_else(|| ChybaZdroja {
+                text: "Tento počítač taký súbor neprehrá. Skús inú verziu titulu.".into(),
+                znova: false,
+            })
+        });
+        // človek medzitým odišiel: server nemá pripravovať prúd, ktorý nikto neotvorí
+        if let Some(Ok(p)) = kto.daj(r)
+            && let Some(r) = p.plan.relacia
+        {
+            let _ = self.server(|k| k.hls_koniec(&r));
+        }
+    }
+
+    /// `None` = server nemá nič, čo by počítač prehral.
+    fn plan(&mut self, z: &PlanZiadost) -> Result<Option<Prehratelne>, Chyba> {
         let r = self.server(|k| {
             let plan = k.plan(z)?;
             let adresa = k.adresa_planu(&plan)?.map(|u| u.to_string());
@@ -801,28 +859,23 @@ impl Vlakno {
             let titulky = titulky.collect();
             Ok((plan, adresa, titulky))
         });
-        let (plan, adresa, titulky) = r.map_err(|e| ChybaZdroja {
-            text: text_chyby(&e),
-            znova: matches!(e, Chyba::Siet { .. } | Chyba::Odlozene(_)) || e.stav().is_some_and(|s| s >= 429),
-        })?;
-        match adresa {
-            Some(adresa) => {
-                let mut nazvy = None;
-                if self.citaj(|s| s.karta.nazvy(&z.polozka).is_none()) {
-                    self.nacitaj_udaj(&Co::Podrobnosti(z.polozka.clone()), false);
-                    nazvy = self.citaj(|s| s.karta.nazvy(&z.polozka));
-                }
-                Ok(Prehratelne { plan, adresa, titulky, nazvy })
-            }
-            None => Err(ChybaZdroja {
-                text: "Tento počítač taký súbor neprehrá. Skús inú verziu titulu.".into(),
-                znova: false,
-            }),
+        let (plan, adresa, titulky) = r?;
+        let Some(adresa) = adresa else { return Ok(None) };
+        let mut nazvy = None;
+        if self.citaj(|s| s.karta.nazvy(&z.polozka).is_none()) {
+            let co = Co::Podrobnosti(z.polozka.clone());
+            self.nacitaj_udaj(&co, co.plati_s(), false);
+            nazvy = self.citaj(|s| s.karta.nazvy(&z.polozka));
         }
+        Ok(Some(Prehratelne { plan, adresa, titulky, nazvy }))
     }
 
     /// Pošle, kde sa vo filme je, a kým server neodpovie inak, zapíše si to aj program.
     fn priebeh(&mut self, p: Box<Priebeh>, pokus: usize) {
+        // film ešte dohráva, ale človek medzitým Kinovnu odpojil
+        if self.adresa.is_none() {
+            return;
+        }
         self.odlozene.retain(|x| x.0.polozka != p.polozka);
         let id = p.polozka.clone();
         let pozrete = |v: &Self| v.citaj(|s| s.karta.udaje(&id).is_some_and(|u| u.pozrete));
@@ -989,12 +1042,30 @@ impl Vlakno {
         });
     }
 
+    /// Človek Kinovnu odpojil. V počítači po nej neostane nič, aj keď server neodpovie.
+    fn odhlas(&mut self) {
+        let vie = self.adresa.clone().is_none_or(|a| {
+            self.novy_klient(&a).is_ok_and(|mut k| {
+                let _ = k.obnov_ak_treba();
+                k.odhlas().is_ok()
+            })
+        });
+        self.zabudni(None);
+        if !vie {
+            let t = "Kinovna je v tomto počítači odpojená, server však neodpovedal a nevie o tom. Tento počítač \
+                     odober aj na serveri, v zozname zariadení.";
+            self.zmen(|s| s.karta.oznam = Some(t.into()));
+        }
+    }
+
     /// Odhlásenie: adresa, tokeny, zoznam aj uložené odpovede preč.
     fn zabudni(&mut self, sprava: Option<String>) {
         for m in [TAJNA_ADRESA, TAJNY_TOKEN] {
             let _ = (self.tajne.zmaz)(&self.priecinok, m);
         }
-        let _ = std::fs::remove_file(self.subor());
+        for c in [self.subor(), self.novy_subor()] {
+            let _ = std::fs::remove_file(c);
+        }
         (self.adresa, self.klient, self.parovanie) = (None, None, None);
         self.zoznam = ZoznamTitulov::novy("");
         self.vymaz_udaje();
@@ -1003,12 +1074,12 @@ impl Vlakno {
     }
 }
 
-/// Údaje diváka po hlásení miesta: od 90 % je titul pozretý.
+/// Údaje diváka po hlásení miesta, kým ich server nepovie presne.
 fn odhad(u: &mut UdajePouzivatela, p: &Priebeh) {
     let podiel = p.dlzka_ms.filter(|d| *d > 0).map(|d| (p.pozicia_ms as f64 / d as f64).min(1.0));
     u.zacate = true;
     (u.pozicia_ms, u.priebeh) = (Some(p.pozicia_ms), podiel);
-    if podiel.is_some_and(|x| x >= 0.9) {
+    if podiel.is_some_and(|x| x >= POZRETE_OD) {
         (u.pozrete, u.pozicia_ms, u.priebeh) = (true, None, None);
     } else if podiel.is_some_and(|x| x > 0.0) {
         u.pozrete = false;
@@ -1022,5 +1093,43 @@ fn na_disku(co: &Co) -> Option<(pamat::Druh, &str)> {
         Co::Podrobnosti(id) => Some((pamat::Druh::Podrobnosti, id)),
         Co::Deti(id) => Some((pamat::Druh::Deti, id)),
         Co::Zoznamy | Co::Obsah(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use crate::kinovna::obrazky::Okolie;
+
+    fn bez_tajnych() -> UloziskoTajnych {
+        UloziskoTajnych { uloz: |_, _, _| Ok(()), nacitaj: |_, _| None, zmaz: |_, _| Ok(()) }
+    }
+
+    /// Kinovna odpojená počas filmu: koniec filmu ešte príde a vlákno potom musí spať, nie sa budiť dookola.
+    #[test]
+    fn po_odpojeni_vlakno_spi() {
+        let d = std::env::temp_dir().join(format!("orchidea-kinovna-spi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let strazca = Strazca::novy(d.join("pocty.txt"));
+        let okolie =
+            Okolie { strazca: strazca.clone(), hotovo: Arc::new(|| ()), treba_pristup: Arc::new(|_| ()) };
+        let obrazky = Arc::new(Obrazky::spusti(&d, &okolie));
+        let zapnute = ZapnuteTituly { filmy: false, serialy: false };
+        let spolocne = Arc::<Mutex<Spolocne>>::default();
+        let mut v =
+            Vlakno::nove(d.clone(), bez_tajnych(), zapnute, Arc::new(|| ()), spolocne, strazca, obrazky);
+        v.adresa = Some("http://127.0.0.1:1".into());
+        v.zabudni(None);
+        v.vybav(Povel::Priebeh(Box::new(Priebeh::nove("f1", 60_000, lyra_s3::UdalostPriebehu::Stop))));
+        v.vybav(Povel::Zapnute(zapnute));
+        assert_eq!(v.budenie(), None, "nie je na čo sa budiť");
+        // aj keby údaje ostali odinakiaľ
+        v.nove_udaje.insert("f1".into(), UdajePouzivatela::default());
+        v.vybav(Povel::Zapnute(zapnute));
+        assert!(v.budenie().is_some());
+        v.samo();
+        assert_eq!(v.budenie(), None);
+        v.obrazky.ukonci(Instant::now());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

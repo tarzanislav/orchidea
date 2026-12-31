@@ -12,7 +12,7 @@ mod tvar;
 use super::Riadenie;
 use super::most::{adresa_obrazka, obj, volitelny};
 use crate::kinovna::film::{self, Popis, Zadanie};
-use crate::kinovna::karta::{Co, Karta, Znacka, podnazov};
+use crate::kinovna::karta::{CERSTVE_S, Co, Karta, Znacka, podnazov};
 use crate::kinovna::vyber::{Kniznica, Miesto, Moje, Vyber};
 use crate::kinovna::{Kluc, Tvar, UpravaZoznamu, ZiadostObrazka};
 use crate::prehravanie::{Dielo, KedyTitulky};
@@ -36,6 +36,25 @@ pub(super) struct KartaKinovny {
     otvorena: bool,
     /// pozadie podrobností, ktoré ešte nie je na disku
     pozadie: Option<ZiadostObrazka>,
+    titul: Option<OtvorenyTitul>,
+}
+
+/// Titul, ktorého podrobnosti sú na obrazovke. Stránka sa naň pýta po každej zmene, otvorenie je však len jedno.
+#[derive(Debug)]
+struct OtvorenyTitul {
+    id: String,
+    od: i64,
+    naposledy: i64,
+}
+
+impl KartaKinovny {
+    /// Ako stará smie byť odpoveď o tomto titule: keď ho človek otvoril, najviac [`CERSTVE_S`], čo prišlo odvtedy, platí.
+    fn otvoreny(&mut self, id: &str, teraz: i64) -> i64 {
+        let t = self.titul.take().filter(|t| t.id == id && (0..CERSTVE_S).contains(&(teraz - t.naposledy)));
+        let od = t.map_or(teraz, |t| t.od);
+        self.titul = Some(OtvorenyTitul { id: id.into(), od, naposledy: teraz });
+        teraz - od + CERSTVE_S
+    }
 }
 
 fn texty(j: &Json, k: &str) -> Vec<String> {
@@ -146,7 +165,9 @@ impl Riadenie {
             "kn_kategorie" => Ok(self.kinovna_kategorie(citaj_druh(j)?)),
             "kn_zoznam" => self.kinovna_zoznam(j, znova),
             "kn_nahodne" => self.kinovna_nahodne(j),
-            "kn_plagaty" => Ok(self.kinovna_plagaty(&texty(j, "kluce"), text("tvar") == "siroky")),
+            "kn_plagaty" => {
+                Ok(self.kinovna_plagaty(&texty(j, "kluce"), &texty(j, "mam"), text("tvar") == "siroky"))
+            }
             "kn_detail" => match kluc()? {
                 Kluc::Film(id) => self.kinovna_detail(&id, false, znova),
                 Kluc::Serial(id) => self.kinovna_detail(&id, true, znova),
@@ -204,6 +225,8 @@ impl Riadenie {
             (_, _, Some(_)) => "chyba",
             _ => "nepripojene",
         };
+        let setri = "Program si nevie zapisovať na disk, preto sa servera Kinovny pýta menej. Uvoľni miesto na disku.";
+        let sprava = s.sprava.as_deref().or((s.sparovana && self.kinovna.setri()).then_some(setri));
         obj(vec![
             ("stav", stav.into()),
             ("server", volitelny(s.server.as_deref())),
@@ -211,7 +234,7 @@ impl Riadenie {
             ("kod", volitelny(s.kod.as_deref())),
             ("plati_s", plati.map_or(Json::Null, Json::from)),
             ("plati_min", plati.map_or(Json::Null, |s| ((s + 59) / 60).into())),
-            ("sprava", volitelny(s.sprava.as_deref())),
+            ("sprava", volitelny(sprava)),
             ("nacitava", s.nacitava.into()),
             ("filmov", (s.filmov as u64).into()),
             ("serialov", (s.serialov as u64).into()),
@@ -370,14 +393,18 @@ impl Riadenie {
     }
 
     fn kinovna_detail(&mut self, id: &str, serial: bool, znova: bool) -> Vysledok {
-        self.kinovna.ziadaj(Co::Podrobnosti(id.into()), znova);
+        let cerstve = self.karta_kinovny.otvoreny(id, crate::system::teraz());
+        // miesto vo filme nesú jeho podrobnosti, miesta v seriáli diely série, ktorou sa pokračuje
+        let co = Co::Podrobnosti(id.into());
+        let plati = if serial { co.plati_s() } else { cerstve.min(co.plati_s()) };
+        self.kinovna.ziadaj_mladsie(co, plati, znova);
         let mut seria = None;
         if serial {
             self.kinovna.ziadaj(Co::Deti(id.into()), znova);
             // z dielov len séria, ktorou sa pokračuje; ostatné, až keď ich človek otvorí
             seria = self.kinovna.karta(|k| kde_pokracovat(k, id).0);
             if let Some(s) = &seria {
-                self.kinovna.ziadaj(Co::Deti(s.clone()), znova);
+                self.ziadaj_diely(s, cerstve, znova);
             }
         }
         let kniznica = &mut self.karta_kinovny.kniznica;
@@ -406,9 +433,16 @@ impl Riadenie {
         })
     }
 
+    fn ziadaj_diely(&self, seria: &str, cerstve: i64, znova: bool) {
+        let co = Co::Deti(seria.into());
+        let plati = cerstve.min(co.plati_s());
+        self.kinovna.ziadaj_mladsie(co, plati, znova);
+    }
+
     /// Séria, ktorú človek otvoril, s dielmi.
     fn kinovna_seria(&mut self, serial: &str, id: &str, znova: bool) -> Vysledok {
-        self.kinovna.ziadaj(Co::Deti(id.into()), znova);
+        let cerstve = self.karta_kinovny.otvoreny(serial, crate::system::teraz());
+        self.ziadaj_diely(id, cerstve, znova);
         self.kinovna.karta(|k| {
             let d = k.deti.get(id);
             let ma = d.is_some_and(|d| d.hodnota.is_some());
@@ -422,10 +456,11 @@ impl Riadenie {
         })
     }
 
-    /// Obrázky toho, čo je vidieť. Nahradia predošlý zoznam, takže čo už nevidno, sa nesťahuje.
-    fn kinovna_plagaty(&mut self, kluce: &[String], siroky: bool) -> Json {
+    /// Obrázky toho, čo je vidieť, okrem tých, ktoré stránka už má (`mam`). Nahradia predošlý zoznam, takže čo už
+    /// nevidno, sa nesťahuje.
+    fn kinovna_plagaty(&mut self, kluce: &[String], mam: &[String], siroky: bool) -> Json {
         let ziadosti = self.kinovna.karta(|k| {
-            let v = kluce.iter().take(4 * NAJVIAC_NARAZ);
+            let v = kluce.iter().take(4 * NAJVIAC_NARAZ).filter(|k| !mam.contains(k));
             let v = v.filter_map(|t| Some((t.clone(), tvar::obrazok(k, Kluc::citaj(t)?.id(), siroky)?)));
             v.collect::<Vec<_>>()
         });
@@ -468,12 +503,16 @@ impl Riadenie {
         }
         let text = |k: &str| j.kluc(k).and_then(Json::neprazdny_text);
         let kluc = text("kluc").and_then(|k| Kluc::citaj(&k)).ok_or("neznámy titul")?;
-        let (id, serial) = match kluc {
+        let (id, mut serial) = match kluc {
             Kluc::Film(id) => (id, None),
             Kluc::Diel(serial, id) => (id, Some(serial)),
             // ktorý diel je na rade, vie stránka z podrobností
             _ => return Err("Najprv otvor seriál a vyber diel.".into()),
         };
+        if serial.as_ref().is_some_and(String::is_empty) {
+            // server pri diele neuviedol seriál; možno ho program pozná odinakiaľ
+            serial = self.kinovna.karta(|k| k.polozky.get(&id).and_then(|p| p.serial_id.clone())).or(serial);
+        }
         let jazyky = self.nastavenia.jazyky.clone();
         let verzia = text("verzia");
         let mut z = Zadanie { id: id.clone(), verzia, zvuk: None, jazyky: jazyky.clone() };
@@ -495,7 +534,10 @@ impl Riadenie {
         }
         self.kinovna.karta(|k| {
             // diel, ku ktorému sa prišlo cez koniec série, program ešte nevidel: zvyšok povie server s plánom
-            let serial = || Some((k.titul(p.serial.as_deref()?)?.nazov.clone(), None));
+            let serial = || {
+                let znamy = k.titul(p.serial.as_deref()?).map(|t| t.nazov.clone());
+                Some((znamy.unwrap_or_else(|| "Ďalší diel".into()), None))
+            };
             (p.nazov, p.podnazov) = k.nazvy(&id).or_else(serial).unwrap_or_default();
             let podrobnosti = k.podrobnosti.get(&id).and_then(|d| d.hodnota.clone());
             if let Some(d) = podrobnosti.filter(|_| z.zvuk.is_none()) {

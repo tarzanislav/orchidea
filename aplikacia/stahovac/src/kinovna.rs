@@ -4,7 +4,8 @@
 //!
 //! - [`vlakno`] – jediný klient servera, povely vybavuje po jednom; podrobnosti sa pýtajú až po otvorení titulu a ostanú
 //!   na disku ([`pamat`]),
-//! - [`strazca`] – počty požiadaviek, denné stropy a odstup po odmietnutí,
+//! - [`strazca`] – počty požiadaviek, denné stropy a odstup po odmietnutí a po chybe,
+//! - [`plany`] – plány prehrávania v rade: server robí len tie, na ktoré ešte niekto čaká,
 //! - [`obrazky`] – plagáty toho, čo je vidieť, najviac dve spojenia,
 //! - [`karta`] – čo program o Kinovni vie, [`vyber`] – prezeranie knižnice, [`znacky`] – porovnanie s TV programom,
 //! - [`film`] – dielo pre prehrávač a hlásenie miesta serveru.
@@ -17,6 +18,8 @@ pub mod karta;
 mod kluc;
 mod obrazky;
 mod pamat;
+mod plany;
+mod rozmer;
 mod strazca;
 mod vlakno;
 pub mod vyber;
@@ -153,9 +156,20 @@ impl Kinovna {
         self.strazca.json()
     }
 
+    /// Program si počty nevie zapísať, preto sa servera pýta menej.
+    pub fn setri(&self) -> bool {
+        self.strazca.nezapisatelne()
+    }
+
     /// Vypýta kód na spárovanie; doterajší server platí, kým divák nový nepotvrdí.
     pub fn sparuj(&self, adresa: &str) -> Result<(), String> {
-        self.povel(Povel::Sparuj(uprav_adresu(adresa)?));
+        let adresa = uprav_adresu(adresa)?;
+        if nesifrovana_verejna(&adresa) {
+            let t = "Spojenie s týmto serverom nie je šifrované, cestou ho môže niekto čítať. Ak to server vie, \
+                     zadaj adresu s https://.";
+            self.spolocne.lock().unwrap_or_else(PoisonError::into_inner).karta.oznam = Some(t.into());
+        }
+        self.povel(Povel::Sparuj(adresa));
         Ok(())
     }
 
@@ -178,13 +192,19 @@ impl Kinovna {
 
     /// Vypýta údaj, ak ho karta nemá alebo je starý; `znova` = človek chce čerstvý. Vráti, či sa pýta.
     pub fn ziadaj(&self, co: Co, znova: bool) -> bool {
+        let plati_s = co.plati_s();
+        self.ziadaj_mladsie(co, plati_s, znova)
+    }
+
+    /// Ako [`Self::ziadaj`], odpoveď však platí len `plati_s` sekúnd.
+    pub fn ziadaj_mladsie(&self, co: Co, plati_s: i64, znova: bool) -> bool {
         let teraz = crate::system::teraz();
         let ziada = {
             let mut s = self.spolocne.lock().unwrap_or_else(PoisonError::into_inner);
-            s.stav.sparovana && s.karta.ziada(&co, teraz, znova)
+            s.stav.sparovana && s.karta.ziada(&co, teraz, plati_s, znova)
         };
         if ziada {
-            self.povel(Povel::Nacitaj(co, znova));
+            self.povel(Povel::Nacitaj(co, plati_s, znova));
         }
         ziada
     }
@@ -262,15 +282,10 @@ fn uprav_adresu(a: &str) -> Result<String, String> {
     }
     let (schema, zvysok) = a.split_once("://").map_or((None, a), |(s, z)| (Some(s.to_ascii_lowercase()), z));
     let pocitac = zvysok.split('/').next().unwrap_or("");
-    let meno = pocitac.rsplit_once(':').map_or(pocitac, |(m, _)| m).trim_matches(['[', ']']);
-    if meno.is_empty() || pocitac.contains('@') {
+    if meno_pocitaca(pocitac).is_empty() || pocitac.contains('@') {
         return Err("Skontroluj adresu servera Kinovny.".into());
     }
-    let doma = match meno.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
-        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
-        Err(_) => !meno.contains('.') || meno.ends_with(".local") || meno.ends_with(".lan"),
-    };
+    let doma = je_doma(meno_pocitaca(pocitac));
     let schema = match schema.as_deref() {
         Some(s @ ("http" | "https")) => s,
         Some(_) => return Err("Adresa servera sa začína http:// alebo https://.".into()),
@@ -278,6 +293,25 @@ fn uprav_adresu(a: &str) -> Result<String, String> {
         None => "https",
     };
     Ok(format!("{schema}://{zvysok}"))
+}
+
+/// Bez portu a hranatých zátvoriek.
+fn meno_pocitaca(pocitac: &str) -> &str {
+    pocitac.rsplit_once(':').map_or(pocitac, |(m, _)| m).trim_matches(['[', ']'])
+}
+
+/// Je počítač v domácej sieti?
+fn je_doma(meno: &str) -> bool {
+    match meno.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        Err(_) => !meno.contains('.') || meno.ends_with(".local") || meno.ends_with(".lan"),
+    }
+}
+
+/// Token aj to, čo človek pozerá, by išlo internetom bez šifrovania.
+fn nesifrovana_verejna(adresa: &str) -> bool {
+    adresa.starts_with("http://") && !je_doma(meno_pocitaca(&meno_servera(adresa)))
 }
 
 /// Meno servera z adresy (bez schémy a cesty).
@@ -302,5 +336,15 @@ mod skusky {
             assert!(u(zla).is_err(), "{zla}");
         }
         assert_eq!(meno_servera("https://kinovna.example:8443/a"), "kinovna.example:8443");
+        for (a, ma_varovat) in [
+            ("http://kinovna.example:8080/a", true),
+            ("https://kinovna.example", false),
+            ("http://192.168.1.20:8080", false),
+            ("http://[fd00::1]:80", false),
+            ("http://8.8.8.8", true),
+            ("server", false),
+        ] {
+            assert_eq!(nesifrovana_verejna(&u(a).unwrap()), ma_varovat, "{a}");
+        }
     }
 }

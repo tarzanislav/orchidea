@@ -4,44 +4,41 @@
 //! - Najradšej ide súbor bez zmeny; keď ho prehrávač celý nevie (zvuk DTS), server zvuk prevedie a pošle HLS.
 //! - Keď adresa počas filmu vyprší alebo sa v HLS preskočí inam, nový plán sa vypýta sám ([`prud`]).
 //! - Titulky mimo súboru sa stiahnu, až keď sa majú ukázať ([`titulky`]).
-//! - Kde sa vo filme je, sa serveru hlási pri začiatku, pauze, posune a konci a počas hrania raz za
-//!   [`PRIEBEH_KAZDYCH_S`] ([`Relacia`]); film sa tak dá dopozerať na krabičke a naopak.
+//! - Kde sa vo filme je, sa serveru hlási pri začiatku, pauze, posune a konci a počas hrania raz za čas ([`miesto`]);
+//!   film sa tak dá dopozerať na krabičke a naopak.
 
+mod miesto;
 mod prud;
 mod titulky;
 
 use super::Kluc;
+use super::plany::{self, Pride, Vysledok};
 use super::strazca::Strazca;
 use super::vlakno::{Povel, Prehratelne};
 use crate::prehravanie::{
-    Chvila, ChybaZdroja, Dielo, Hlas, KdeSom, KedyTitulky, Otvor, Polozka, Pozeranie, Priprava, Sused, Usek,
-    ZRUSENE, Zdroj, overenie, pockaj, titulky_k_zvuku,
+    ChybaZdroja, Dielo, Hlas, KdeSom, KedyTitulky, Otvor, Polozka, Pozeranie, Priprava, Sused, Usek, ZRUSENE,
+    Zdroj, overenie, pockaj, titulky_k_zvuku,
 };
 use lyra_prud::VolbyVlakna;
 use lyra_prud::hls::VolbyHls;
 use lyra_prud::s3::{UlohaS3, index_zvuku_ulohy, otvor_ulohu};
 use lyra_prud::volba_zvuku::zakladny_jazyk;
-use lyra_s3::{
-    DruhPrudu, DruhUseku, Hratelnost, MoznostZvuku, PlanZiadost, Priebeh, PrudSuboru, Schopnosti,
-    UdalostPriebehu,
-};
+use lyra_s3::{DruhPrudu, DruhUseku, Hratelnost, MoznostZvuku, PlanZiadost, Priebeh, PrudSuboru, Schopnosti};
+use miesto::Relacia;
 use orchidea_media::json::Json;
 use orchidea_media::kontajner::Kontajner;
 use prud::Prud;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use titulky::Vonkajsie;
 
-/// Počas hrania sa miesto serveru hlási najviac tak často; pauza, posun a koniec hneď.
-pub const PRIEBEH_KAZDYCH_S: i64 = 110;
-/// Pauza alebo posun hneď po inom hlásení (človek hľadá miesto) sa nehlási; povie to až najbližšie.
-const HLADA_MIESTO_S: i64 = 10;
 /// Najdlhšie čakanie na plán.
 const PLAN: Duration = Duration::from_secs(40);
-/// Ako dlho HLS čaká na úsek, ktorý server ešte nepripravil; potom sa vypýta nový plán od toho miesta.
-const CAKANIE_NA_USEK: Duration = Duration::from_secs(4);
+/// Ako dlho sa po pustení aj po skoku čaká, kým server pripraví prvý úsek HLS (prevod zvuku alebo obrazu sa rozbieha
+/// aj desiatky sekúnd). Skok za pripravenú časť nečaká vôbec, hneď sa vypýta nový plán.
+const CAKANIE_NA_USEK: Duration = Duration::from_secs(45);
 
 /// Zvuk, ktorý prehrávač na počítači dekóduje (mená ako server) a najviac kanálov.
 const ZVUK: [(&str, u32); 7] =
@@ -114,8 +111,8 @@ impl Spojka {
     }
 
     /// Plán príde do prijímača; prehrávač naň pri obnove adresy nečaká.
-    fn vypytaj(&self, z: &Zadanie, zvuk: Option<u32>, od_ms: Option<u64>) -> Receiver<Vysledok> {
-        let (tx, rx) = channel();
+    fn vypytaj(&self, z: &Zadanie, zvuk: Option<u32>, od_ms: Option<u64>) -> Pride {
+        let (kto, pride) = plany::novy();
         let z = PlanZiadost {
             polozka: z.id.clone(),
             subor: z.verzia.clone(),
@@ -124,15 +121,15 @@ impl Spojka {
             schopnosti: Some(schopnosti()),
             ..PlanZiadost::default()
         };
-        let _ = self.posli.send(Povel::Plan(Box::new(z), tx));
-        rx
+        let _ = self.posli.send(Povel::Plan(Box::new(z), kto));
+        pride
     }
 
     fn plan(&self, z: &Zadanie, zvuk: Option<u32>, od_ms: Option<u64>, plati: &dyn Fn() -> bool) -> Vysledok {
-        let rx = self.vypytaj(z, zvuk, od_ms);
+        let pride = self.vypytaj(z, zvuk, od_ms);
         let od = Instant::now();
         loop {
-            match rx.recv_timeout(Duration::from_millis(50)) {
+            match pride.plan.recv_timeout(Duration::from_millis(50)) {
                 Ok(r) if plati() => return r,
                 // človek si medzitým pustil niečo iné
                 Ok(r) => {
@@ -158,8 +155,6 @@ impl Spojka {
         }
     }
 }
-
-type Vysledok = Result<Prehratelne, ChybaZdroja>;
 
 /// Čo si človek pustil; čo nevybral, zvolí program a server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -197,13 +192,7 @@ fn odkaz(serial: &str, id: &str) -> String {
 /// Dielo pre prehrávač. Na server sa čaká až v [`Dielo::priprav`].
 pub(crate) fn dielo(spojka: Spojka, z: Zadanie, p: Popis, hodiny: fn() -> i64) -> Dielo {
     let zrus: Arc<AtomicBool> = Arc::default();
-    let relacia = Arc::new(Relacia {
-        spojka: spojka.clone(),
-        id: z.id.clone(),
-        subor: z.verzia.clone(),
-        hodiny,
-        stav: Mutex::default(),
-    });
+    let relacia = Arc::new(Relacia::nova(spojka.clone(), &z, hodiny));
     let serial = p.serial.unwrap_or_default();
     let sused = |(id, nazov): (String, String)| Sused { nazov, co: odkaz(&serial, &id) };
     let (predosly, dalsi) = (p.predosly.map(sused), p.dalsi.map(sused));
@@ -238,88 +227,6 @@ pub(crate) fn dielo(spojka: Spojka, z: Zadanie, p: Popis, hodiny: fn() -> i64) -
         po_chybe: None,
         pozeranie: Pozeranie { co, hlas, zrus, titulky: Some(Arc::new(move |stopa| vybrane.titulky(stopa))) },
         priprav: Some(Priprava::nova(move |d, plati| priprav.priprav(d, plati))),
-    }
-}
-
-/// Posledné, čo sa o mieste vo filme hlásilo.
-#[derive(Default)]
-struct StavRelacie {
-    zacate: bool,
-    poloha_ms: u64,
-    dlzka_ms: Option<u64>,
-    /// posledné hlásenie: kedy a či film stál
-    hlasene: i64,
-    stoji: bool,
-    /// posledná pauza alebo posun sa nehlásili
-    dlh: bool,
-    jazyk: Option<String>,
-    /// relácia HLS, ktorá práve hrá
-    prud: Option<String>,
-}
-
-/// Jedno pozeranie. Keď zanikne posledný, kto ho drží, server sa dozvie, že divák skončil.
-struct Relacia {
-    spojka: Spojka,
-    id: String,
-    subor: Option<String>,
-    hodiny: fn() -> i64,
-    stav: Mutex<StavRelacie>,
-}
-
-impl Relacia {
-    fn hlasenie(&self, s: &StavRelacie, udalost: UdalostPriebehu) -> Priebeh {
-        Priebeh {
-            subor: self.subor.clone(),
-            dlzka_ms: s.dlzka_ms,
-            jazyk_zvuku: s.jazyk.clone(),
-            relacia: s.prud.clone(),
-            ..Priebeh::nove(&self.id, s.poloha_ms, udalost)
-        }
-    }
-
-    fn zacni(&self, p: &Prehratelne) {
-        let mut s = zamok(&self.stav);
-        s.jazyk = p.plan.zvuk.as_ref().and_then(|z| z.jazyk.clone());
-        s.dlzka_ms = p.plan.dlzka_ms;
-        s.prud = p.plan.relacia.clone();
-        if !std::mem::replace(&mut s.zacate, true) {
-            s.poloha_ms = p.plan.pokracovat_ms.unwrap_or(0);
-            s.hlasene = (self.hodiny)();
-            self.spojka.priebeh(self.hlasenie(&s, UdalostPriebehu::Start));
-        }
-    }
-
-    fn miesto(&self, k: &KdeSom) {
-        let mut s = zamok(&self.stav);
-        if !s.zacate {
-            return;
-        }
-        let teraz = (self.hodiny)();
-        let stoji = k.chvila == Chvila::Stoji;
-        let to_iste = s.stoji && k.poloha_ms.abs_diff(s.poloha_ms) < 1000;
-        s.poloha_ms = k.poloha_ms;
-        s.dlzka_ms = k.trvanie_ms.or(s.dlzka_ms);
-        if stoji && to_iste {
-            return;
-        }
-        let odstup = if stoji || s.dlh { HLADA_MIESTO_S } else { PRIEBEH_KAZDYCH_S };
-        if (0..odstup).contains(&(teraz - s.hlasene)) {
-            s.dlh |= stoji;
-            return;
-        }
-        (s.hlasene, s.stoji, s.dlh) = (teraz, stoji, false);
-        let udalost = if stoji { UdalostPriebehu::Pauza } else { UdalostPriebehu::Priebeh };
-        self.spojka.priebeh(self.hlasenie(&s, udalost));
-    }
-}
-
-impl Drop for Relacia {
-    fn drop(&mut self) {
-        let s = self.stav.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if s.zacate {
-            let s = std::mem::take(s);
-            self.spojka.priebeh(self.hlasenie(&s, UdalostPriebehu::Stop));
-        }
     }
 }
 
@@ -440,11 +347,7 @@ impl Otvarac {
 
     fn novy_plan(&self, s: &mut Otvorene, zvuk: Option<u32>) -> Result<(), ChybaZdroja> {
         s.zahod(&self.spojka);
-        let (zacate, poloha) = {
-            let r = zamok(&self.relacia.stav);
-            (r.zacate, r.poloha_ms)
-        };
-        let od = zacate.then_some(poloha);
+        let od = self.relacia.kde();
         s.p = Some(self.spojka.plan(&self.z, zvuk, od, &|| self.plati())?);
         Ok(())
     }
@@ -510,6 +413,7 @@ fn otvor_prud(p: &Prehratelne) -> Result<lyra_prud::s3::OtvorenyPlan, String> {
             Err(orchidea_jadro::Chyba::VstupVystup("HLS: mimo pripravenej časti".into()))
         })),
         od_prveho: true,
+        prazdny_redsie: true,
         ..VolbyHls::default()
     };
     otvor_ulohu(&u, overenie(&u.adresa), VolbyVlakna::default(), hls).map_err(|e| e.to_string())
@@ -520,6 +424,8 @@ fn veta(chyba: &str) -> ChybaZdroja {
     let ma = |t: &str| chyba.contains(t);
     let (text, znova) = if ma(ZRUSENE) {
         (ZRUSENE, false)
+    } else if ma("stále prázdny") {
+        ("Server Kinovny film nestihol pripraviť. Skús to o chvíľu znova alebo vyber inú verziu.", true)
     } else if ma("odpovedal 404") || ma("odpovedal 410") {
         ("Server Kinovny tento súbor už nemá.", false)
     } else if ma("odmietol") || ma("odpovedal 4") {

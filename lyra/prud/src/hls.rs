@@ -190,6 +190,9 @@ pub struct VolbyHls {
     pub posun_mimo: Option<PosunMimo>,
     /// H490: rastúci zoznam začať prvým segmentom, nie pri konci – server pripravil prúd od miesta, ktoré sa vypýtalo
     pub od_prveho: bool,
+    /// H493: kým server nepripraví prvý segment, na zoznam sa pýtať čoraz redšie (od 0,5 s po
+    /// [`NAJREDSIE_PRAZDNY`]); `false` = stále po 0,5 s
+    pub prazdny_redsie: bool,
     /// H52: koľkokrát stiahnuť znova prerušené telo zoznamu alebo segmentu
     pub opakovani: u32,
     /// H52: odstup pred prvým opakovaním (ďalšie dvojnásobné, najviac 8-násobok)
@@ -324,6 +327,7 @@ impl Default for VolbyHls {
             doplnit_otazku: false,
             posun_mimo: None,
             od_prveho: false,
+            prazdny_redsie: false,
             opakovani: 4,
             prvy_odstup: Duration::from_millis(500),
             zivy_bez_konca: true,
@@ -340,6 +344,8 @@ impl Default for VolbyHls {
     }
 }
 
+/// Najdlhší odstup otázok na zoznam, ktorý ešte nemá segmenty ([`VolbyHls::prazdny_redsie`]).
+const NAJREDSIE_PRAZDNY: Duration = Duration::from_secs(2);
 /// Najväčší zoznam (B).
 const NAJVIAC_ZOZNAM: usize = 4 << 20;
 /// Najväčšia inicializácia (B).
@@ -2250,9 +2256,13 @@ impl KontajnerHls {
         let mut zoznam = zoznam;
         // rastúci zoznam ešte bez segmentov: počkať, kým server prvý vygeneruje
         let do_kedy = Instant::now() + volby.cakanie_na_segment;
+        let mut odstup = Duration::from_millis(500);
         while zoznam.segmenty.is_empty() && !zoznam.koniec {
-            if Instant::now() >= do_kedy || !crate::vlakno::spi(Duration::from_millis(500)) {
+            if Instant::now() >= do_kedy || !crate::vlakno::spi(odstup) {
                 return Err(Chyba::VstupVystup("HLS: zoznam je stále prázdny".into()));
+            }
+            if volby.prazdny_redsie {
+                odstup = (odstup * 3 / 2).min(NAJREDSIE_PRAZDNY);
             }
             match nacitaj_zoznam(&*st, &adresa, Opakovanie::z(&volby))? {
                 Hls::Medialny(m) => zoznam = m,

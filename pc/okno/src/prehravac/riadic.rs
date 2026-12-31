@@ -23,9 +23,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Pri rýchlom prepínaní staníc sa otvorí až tá, na ktorej človek chvíľu ostane; server tak dostane jednu požiadavku.
+/// Pri rýchlom prepínaní staníc alebo dielov sa otvorí až to, na čom človek chvíľu ostane; server tak dostane jednu
+/// požiadavku.
 const PREPINANIE: Duration = Duration::from_millis(200);
-/// Dve stanice do takejto chvíle po sebe = človek prepína.
+/// Dve pustenia do takejto chvíle po sebe = človek prepína.
 const PREPINA: Duration = Duration::from_millis(900);
 /// Hlasitosť a ostatné zvyky sa uložia, až keď sa posuvník ustáli.
 const USTALENIE: Duration = Duration::from_secs(1);
@@ -293,9 +294,11 @@ impl Vlakno {
                         continue;
                     }
                     self.skonci();
-                    let stanica = co.kluc("druh").and_then(Json::text).as_deref() == Some("stanica");
+                    let druh = co.kluc("druh").and_then(Json::text).unwrap_or_default();
+                    // stanica obsadí spojenie, titulu z Kinovny server pripraví prúd
+                    let na_serveri = matches!(druh.as_str(), "stanica" | "kn_film" | "kn_diel");
                     let prepina = self.pustene.replace(Instant::now()).is_some_and(|p| p.elapsed() < PREPINA);
-                    if stanica
+                    if na_serveri
                         && prepina
                         && let Ok(dalsia) = prijmi.recv_timeout(PREPINANIE)
                     {
@@ -462,7 +465,7 @@ impl Vlakno {
                 if !std::mem::replace(&mut f.hralo, true) {
                     f.ohlasene = Instant::now();
                 } else if std::mem::take(&mut f.posunute) {
-                    f.ohlas(&self.spolocne, Chvila::Stoji);
+                    f.ohlas(&self.spolocne, Chvila::Posun);
                 } else if f.ohlasene.elapsed() >= MIESTO {
                     f.ohlas(&self.spolocne, Chvila::Hra);
                 }

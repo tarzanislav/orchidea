@@ -147,7 +147,7 @@ fn kluce_alebo_nic(o: &Json) -> Vec<String> {
 
 #[test]
 fn kniznica_podrobnosti_a_oznacenia() {
-    let s = Skuska::nova("most", 60, 10, 60);
+    let mut s = Skuska::nova("most", 60, 10, 60);
     let od = s.k.celkom();
     let o = s.ok(r#"{"prikaz":"kn_stav"}"#);
     assert_eq!((text(&o, "stav"), cislo(&o, "filmov"), cislo(&o, "serialov")), ("pripojene".into(), 60, 10));
@@ -241,8 +241,11 @@ fn kniznica_podrobnosti_a_oznacenia() {
     }
     s.k.svet().odmieta = None;
     std::thread::sleep(Duration::from_millis(100));
+    // Skúsiť znova hneď po chybe servera na server nejde, inak by ho klikanie dorazilo
+    assert!(s.posli(r#"{"prikaz":"kn_detail","kluc":"ff30","znova":true}"#).kluc("chyba").is_some());
     assert_eq!(s.k.celkom(), pred);
-    s.ok(r#"{"prikaz":"kn_detail","kluc":"ff30","znova":true}"#);
+    s.zavri();
+    s.h = Some(spusti(&s.d));
     s.hotove(t);
     s.uprac();
 }
@@ -287,7 +290,7 @@ fn vlastne_zoznamy() {
     s.uprac();
 }
 
-/// Po odmietnutí sa na server nejde, len prehrávanie áno; platí to aj po reštarte programu.
+/// Po odmietnutí sa minútu na server nejde, film však počká najviac desať sekúnd; platí to aj po reštarte programu.
 #[test]
 fn po_odmietnuti_ticho() {
     let mut s = Skuska::nova("ticho", 20, 5, 60);
@@ -309,7 +312,7 @@ fn po_odmietnuti_ticho() {
             s.posli(t);
         }
         std::thread::sleep(Duration::from_millis(300));
-        assert!(text(&s.posli(r#"{"prikaz":"kn_detail","kluc":"ff2"}"#), "chyba").contains("veľa práce"));
+        assert!(text(&s.posli(r#"{"prikaz":"kn_detail","kluc":"ff2"}"#), "chyba").contains("nestíha"));
         assert_eq!(s.k.celkom(), pred, "{:?}", s.k.pocty(pred));
         s.zavri();
         s.h = Some(spusti(&s.d));

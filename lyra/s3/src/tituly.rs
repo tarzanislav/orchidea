@@ -7,6 +7,8 @@
 //! - potom jedna strana novo pridaných raz za [`NOVINKY_S`],
 //! - raz za [`KONTROLA_S`] pomalá kontrola zmazaných, strana raz za [`ODSTUP_KONTROLY_S`],
 //! - najviac [`NAJVIAC_ZA_DEN`] požiadaviek za deň – počet sa ukladá, reštart programu ho nevynuluje,
+//! - prechod skončí aj vtedy, keď server dáva stále ďalší kurzor, ale nič nové (prázdna alebo zopakovaná strana), a po
+//!   [`STRAN_PRECHODU`] stranách vždy; na server sa potom ide až o deň,
 //! - po chybe odstup od [`PRVY_ODKLAD_S`] dvojnásobne až [`NAJDLHSI_ODKLAD_S`], dlhší `Retry-After` platí,
 //! - druh, ktorý človek vypol, sa nepýta; keď je vypnuté oboje, nejde na server nič.
 //!
@@ -37,6 +39,8 @@ pub const NOVINKY_S: i64 = 24 * 3600;
 pub const KONTROLA_S: i64 = 30 * 24 * 3600;
 /// Najviac požiadaviek za deň (celý zoznam 40 000 titulov).
 pub const NAJVIAC_ZA_DEN: u32 = 200;
+/// Najviac strán jedného prechodu; [`NAJVIAC_TITULOV`] sa doň zmestí, aj keď server dáva po 80 tituloch.
+pub const STRAN_PRECHODU: u32 = 250;
 /// Prvý a najdlhší odklad po chybe (s).
 pub const PRVY_ODKLAD_S: i64 = 60;
 pub const NAJDLHSI_ODKLAD_S: i64 = 6 * 3600;
@@ -88,13 +92,17 @@ impl std::fmt::Debug for TitulServera {
 pub struct StranaTitulov {
     pub tituly: Vec<TitulServera>,
     pub dalsi_kurzor: Option<String>,
+    /// koľko položiek server poslal, aj s tými, ktoré v `tituly` nie sú (chystané, iné druhy)
+    pub poslanych: usize,
 }
 
 /// Rozloží `GET /items`; tituly bez súboru (chystané) a iné druhy vynechá.
 pub fn rozober_stranu_titulov(telo: &[u8]) -> Result<StranaTitulov, Chyba> {
     let j = rozober_json(telo)?;
+    let polozky = j.kluc("items").map(Json::prvky).unwrap_or_default();
     Ok(StranaTitulov {
-        tituly: j.kluc("items").map(Json::prvky).unwrap_or_default().into_iter().filter_map(titul).collect(),
+        poslanych: polozky.len(),
+        tituly: polozky.into_iter().filter_map(titul).collect(),
         dalsi_kurzor: j.kluc("next_cursor").and_then(Json::neprazdny_text),
     })
 }
@@ -312,6 +320,15 @@ impl ZoznamTitulov {
         hotove.into_iter().find(|&i| kontrola(&self.diely[i])).map(Praca::Cely)
     }
 
+    /// Čas uložený, keď boli hodiny počítača v budúcnosti, by obnovu zastavil aj na roky.
+    pub fn oprav_hodiny(&mut self, teraz: i64) {
+        self.dalsia = self.dalsia.min(teraz + NAJDLHSI_ODKLAD_S);
+        self.den = self.den.min(teraz.div_euclid(DEN_S));
+        for d in &mut self.diely {
+            (d.cely, d.novinky) = (d.cely.min(teraz), d.novinky.min(teraz));
+        }
+    }
+
     /// O koľko sa ozvať znova; `None` = netreba nič (všetko vypnuté).
     pub fn budenie(&self, teraz: i64, z: Zapnute) -> Option<Duration> {
         if !z.filmy && !z.serialy {
@@ -367,9 +384,11 @@ impl ZoznamTitulov {
             }
         }
         let den = teraz.div_euclid(DEN_S);
-        if self.den != den {
-            (self.den, self.poslane) = (den, 0);
+        // hodiny posunuté späť počet nevynulujú
+        if den > self.den {
+            self.poslane = 0;
         }
+        self.den = den;
         self.poslane += 1;
         let s = match nacitaj(&f) {
             Ok(s) => s,
@@ -393,7 +412,10 @@ impl ZoznamTitulov {
         self.dalsia = teraz + ODSTUP_PRVEHO_S;
         let kurzor = s.dalsi_kurzor.filter(|k| !k.is_empty() && Some(k) != f.kurzor.as_ref());
         Krok::Hotovo(match praca {
-            Praca::Cely(i) => self.strana_celeho(i, s.tituly, kurzor, teraz),
+            Praca::Cely(i) => {
+                let kurzor = kurzor.filter(|_| s.poslanych.max(s.tituly.len()) > 0);
+                self.strana_celeho(i, s.tituly, kurzor, teraz)
+            }
             Praca::Novinky(d) => self.strana_noviniek(d, s.tituly, kurzor, teraz),
         })
     }
@@ -401,9 +423,18 @@ impl ZoznamTitulov {
     fn strana_celeho(&mut self, i: usize, v: Vec<TitulServera>, kurzor: Option<String>, teraz: i64) -> bool {
         let d = &mut self.diely[i];
         let mut p = d.prechod.take().unwrap_or_default();
-        p.nove.extend(v.into_iter().filter(|t| t.serial == (i == 1)));
+        let mut v: Vec<TitulServera> = v.into_iter().filter(|t| t.serial == (i == 1)).collect();
+        let bolo = v.len();
+        {
+            let videne: HashSet<&str> = p.nove.iter().map(|t| t.id.as_str()).collect();
+            v.retain(|t| !videne.contains(t.id.as_str()));
+        }
+        // strana, na ktorej je len to, čo už bolo, je koniec: server sa točí dookola
+        let opakovana = bolo > 0 && v.is_empty();
+        p.nove.append(&mut v);
         p.stran += 1;
-        if let Some(k) = kurzor.filter(|_| p.nove.len() < NAJVIAC_TITULOV) {
+        let staci = opakovana || p.nove.len() >= NAJVIAC_TITULOV || p.stran >= STRAN_PRECHODU;
+        if let Some(k) = kurzor.filter(|_| !staci) {
             p.kurzor = Some(k);
             self.ulozit |= p.stran.is_multiple_of(ULOZIT_PO);
             let prvy = !d.hotovy();
@@ -911,6 +942,59 @@ mod skusky {
         let mut s = Server::novy(450, 30);
         s.bez(&mut z, T0, T0 + 600, OBE);
         assert_eq!((s.poziadavky.len(), z.pocet(false), z.pocet(true)), (3 + 1, 450, 30));
+    }
+
+    /// Server, ktorý dáva stále nový kurzor: raz nič, raz tú istú stranu, raz len chystané tituly.
+    #[test]
+    fn nekonecny_kurzor() {
+        let strana = |tituly: usize, poslanych: usize| {
+            let t = |i| TitulServera { id: format!("t{i}"), nazov: "N".into(), ..Default::default() };
+            StranaTitulov { tituly: (0..tituly).map(t).collect(), poslanych, dalsi_kurzor: None }
+        };
+        let filmy = Zapnute { filmy: true, serialy: false };
+        for (tituly, poslanych, prvy_den, spolu, filmov) in
+            [(0, 0, 1, 5, 0), (200, 200, 2, 6, 200), (0, 200, 200, 250 + 3, 0)]
+        {
+            let mut z = ZoznamTitulov::novy("a");
+            let (mut teraz, mut n, mut v_prvy_den) = (T0 / DEN_S * DEN_S, 0, 0);
+            let koniec = teraz + 5 * DEN_S;
+            while teraz < koniec {
+                z.krok(teraz, filmy, &mut |_| {
+                    n += 1;
+                    Ok(StranaTitulov { dalsi_kurzor: Some(format!("k{n}")), ..strana(tituly, poslanych) })
+                });
+                if teraz < koniec - 4 * DEN_S {
+                    v_prvy_den = n;
+                }
+                teraz += z.budenie(teraz, filmy).unwrap().as_secs().max(1) as i64;
+            }
+            assert_eq!((v_prvy_den, n, z.pocet(false)), (prvy_den, spolu, filmov), "{tituly} {poslanych}");
+            assert!(!z.nacitava(filmy), "prvé načítanie skončí");
+        }
+    }
+
+    /// Hodiny počítača boli v budúcnosti a potom sa opravili: zoznam sa obnovuje ďalej.
+    #[test]
+    fn hodiny_v_buducnosti() {
+        let mut s = Server::novy(300, 0);
+        let filmy = Zapnute { filmy: true, serialy: false };
+        let buducnost = T0 + 4 * 365 * DEN_S;
+        let mut z = ZoznamTitulov::novy("a");
+        s.bez(&mut z, buducnost, buducnost + 60, filmy);
+        s.chyba = Some(503);
+        s.bez(&mut z, buducnost + DEN_S, buducnost + DEN_S + 600, filmy);
+        s.chyba = None;
+        let mut z = ZoznamTitulov::z_textu(&z.text(), "a").unwrap();
+        assert!(z.budenie(T0, filmy).unwrap() > Duration::from_secs(300 * 86_400));
+        z.oprav_hodiny(T0);
+        assert!(z.budenie(T0, filmy).unwrap() <= Duration::from_secs(DEN_S as u64));
+        s.poziadavky.clear();
+        s.bez(&mut z, T0, T0 + 2 * DEN_S, filmy);
+        assert!((1..=2).contains(&s.poziadavky.len()), "{}", s.poziadavky.len());
+        // strop dňa sa posunutím hodín späť neobíde
+        (z.den, z.poslane) = (T0.div_euclid(DEN_S) + 1, NAJVIAC_ZA_DEN);
+        z.oprav_hodiny(T0);
+        assert!(matches!(z.krok(T0, filmy, &mut |_| panic!("nad strop")), Krok::Nic));
     }
 
     #[test]

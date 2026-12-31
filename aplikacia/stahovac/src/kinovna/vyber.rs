@@ -1,6 +1,6 @@
 //! **Prezeranie knižnice Kinovne:** výber, hľadanie, filtre a radenie nad zoznamom titulov v pamäti. Server o tom nevie.
 
-use super::karta::Karta;
+use super::karta::{Karta, rozpozerany};
 use lyra_iptv::bez_diakritiky;
 use lyra_s3::TitulServera;
 use std::cmp::Reverse;
@@ -87,7 +87,7 @@ impl Kniznica {
                     Moje::Oblubene => u.oblubene,
                     Moje::Chcem => u.na_neskor,
                     Moje::Rozpozerane if t.serial => u.zacate && !pozrety(k, t),
-                    Moje::Rozpozerane => !u.pozrete && u.priebeh.is_some_and(|p| p > 0.0 && p < 0.95),
+                    Moje::Rozpozerane => rozpozerany(u),
                     Moje::Pozrete => pozrety(k, t),
                 };
                 let ma = |s: &String| {

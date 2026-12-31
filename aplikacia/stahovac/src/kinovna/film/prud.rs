@@ -2,7 +2,7 @@
 //! O nový plán (vypršaná adresa, skok v HLS mimo pripravenej časti) sa stará sám a prehrávač pritom nečaká.
 
 use super::titulky::Vonkajsie;
-use super::{Prehratelne, Relacia, Spojka, Vysledok, Zadanie, otvor_prud, zamok};
+use super::{Prehratelne, Pride, Relacia, Spojka, Zadanie, otvor_prud};
 use crate::prehravanie::overenie;
 use lyra_prud::OtvaracHttp;
 use lyra_prud::rozsah::Ovladanie;
@@ -15,7 +15,7 @@ use orchidea_media::stopa::DruhStopy;
 use orchidea_media::znacky::Znacky;
 use orchidea_media::{Paket, Stopa};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 const MS: i64 = 1_000_000;
@@ -27,7 +27,7 @@ const TITULKY_SPAT_NS: i64 = 15_000 * MS;
 const BLIZKO_NS: i64 = 1_500 * MS;
 /// Kľúčová snímka pred miestom posunu býva bližšie; ďalej znamená, že prúd tam ešte nesiaha.
 const DALEKO_NS: i64 = 15_000 * MS;
-/// Nová adresa sa po neúspechu skúša najskôr po tomto čase.
+/// Keď server odmietne aj novú adresu, ďalšia sa pýta najskôr po tomto čase a potom vždy dvakrát redšie.
 const ADRESA_ZNOVA: Duration = Duration::from_secs(5);
 
 /// Keď človek skáče po filme rýchlo za sebou, plán sa pýta až pre miesto, na ktorom ostane.
@@ -37,7 +37,7 @@ const USTALENIE: Duration = Duration::from_millis(300);
 /// HLS sa presúva inam.
 enum Presun {
     Ustaluje(Instant),
-    Plan(Receiver<Vysledok>),
+    Plan(Pride),
     Otvara(Box<OtvorenyPlan>, Box<Prehratelne>),
 }
 
@@ -72,8 +72,10 @@ pub(super) struct Prud {
     /// po posune ešte neprišiel paket: chyba znamená, že prúd tam nesiaha
     po_posune: Option<i64>,
     ovladanie: Option<Ovladanie>,
-    adresa: Option<Receiver<Vysledok>>,
+    adresa: Option<Pride>,
     adresa_o: Option<Instant>,
+    /// koľko adries za sebou neprinieslo ani jeden paket
+    adries: u32,
 }
 
 impl std::fmt::Debug for Prud {
@@ -82,13 +84,17 @@ impl std::fmt::Debug for Prud {
     }
 }
 
+/// Čas zo servera v nanosekundách. Nezmysel (viac než tisíc hodín) sa oreže, aby sa s ním dalo počítať.
+fn z_ms(ms: u64) -> i64 {
+    i64::try_from(ms.min(1_000 * 3_600_000)).unwrap_or(0) * MS
+}
+
 /// Čas filmu, ktorým sa prúd začína, mínus čas jeho prvého paketu.
 fn posun_osi(p: &Prehratelne, k: &dyn Kontajner) -> i64 {
     if !p.plan.je_hls() {
         return 0;
     }
-    let od = i64::try_from(p.plan.posun_prudu_ms.unwrap_or(0)).unwrap_or(0) * MS;
-    od - k.zaciatok_ns().unwrap_or(0)
+    z_ms(p.plan.posun_prudu_ms.unwrap_or(0)) - k.zaciatok_ns().unwrap_or(0)
 }
 
 impl Prud {
@@ -101,7 +107,7 @@ impl Prud {
         relacia: Arc<Relacia>,
     ) -> Prud {
         let hls = p.plan.je_hls();
-        let dlzka = p.plan.dlzka_ms.and_then(|d| i64::try_from(d).ok()).map(|d| d * MS);
+        let dlzka = p.plan.dlzka_ms.map(z_ms);
         Prud {
             stopy: k.stopy().to_vec(),
             presunuta: None,
@@ -123,6 +129,7 @@ impl Prud {
             ovladanie: None,
             adresa: None,
             adresa_o: None,
+            adries: 0,
             k,
         }
     }
@@ -200,7 +207,7 @@ impl Prud {
     fn obnov_adresu(&mut self) {
         let Some(o) = self.ovladanie.as_ref().filter(|o| o.treba_novu_adresu()) else { return };
         if let Some(rx) = &self.adresa {
-            let p = match rx.try_recv() {
+            let p = match rx.plan.try_recv() {
                 Err(TryRecvError::Empty) => return,
                 Ok(Ok(p)) => Some(p),
                 _ => None,
@@ -209,8 +216,8 @@ impl Prud {
             if let Some(o2) = p.and_then(|p| OtvaracHttp::novy(&p.adresa, overenie(&p.adresa)).ok()) {
                 o.vymen(Arc::new(o2));
             }
-        } else if self.adresa_o.is_none_or(|a| a.elapsed() >= ADRESA_ZNOVA) {
-            self.adresa_o = Some(Instant::now());
+        } else if self.adresa_o.is_none_or(|a| a.elapsed() >= ADRESA_ZNOVA * (1 << self.adries.min(6)) / 2) {
+            (self.adresa_o, self.adries) = (Some(Instant::now()), self.adries + 1);
             self.adresa = Some(self.spojka.vypytaj(&self.z, self.zvuk, None));
         }
     }
@@ -235,11 +242,11 @@ impl Prud {
         let dalej = match p {
             Presun::Ustaluje(od) if od.elapsed() < USTALENIE => Presun::Ustaluje(od),
             Presun::Ustaluje(_) => self.plan_od(ciel),
-            Presun::Plan(rx) => match rx.try_recv() {
+            Presun::Plan(rx) => match rx.plan.try_recv() {
                 Err(TryRecvError::Empty) => Presun::Plan(rx),
                 Ok(Ok(p)) => {
                     self.prud_servera = p.plan.relacia.clone();
-                    zamok(&self.relacia.stav).prud = p.plan.relacia.clone();
+                    self.relacia.iny_prud(p.plan.relacia.clone());
                     Presun::Otvara(Box::new(otvor_prud(&p).map_err(chyba)?), Box::new(p))
                 }
                 Ok(Err(e)) => return Err(chyba(e.text)),
@@ -324,6 +331,7 @@ impl Kontajner for Prud {
         }
         match self.k.dalsi_paket() {
             Ok(Some(p)) => {
+                self.adries = 0;
                 let ciel = self.po_posune.take();
                 if let Some(ciel) = ciel.filter(|c| self.cas_paketu(&p).is_some_and(|t| c - t > DALEKO_NS)) {
                     // prúd ide len po koniec pripravenej časti
@@ -356,7 +364,7 @@ impl Kontajner for Prud {
             return self.k.posun(ciel_ns, sposob);
         }
         let prvy = !std::mem::replace(&mut self.zacate, true);
-        zamok(&self.relacia.stav).poloha_ms = u64::try_from(ciel_ns / MS).unwrap_or(0);
+        self.relacia.posun(u64::try_from(ciel_ns / MS).unwrap_or(0));
         let od_zaciatku = ciel_ns - self.zaciatok_prudu();
         if self.presun.is_some() || od_zaciatku < -BLIZKO_NS {
             self.presun_na(ciel_ns);
@@ -395,5 +403,17 @@ impl Kontajner for Prud {
 impl Drop for Prud {
     fn drop(&mut self) {
         self.spojka.koniec_prudu(self.prud_servera.take());
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    #[test]
+    fn nezmyselny_cas_zo_servera() {
+        assert_eq!(z_ms(1_500), 1_500 * MS);
+        // so zvyškom osi filmu sa dá ďalej počítať bez pretečenia
+        assert!(z_ms(u64::MAX).checked_add(z_ms(u64::MAX)).is_some());
     }
 }

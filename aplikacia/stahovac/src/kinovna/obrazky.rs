@@ -1,6 +1,7 @@
 //! **Plagáty a obrázky Kinovne.** Sťahujú sa len tie, ktoré sú práve vidieť, najviac dva naraz, a ostanú na disku so
 //! stropom veľkosti. Nový zoznam nahrádza predošlý: čo už na obrazovke nie je, sa nesťahuje.
 
+use super::rozmer::rozmer;
 use super::strazca::{PrenosSoStrazcom, Strazca};
 use super::vlakno::prenos;
 use crate::pracovnik::uprac_subory;
@@ -15,7 +16,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub const PRIECINOK: &str = "kinovna-obrazky";
 const NAJVIAC_NA_DISKU: u64 = 300 << 20;
-const NAJVIAC_OBRAZKA: usize = 8 << 20;
+/// Obrázok väčší než toto sa neuloží: zmenšený plagát má desiatky kB, pozadie na celú šírku stovky. Server, ktorý
+/// zmenšovať nevie, posiela pôvodnú veľkosť.
+const NAJVIAC_PLAGATU: usize = 1 << 20;
+const NAJVIAC_POZADIA: usize = 3 << 20;
+/// Najviac bodov obrázka; v okne ich každý zaberie štyri bajty.
+const NAJVIAC_BODOV: u64 = 16_000_000;
 /// Najviac spojení naraz.
 const SPOJENI: usize = 2;
 /// Po toľkých stiahnutých sa skontroluje miesto.
@@ -73,6 +79,8 @@ struct Fronta {
     /// kedy server naposledy odmietol token
     odmietnuty: Option<Instant>,
     stiahnutych: u32,
+    /// zvýši sa odpojením; čo sa vtedy ešte sťahovalo, sa už neuloží
+    odpojeni: u32,
     koniec: bool,
 }
 
@@ -190,7 +198,9 @@ impl Obrazky {
     /// Odhlásenie: obrázky patria serveru, ktorý už program nepozná.
     pub fn vymaz(&self) {
         self.nastav_pristup(None);
-        zamok(&self.spolocne).vypadok = None;
+        let mut f = zamok(&self.spolocne);
+        f.vypadok = None;
+        f.odpojeni += 1;
         let _ = std::fs::remove_dir_all(&self.priecinok);
     }
 
@@ -307,6 +317,11 @@ impl Vlakno {
     }
 
     fn stiahni(&mut self, z: &ZiadostObrazka, p: &Pristup) -> Result<(), Chyba> {
+        let c = subor(&self.priecinok, z);
+        // dosťahoval sa práve vtedy, keď si ho stránka pýtala znova
+        if c.exists() {
+            return Ok(());
+        }
         if self.klient.as_ref().is_none_or(|(t, _)| *t != p.token) {
             let prenos = PrenosSoStrazcom { vnutro: prenos(&p.server), strazca: self.strazca.clone() };
             let k = Klient::novy(&p.server, Box::new(prenos), Box::new(LenToken(p.token.clone())))?;
@@ -317,9 +332,18 @@ impl Vlakno {
             Tvar::Pozadie => vyber_sirku_pozadia(&p.sirky, z.tvar.sirka()),
             _ => vyber_sirku(&p.sirky, z.tvar.sirka()),
         };
+        let odpojeni = zamok(&self.spolocne).odpojeni;
         let url = k.adresa_obrazka(&z.adresa, sirka)?;
-        let b = k.otvor_s_tokenom(&url)?.cele(NAJVIAC_OBRAZKA)?;
-        let c = subor(&self.priecinok, z);
+        let zmenseny = sirka.is_some() && z.tvar != Tvar::Pozadie;
+        let b = k.otvor_s_tokenom(&url)?.cele(if zmenseny { NAJVIAC_PLAGATU } else { NAJVIAC_POZADIA })?;
+        let bodov = rozmer(&b).map_or(0, |(s, v)| u64::from(s) * u64::from(v));
+        if !(1..=NAJVIAC_BODOV).contains(&bodov) {
+            return Err(Chyba::Odpoved("obrázok je priveľký alebo to nie je obrázok".into()));
+        }
+        let f = zamok(&self.spolocne);
+        if f.odpojeni != odpojeni {
+            return Err(Chyba::Nesparovane);
+        }
         let nove = c.with_extension("nove");
         // bez miesta na disku sa obrázok neukáže, program ide ďalej
         let _ = std::fs::create_dir_all(&self.priecinok);

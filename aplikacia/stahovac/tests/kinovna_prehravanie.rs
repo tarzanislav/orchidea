@@ -224,7 +224,7 @@ fn diely_za_sebou() {
     s.k.svet().odmieta = None;
     s.k.svet().subor = None;
     let predtym = s.k.server.poziadavky().iter().filter(|p| p.metoda == "DELETE").count();
-    assert!(s.h().otvor(co("ds4.s4-r1-e3"), &|| false).is_err());
+    drop(pusti(&co("ds4.s4-r1-e3")));
     s.cakaj_server("koniec prúdu, ktorý nikto neotvoril", |k| {
         k.server.poziadavky().iter().filter(|p| p.metoda == "DELETE").count() > predtym
     });

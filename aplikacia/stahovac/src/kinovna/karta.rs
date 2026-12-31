@@ -3,7 +3,6 @@
 use super::vlakno::UpravaZoznamu;
 use crate::prehravanie::podnazov_dielu;
 use lyra_s3::tituly::bez_podpisu;
-use lyra_s3::typy::je_rozpozerana;
 use lyra_s3::{
     DetailPolozky, DruhPolozky, Obrazky, SuhrnPolozky, TitulServera, UdajePouzivatela, ZoznamServera,
 };
@@ -13,6 +12,15 @@ use std::sync::Arc;
 
 /// Najviac podrobností (a zvlášť zoznamov dielov) v pamäti; staršie sú na disku.
 const NAJVIAC: usize = 120;
+/// Tá istá otázka znova najskôr po tomto čase, aj keď odpoveď neprišla.
+const ZNOVA_PO_S: i64 = 10;
+/// Pri toľkých sériách, dieloch a tituloch mimo zoznamu odídu tie, ktoré už nič neukazuje.
+const NAJVIAC_POLOZIEK: usize = 3_000;
+/// Keď človek titul otvorí, čo je pozreté a kde skončil, smie byť najviac takto staré: medzitým mohol pozerať inde.
+pub const CERSTVE_S: i64 = 15 * 60;
+
+/// Od takého podielu je film alebo diel pozretý a medzi rozpozeranými už nie je; rovnako to ráta karta IPTV.
+pub const POZRETE_OD: f64 = 0.9;
 
 /// Odpoveď servera, ktorá sa pýta až na požiadanie.
 #[derive(Debug, Clone)]
@@ -21,36 +29,41 @@ pub struct Udaj<T> {
     /// kedy ju server dal (UTC s)
     pub kedy: i64,
     pub nacitava: bool,
-    /// prečo sa posledný pokus nepodaril; stará hodnota ostáva
+    /// prečo a kedy sa posledný pokus nepodaril; stará hodnota ostáva
     pub chyba: Option<String>,
+    pub neuspech: i64,
 }
 
 impl<T> Default for Udaj<T> {
     fn default() -> Self {
-        Udaj { hodnota: None, kedy: 0, nacitava: false, chyba: None }
+        Udaj { hodnota: None, kedy: 0, nacitava: false, chyba: None, neuspech: 0 }
     }
 }
 
 impl<T> Udaj<T> {
     pub fn prisla(&mut self, hodnota: T, kedy: i64) {
-        *self = Udaj { hodnota: Some(hodnota), kedy, nacitava: false, chyba: None };
+        *self = Udaj { hodnota: Some(hodnota), kedy, ..Udaj::default() };
     }
 
     /// Uložená odpoveď, ktorá už neplatí: ukáže sa, ale na novú sa ešte čaká.
     pub fn stara(&mut self, hodnota: T, kedy: i64) {
-        *self = Udaj { hodnota: Some(hodnota), kedy, nacitava: true, chyba: None };
+        *self = Udaj { hodnota: Some(hodnota), kedy, nacitava: true, ..Udaj::default() };
     }
 
-    pub fn neprisla(&mut self, chyba: String) {
-        (self.nacitava, self.chyba) = (false, Some(chyba));
+    pub fn neprisla(&mut self, chyba: String, teraz: i64) {
+        (self.nacitava, self.chyba, self.neuspech) = (false, Some(chyba), teraz);
     }
 
-    /// Treba sa pýtať? Po chybe sa server znova pýta, až keď to človek chce.
+    /// Treba sa pýtať? Po chybe sa server znova pýta, až keď to človek chce; kým je čo ukázať, chybu nevidí, preto to
+    /// program neskôr skúsi sám.
     pub fn treba(&self, teraz: i64, plati_s: i64, znova: bool) -> bool {
-        // dvojklik na Skúsiť znova nie sú dve otázky
-        let prave = self.hodnota.is_some() && (0..10).contains(&(teraz - self.kedy));
-        let stare = self.hodnota.is_none() || teraz - self.kedy >= plati_s;
-        !self.nacitava && if znova { !prave } else { stare && self.chyba.is_none() }
+        // dvojklik na Skúsiť znova nie sú dve otázky, ani keď server odpovedá chybou
+        let prave = |kedy| (0..ZNOVA_PO_S).contains(&(teraz - kedy));
+        let nedavno =
+            self.hodnota.is_some() && prave(self.kedy) || self.chyba.is_some() && prave(self.neuspech);
+        let platne = self.hodnota.is_some() && (0..plati_s).contains(&(teraz - self.kedy));
+        let po_chybe = self.hodnota.is_some() && !(0..CERSTVE_S).contains(&(teraz - self.neuspech));
+        !self.nacitava && if znova { !nedavno } else { !platne && (self.chyba.is_none() || po_chybe) }
     }
 }
 
@@ -111,6 +124,11 @@ pub struct Karta {
     pub obsah: HashMap<String, Udaj<Vec<String>>>,
     /// veta pre človeka, ktorú treba raz ukázať
     pub oznam: Option<String>,
+}
+
+/// Je film alebo diel rozpozeraný? Či je pozretý, povie server; podiel len dopĺňa, čo ešte nestihol.
+pub fn rozpozerany(u: &UdajePouzivatela) -> bool {
+    !u.pozrete && u.priebeh.is_some_and(|p| p > 0.0 && p < POZRETE_OD)
 }
 
 fn obmedz<K: Clone + Eq + Hash, T>(m: &mut HashMap<K, Udaj<T>>) {
@@ -203,12 +221,9 @@ impl Karta {
     }
 
     fn rozpozerane(&self, id: &str) -> bool {
-        let Some(u) = self.udaje(id) else { return false };
-        match self.polozky.get(id) {
-            Some(p) => je_rozpozerana(&SuhrnPolozky { pouzivatel: u.clone(), ..p.clone() }),
-            // film, ktorý je len v zozname titulov
-            None => !u.pozrete && u.priebeh.is_some_and(|x| x > 0.0 && x < 0.95),
-        }
+        let celok = |p: &SuhrnPolozky| !matches!(p.druh, DruhPolozky::Film | DruhPolozky::Diel);
+        // čo v `polozky` nie je, je film zo zoznamu titulov
+        self.udaje(id).is_some_and(rozpozerany) && !self.polozky.get(id).is_some_and(celok)
     }
 
     /// Rozpozerané filmy a diely: najprv, čo sa hralo tu, potom v poradí servera.
@@ -244,23 +259,28 @@ impl Karta {
 
     /// Čo sa zmenilo pri titule, platí aj pre jeho série a diely, ktoré program pozná.
     pub fn oznac(&mut self, id: &str, co: Znacka, ano: bool) {
-        let mut u = self.udaje(id).cloned().unwrap_or_default();
-        match co {
-            Znacka::Oblubene => u.oblubene = ano,
-            Znacka::Chcem => u.na_neskor = ano,
-            Znacka::Pozrete => {
-                (u.pozrete, u.zacate, u.priebeh, u.pozicia_ms) = (ano, ano, None, None);
-                let deti = self.deti.get(id).and_then(|d| d.hodnota.clone()).unwrap_or_default();
-                if u.nepozretych.is_some() || !deti.is_empty() {
-                    let pocet = u32::try_from(deti.len()).ok().filter(|n| *n > 0);
-                    u.nepozretych = if ano { Some(0) } else { pocet.or(u.nepozretych) };
-                }
-                for d in deti {
-                    self.oznac(&d, co, ano);
+        let (mut caka, mut boli) = (vec![id.to_string()], HashSet::new());
+        while let Some(id) = caka.pop() {
+            // pokazený server môže poslať sériu, ktorá je sama v sebe
+            if !boli.insert(id.clone()) {
+                continue;
+            }
+            let mut u = self.udaje(&id).cloned().unwrap_or_default();
+            match co {
+                Znacka::Oblubene => u.oblubene = ano,
+                Znacka::Chcem => u.na_neskor = ano,
+                Znacka::Pozrete => {
+                    (u.pozrete, u.zacate, u.priebeh, u.pozicia_ms) = (ano, ano, None, None);
+                    let deti = self.deti.get(&id).and_then(|d| d.hodnota.clone()).unwrap_or_default();
+                    if u.nepozretych.is_some() || !deti.is_empty() {
+                        let pocet = u32::try_from(deti.len()).ok().filter(|n| *n > 0);
+                        u.nepozretych = if ano { Some(0) } else { pocet.or(u.nepozretych) };
+                    }
+                    caka.extend(deti);
                 }
             }
+            self.udaje.insert(id, u);
         }
-        self.udaje.insert(id.into(), u);
     }
 
     /// Má karta odpoveď, hoci aj starú?
@@ -274,8 +294,8 @@ impl Karta {
         }
     }
 
-    /// Treba sa servera pýtať? Ak áno, od tejto chvíle sa načítava.
-    pub fn ziada(&mut self, co: &Co, teraz: i64, znova: bool) -> bool {
+    /// Treba sa servera pýtať? Ak áno, od tejto chvíle sa načítava. `p` = ako dlho odpoveď platí ([`Co::plati_s`]).
+    pub fn ziada(&mut self, co: &Co, teraz: i64, p: i64, znova: bool) -> bool {
         fn ziada<T>(u: &mut Udaj<T>, teraz: i64, plati_s: i64, znova: bool) -> bool {
             let treba = u.treba(teraz, plati_s, znova);
             if treba {
@@ -283,7 +303,6 @@ impl Karta {
             }
             treba
         }
-        let p = co.plati_s();
         match co {
             Co::Prehlad => ziada(&mut self.prehlad, teraz, p, znova),
             Co::Podrobnosti(id) => ziada(self.podrobnosti.entry(id.clone()).or_default(), teraz, p, znova),
@@ -293,13 +312,13 @@ impl Karta {
         }
     }
 
-    pub fn neprisla(&mut self, co: &Co, chyba: String) {
+    pub fn neprisla(&mut self, co: &Co, chyba: String, teraz: i64) {
         match co {
-            Co::Prehlad => self.prehlad.neprisla(chyba),
-            Co::Podrobnosti(id) => self.podrobnosti.entry(id.clone()).or_default().neprisla(chyba),
-            Co::Deti(id) => self.deti.entry(id.clone()).or_default().neprisla(chyba),
-            Co::Zoznamy => self.zoznamy.neprisla(chyba),
-            Co::Obsah(id) => self.obsah.entry(id.clone()).or_default().neprisla(chyba),
+            Co::Prehlad => self.prehlad.neprisla(chyba, teraz),
+            Co::Podrobnosti(id) => self.podrobnosti.entry(id.clone()).or_default().neprisla(chyba, teraz),
+            Co::Deti(id) => self.deti.entry(id.clone()).or_default().neprisla(chyba, teraz),
+            Co::Zoznamy => self.zoznamy.neprisla(chyba, teraz),
+            Co::Obsah(id) => self.obsah.entry(id.clone()).or_default().neprisla(chyba, teraz),
         }
     }
 
@@ -361,6 +380,15 @@ impl Karta {
         obmedz(&mut self.podrobnosti);
         obmedz(&mut self.deti);
         obmedz(&mut self.obsah);
+        if self.polozky.len().max(self.udaje.len()) <= NAJVIAC_POLOZIEK {
+            return;
+        }
+        let zoznamy = self.deti.values().chain(self.obsah.values()).chain([&self.prehlad]);
+        let mut treba: HashSet<String> =
+            zoznamy.filter_map(|u| u.hodnota.as_ref()).flatten().cloned().collect();
+        treba.extend(self.podrobnosti.keys().chain(self.deti.keys()).chain(&self.hrane).cloned());
+        self.polozky.retain(|id, _| treba.contains(id));
+        self.udaje.retain(|id, _| treba.contains(id) || self.index.contains_key(id));
     }
 }
 
@@ -414,6 +442,24 @@ mod skusky {
         assert!(k.udaje("2").unwrap().pozrete && k.udaje("r").unwrap().nepozretych == Some(0));
         k.oznac("r", Znacka::Pozrete, false);
         assert!(!k.udaje("1").unwrap().pozrete && k.udaje("r").unwrap().nepozretych == Some(2));
+        // séria r vraj obsahuje aj svoj seriál
+        k.deti.entry("r".into()).or_default().prisla(vec!["2".into(), "s".into()], 1);
+        k.oznac("s", Znacka::Pozrete, true);
+        assert!(k.udaje("2").unwrap().pozrete && k.udaje("s").unwrap().pozrete);
+    }
+
+    #[test]
+    fn pamat_ma_strop() {
+        let mut k = Karta::default();
+        for s in 0..400 {
+            let diely = (0..20).map(|d| diel(&format!("{s}-{d}"), "s", "")).collect();
+            let ids = k.pridaj(diely);
+            k.deti.entry(s.to_string()).or_default().prisla(ids, s);
+            k.uprac();
+        }
+        assert!(k.polozky.len() <= NAJVIAC_POLOZIEK && k.udaje.len() <= NAJVIAC_POLOZIEK);
+        let posledne = k.deti["399"].hodnota.clone().unwrap();
+        assert!(posledne.iter().all(|id| k.polozky.contains_key(id)), "čo je na obrazovke, ostáva");
     }
 
     #[test]
@@ -422,10 +468,18 @@ mod skusky {
         assert!(u.treba(100, 60, false));
         u.nacitava = true;
         assert!(!u.treba(100, 60, true), "už sa načítava");
-        u.neprisla("nejde".into());
-        assert!(!u.treba(100, 60, false) && u.treba(100, 60, true), "po chybe až na želanie");
+        u.neprisla("nejde".into(), 100);
+        assert!(!u.treba(500, 60, false) && u.treba(110, 60, true), "po chybe až na želanie");
+        assert!(!u.treba(109, 60, true), "Skúsiť znova dookola nie je otázka dookola");
         u.prisla(1, 100);
         assert!(!u.treba(105, 60, true) && u.treba(120, 60, true) && !u.treba(159, 60, false));
         assert!(u.treba(160, 60, false));
+        u.neprisla("nejde".into(), 160);
+        assert!(
+            !u.treba(200, 60, false) && u.treba(160 + CERSTVE_S, 60, false),
+            "stará hodnota sa raz obnoví"
+        );
+        u.prisla(1, 100);
+        assert!(u.treba(40, 60, false), "hodiny počítača išli dozadu");
     }
 }

@@ -55,7 +55,7 @@ export interface Nastavenia { priecinok: string; predstih_min: number; presah_mi
 /** Synchronizácia s inými počítačmi; `kedy` je posledné úspešné zosúladenie. Bez nej (`null`) sa neponúka. */
 export interface Vymena { stav: 'vypnuta' | 'pripaja' | 'hotova' | 'odmietnuta' | 'caka' | 'plna' | 'neznama' | 'zrusena'; kedy: number | null; ponuka: string | null }
 /** `caka` = na serveri treba potvrdiť `kod`; `chyba` = pripojenie sa nepodarilo alebo kód prepadol, prečo hovorí `sprava`; `server` je meno bez cesty */
-export interface Kinovna { stav: 'nepripojene' | 'caka' | 'pripojene' | 'chyba'; server: string | null; sparovana: boolean; kod: string | null; plati_min: number | null; plati_s: number | null; sprava: string | null; nacitava: boolean; filmov: number; serialov: number; /** koľko požiadaviek dnes odišlo na server */ poziadavky: Record<'zoznam' | 'podrobnosti' | 'obrazky' | 'prehravanie' | 'ostatne' | 'odmietnute', number> }
+export interface Kinovna { stav: 'nepripojene' | 'caka' | 'pripojene' | 'chyba'; server: string | null; sparovana: boolean; kod: string | null; plati_min: number | null; plati_s: number | null; sprava: string | null; nacitava: boolean; filmov: number; serialov: number; /** koľko požiadaviek dnes odišlo na server */ poziadavky: Record<'zoznam' | 'podrobnosti' | 'obrazky' | 'prehravanie' | 'ostatne' | 'odmietnute', number> & { /** hlásenia, kde sa vo filme je */ miesto?: number } }
 
 /* ---- Filmy a seriály z IPTV (vod_*). Kľúč je nepriehľadný text; adresy, mená ani heslá v ňom nie sú. ---- */
 export type DruhVod = 'film' | 'serial'
@@ -76,6 +76,8 @@ export interface VodPodrobne extends VodTitul { povodny: string | null; opis: st
  * Knižnica je celá v počítači, kn_zoznam, kn_kategorie a kn_nahodne sa servera nepýtajú; kn_detail volať až po otvorení titulu. */
 /** `diel` a `seria` len v prehľade a zoznamoch diváka: `nazov` je vtedy seriál, `podnazov` séria, číslo a názov dielu, `serial` kľúč seriálu */
 export interface KnTitul extends Omit<VodTitul, 'druh'> { druh: DruhVod | 'diel' | 'seria'; podnazov: string | null; serial: string | null; seria: number | null; diel: number | null; /** 4K, HDR… */ kvalita: string[]; /** obrázok na šírku */ siroky: boolean; /** účet ho prehrať nesmie */ zamknute: boolean; zostava_min: number | null; /** seriál: koľko dielov ostáva */ nepozretych: number | null }
+/** Príkaz `kn_plagaty`: všetko, čo je práve vidieť; odpoveď je `{ kluc: dataURL }`. */
+export interface KnPlagatyDopyt { kluce: string[]; tvar?: 'plagat' | 'siroky'; /** ktoré z `kluce` už stránka má; tie sa neposielajú znova */ mam?: string[] }
 export interface KnZoznam { nacitava: boolean; celkom: number; filmov?: number; serialov?: number; polozky: KnTitul[]; pismena?: [string, number][] }
 export interface KnMoznost { id: string; pocet: number }
 /** Z čoho sa dá vo filtroch vyberať, od najčastejšieho; `null` = server to v zozname neuvádza, filter neukázať */

@@ -4,18 +4,21 @@
 use crate::kinovna::strazca::{PrenosSoStrazcom, Strazca};
 use crate::kinovna::vlakno::{Prehratelne, prenos};
 use lyra_prud::s3::textovy_format;
-use lyra_s3::DorucenieTitulkov;
 use lyra_s3::klient::Prenos;
+use lyra_s3::{Chyba, DorucenieTitulkov};
 use orchidea_jadro::Zlomok;
 use orchidea_media::stopa::{Kodek, Stopa};
 use orchidea_media::titulky::{self, Titulok};
 use orchidea_siet::http::{Metoda, Url};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 const NAJVIAC_BAJTOV: usize = 4 << 20;
 /// Najviac titulkov v ponuke.
 const NAJVIAC: usize = 40;
+/// Kým server potrebuje pokoj najviac toľkoto, titulky počkajú; film zatiaľ hrá bez nich.
+const POCKAJU: Duration = Duration::from_secs(120);
 
 /// Titulky od začiatku filmu (ns): od, do, text so značkami kurzívy.
 pub type Udalosti = Vec<(i64, i64, String)>;
@@ -52,10 +55,18 @@ impl Vonkajsie {
         self.udalosti.get()
     }
 
-    fn nacitaj(&self) -> Option<Udalosti> {
+    fn nacitaj(self: &Arc<Self>) -> Option<Udalosti> {
         let url = Url::rozober(&self.adresa).ok()?;
         let mut p = PrenosSoStrazcom { vnutro: prenos(&self.adresa), strazca: self.strazca.clone() };
-        let mut o = p.posli(Metoda::Get, &url, &[], None).ok().filter(|o| o.uspech())?;
+        let mut o = loop {
+            match p.posli(Metoda::Get, &url, &[], None) {
+                // keď film medzitým skončil, drží ich už len toto vlákno
+                Err(Chyba::Odlozene(o)) if o <= POCKAJU && Arc::strong_count(self) > 1 => {
+                    std::thread::sleep(o)
+                }
+                r => break r.ok().filter(|o| o.uspech())?,
+            }
+        };
         let t = titulky::rozober(&o.cele(NAJVIAC_BAJTOV).ok()?).ok()?;
         Some(t.udalosti.iter().map(|u| (u.od_ns, u.do_ns, text(u))).filter(|u| !u.2.is_empty()).collect())
     }
