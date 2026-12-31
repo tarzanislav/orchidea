@@ -467,7 +467,8 @@ mod skusky {
         std::fs::create_dir_all(dir.join("ine")).unwrap();
         let cesta = dir.join("tokeny.json");
         let stary = dir.join("tokeny.json.novy-999999999-0");
-        let vlastny = dir.join(format!("tokeny.json.novy-{}-77", std::process::id()));
+        // číslo, na ktoré počítadlo zápisov v skúškach nedôjde (so 77 si ho občas vzal samotný zápis a premenoval)
+        let vlastny = dir.join(format!("tokeny.json.novy-{}-999999999", std::process::id()));
         let cudzie = ["tokeny.json.novy-abc-1", "tokeny.json.novy-999999999-1x", "ine.json.novy-999999999-0"];
         let vedla = dir.join("ine").join("tokeny.json.novy-999999999-0");
         for p in [&stary, &vlastny, &vedla] {
