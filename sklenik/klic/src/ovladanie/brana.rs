@@ -229,6 +229,12 @@ impl Brana {
         if meno == "Šetrič" {
             return;
         }
+        // Domov znova kreslí – film skončil, aj keď to prehrávač nestihol povedať (poistka, zaseknutý proces); zoznam
+        // staníc pod otvárajúcou sa stanicou sa kresliť smie
+        if !matches!(self.film, Film::Nie | Film::Otvara { ziva: true, .. }) {
+            self.film = Film::Nie;
+            self.nova = true;
+        }
         if std::mem::replace(&mut self.meno, meno) != meno || std::mem::take(&mut self.nova) {
             self.nova = false;
             self.ukazana = Some(teraz);
@@ -427,6 +433,19 @@ mod skusky {
         assert!(!b.pusti(Some(T::Ok), Some(t.ms(10_500)), 0, t.ms(10_501)));
         assert!(b.pusti(Some(T::Ok), Some(t.ms(11_600)), 0, t.ms(11_601)));
         assert!(!b.pusti(Some(T::Ok), Some(t.ms(10_100)), 0, t.ms(11_700)), "staré ostáva staré");
+    }
+
+    /// Prehrávač skončil bez slova (poistka ho ukončila) – prvý obraz Domova stav filmu zruší, OK znova platí.
+    #[test]
+    fn h497_po_filme_ok_plati_aj_bez_konca() {
+        let t = Cas(Instant::now());
+        for film in [Film::Otvara { ziva: false, od: t.ms(1000) }, Film::Hra(t.ms(1000))] {
+            let mut b = b_s_plagatmi(&t);
+            b.film = film;
+            b.preneseny("S3", t.ms(5000));
+            assert!(!b.pusti(Some(T::Ok), Some(t.ms(4900)), 0, t.ms(5001)), "obrazovka po filme je nová");
+            assert!(b.pusti(Some(T::Ok), Some(t.ms(5200)), 0, t.ms(5201)));
+        }
     }
 
     /// Riadok má len čísla; po súhrne sa počíta odznova a najviac raz za 10 min.
