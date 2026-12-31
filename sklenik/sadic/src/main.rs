@@ -1294,9 +1294,11 @@ mod platforma {
             Ok(ocakavany.to_string())
         };
         let r = zvysok();
-        if let (Ok(_), Some(v), Ok(mut g)) =
-            (&r, crate::kluc_hlaseni::veta_rele(pouzivatel && u.zapisovat, &rele), KLUC_HLASENI.lock())
-        {
+        if let (Ok(_), Some(v), Ok(mut g)) = (
+            &r,
+            crate::kluc_hlaseni::veta_rele(pouzivatel && u.zapisovat, kluce_na_pc.is_some(), &rele),
+            KLUC_HLASENI.lock(),
+        ) {
             *g = Some(g.take().map_or(v.clone(), |k| format!("{k}\n{v}")));
         }
         // H371: pri chybe zápisu cesta k denníku prípravy a zápisu kľúča (len na tomto PC)

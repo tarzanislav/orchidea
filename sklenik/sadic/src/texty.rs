@@ -1360,6 +1360,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "the main report route (relay) is set on the card",
     ),
     (
+        "jadro.rele_hlaseni.chyba_subor",
+        "hlavní cestu hlášení (relé) jsem na kartu nedoplnil – ve složce KLUCE chybí rele.txt",
+        "hlavnú cestu hlásení (relé) som na kartu nedoplnil – v priečinku KLUCE chýba rele.txt",
+        "the main report route (relay) was not added to the card – rele.txt is missing in the KLUCE folder",
+    ),
+    (
         "jadro.rele_hlaseni.nie_je",
         "hlavní cesta hlášení (relé) není nastavena – {e}",
         "hlavná cesta hlásení (relé) nie je nastavená – {e}",

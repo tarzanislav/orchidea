@@ -589,10 +589,11 @@ fn prikaz_hlaseni(prikaz: &str, arg: &[String]) -> Result<(), String> {
         return Err(format!("{} je v repozitári git – výstup patrí mimo neho", von.display()));
     }
     std::fs::create_dir_all(von).map_err(|e| format!("{}: {e}", von.display()))?;
-    let teraz = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let teraz = unix_s();
     let stary = std::fs::read_to_string(von.join(kanal::STAV)).ok();
     // čas vydania nastavení len rastie (krabička staršie neprijme)
     let cas = teraz.max(stary.as_deref().and_then(kanal::NastaveniaKanala::z_textu).map_or(0, |n| n.cas + 1));
+    over_cas_nastaveni(cas, teraz, aktualizacia::vlastny_cas())?;
     let n = kanal::NastaveniaKanala { cas, hodnoty, odmietnute: Vec::new() };
     let stav = kanal::stav_s_nastaveniami(stary.as_deref(), &n);
     let podpis = kanal::podpis(&tajne, stav.as_bytes(), &kluce::nahoda()?).ok_or("podpis sa nepodaril")?;
@@ -602,10 +603,11 @@ fn prikaz_hlaseni(prikaz: &str, arg: &[String]) -> Result<(), String> {
     std::fs::write(von.join(kanal::STAV), &stav).map_err(|e| format!("{}: {e}", kanal::STAV))?;
     std::fs::write(von.join(kanal::PODPIS), &podpis).map_err(|e| format!("{}: {e}", kanal::PODPIS))?;
     println!(
-        "nastavenia kanála {znacka} pripravené v {} ({} kľúčov, čas {cas}{}) – nahraj {} a {} do vydania so značkou \
-         {znacka} (nahradia staré)",
+        "nastavenia kanála {znacka} pripravené v {} ({} kľúčov, čas {cas} = {} UTC{}) – nahraj {} a {} do vydania so \
+         značkou {znacka} (nahradia staré). Ak ten dátum nie je dnešný, nenahrávaj – počítač má zlé hodiny.",
         von.display(),
         n.hodnoty.len(),
+        sklenik_korene::hlasenia::cas_utc(cas),
         if stary.as_deref().is_some_and(|s| !kanal::len_nastavenia(s)) {
             ", balík zo staršieho stavu ostáva"
         } else {
@@ -614,6 +616,28 @@ fn prikaz_hlaseni(prikaz: &str, arg: &[String]) -> Result<(), String> {
         kanal::STAV,
         kanal::PODPIS
     );
+    Ok(())
+}
+
+/// **H503:** poistka hodín pri podpise nastavení, ako pri vydaní balíka – krabičky si najvyšší prijatý čas pamätajú,
+/// čas z budúcnosti by zablokoval ďalšie nastavenia. `cas` = čas nastavení, `teraz` = hodiny počítača, `zostavenie` =
+/// čas zostavenia tohto programu (0 = neznámy). Hodiny, ktoré idú dopredu, sa bez siete zistiť nedajú – preto príkaz
+/// vypíše aj dátum.
+fn over_cas_nastaveni(cas: u64, teraz: u64, zostavenie: u64) -> Result<(), String> {
+    use sklenik_korene::hlasenia::cas_utc;
+    if teraz + 24 * 3600 < zostavenie {
+        return Err(format!(
+            "hodiny počítača ukazujú {} UTC, ale tento program je novší ({} UTC) – oprav dátum; nepodpisujem",
+            cas_utc(teraz),
+            cas_utc(zostavenie)
+        ));
+    }
+    if cas > teraz + 24 * 3600 {
+        return Err(format!(
+            "staršie nastavenia vo výstupe majú čas {} UTC, to je v budúcnosti – nepodpisujem",
+            cas_utc(cas)
+        ));
+    }
     Ok(())
 }
 
@@ -1398,6 +1422,20 @@ mod skusky {
     /// H162: balík `_domov` PC → server → krabička na slučke (kľúč domácnosti): synchronizácia `_domov` neprenáša
     /// (na PC nič nepribudne), PC pošle balík, krabička ho dostane celý len pri inom odtlačku; server po reštarte
     /// (bez PC) dáva posledný; cudzí kľúč nič nevydá; PC bez servera dáva balík krabičke priamo.
+    /// **H503:** poistka hodín pri podpise nastavení – hodiny pozadu za programom, nastavenia z budúcnosti; deň rezervy.
+    #[test]
+    fn h503_poistka_hodin_nastaveni() {
+        const DEN: u64 = 24 * 3600;
+        let teraz = 1_798_761_600; // 2027-01-01 00:00 UTC
+        assert!(over_cas_nastaveni(teraz, teraz, teraz - 5 * DEN).is_ok());
+        assert!(over_cas_nastaveni(teraz + DEN, teraz, teraz + DEN).is_ok());
+        assert!(over_cas_nastaveni(teraz, teraz, 0).is_ok(), "neznámy čas zostavenia");
+        let e = over_cas_nastaveni(teraz + DEN + 1, teraz, 0).unwrap_err();
+        assert!(e.contains("v budúcnosti") && e.contains("2027-01-02 00:00:01"), "{e}");
+        let e = over_cas_nastaveni(teraz, teraz, teraz + DEN + 1).unwrap_err();
+        assert!(e.contains("oprav dátum") && e.contains("2027-01-01"), "{e}");
+    }
+
     #[test]
     fn h162_domov_pc_server_krabicka_cez_slucku() {
         use sklenik_korene::domov as kd;

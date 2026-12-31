@@ -10,7 +10,8 @@
 //! | iná karta bez kľúča | nič |
 //!
 //! **H501 – hlavná cesta hlásení:** karta pre používateľa dostane aj adresu a tému vlastného relé z `KLUCE\rele.txt`
-//! ([`rele_na_kartu`]), aj do zachovaného `SKLENIK.TXT`. Bez toho súboru sa na karte nič nemení.
+//! ([`rele_na_kartu`]), aj do zachovaného `SKLENIK.TXT`. Bez toho súboru sa na karte nič nemení a Zapisovač to povie
+//! (H503).
 //!
 //! Na počítači je kľúč v `KLUCE\krabicky` vedľa priečinka meraní, z ktorého číta zberač, a v zálohe karty – oboje
 //! chránené Windows ([`sklenik_korene::hlasenia::kluce_pc`]). Kľúč sa nikde nevypíše.
@@ -120,11 +121,18 @@ pub fn rele_na_kartu(
     Ok(rele::nastavenie(kluce, nahoda)?.and_then(|r| ReleHlaseni::nove(r.adresa(), r.tema())))
 }
 
-/// Veta o relé do okna a výstupu (bez adresy); `pouzivatel` – karta bude mať `rezim=pouzivatel`.
-pub fn veta_rele(pouzivatel: bool, rele: &Result<Option<ReleHlaseni>, String>) -> Option<String> {
+/// Veta o relé do okna a výstupu (bez adresy); `pouzivatel` – karta bude mať `rezim=pouzivatel`; `zberac` – na počítači
+/// je zberač ([`priecinok_na_pc`]), takže `rele.txt` má v `KLUCE` byť.
+pub fn veta_rele(
+    pouzivatel: bool,
+    zberac: bool,
+    rele: &Result<Option<ReleHlaseni>, String>,
+) -> Option<String> {
     match rele {
         _ if !pouzivatel => None,
-        Ok(None) => None,
+        Ok(None) => zberac.then(|| {
+            "hlavnú cestu hlásení (relé) som na kartu nedoplnil – v priečinku KLUCE chýba rele.txt".into()
+        }),
         Ok(Some(_)) => Some("hlavná cesta hlásení (relé) je na karte nastavená".into()),
         Err(e) => Some(format!("hlavná cesta hlásení (relé) nie je nastavená – {e}")),
     }
@@ -180,9 +188,14 @@ mod skusky {
         let kluce = rele::priecinok_klucov(&pc).unwrap();
         std::fs::create_dir_all(kluce).unwrap();
         let nahoda = || Some([5u8; rele::NAHODA_TEMY_B]);
+        let preklad = |v: &str| crate::texty::preloz(crate::texty::Jazyk::En, v);
         assert_eq!(rele_na_kartu(None, nahoda), Ok(None));
         let r = rele_na_kartu(Some(&pc), nahoda);
-        assert!(r == Ok(None) && veta_rele(true, &r).is_none());
+        assert!(
+            r == Ok(None) && veta_rele(true, false, &r).is_none() && veta_rele(false, true, &r).is_none()
+        );
+        let bez = veta_rele(true, true, &r).unwrap();
+        assert!(bez.contains("chýba rele.txt") && preklad(&bez) != bez);
         std::fs::write(kluce.join(rele::SUBOR_RELE), "adresa=https://rele.example.org\n").unwrap();
         let r = rele_na_kartu(Some(&pc), nahoda);
         let na_kartu = r.clone().unwrap().unwrap();
@@ -202,10 +215,10 @@ mod skusky {
         std::fs::write(kluce.join(rele::SUBOR_RELE), "adresa=http://zla.example\n").unwrap();
         let zle = rele_na_kartu(Some(&pc), nahoda);
         for r in [&r, &zle] {
-            let v = veta_rele(true, r).unwrap();
+            let v = veta_rele(true, true, r).unwrap();
             assert!(!v.contains("example"), "{v}");
-            assert_ne!(crate::texty::preloz(crate::texty::Jazyk::En, &v), v);
-            assert!(veta_rele(false, r).is_none());
+            assert_ne!(preklad(&v), v);
+            assert!(veta_rele(false, true, r).is_none());
         }
         let _ = std::fs::remove_dir_all(&d);
     }
