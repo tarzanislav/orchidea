@@ -62,6 +62,8 @@ mod podpis;
 mod problemy;
 mod siet;
 mod sklad;
+// H503: skripty KLUCE-*.bat zabudované v programe
+mod skripty;
 // H17: služba sledovania pozretého – nastavenie z okna (PC), odovzdanie serveru a krabičkám, overenie tokenu
 mod sledovanie;
 mod spojenia;
@@ -1012,6 +1014,7 @@ fn main() {
                 let _ = z2.sklad.zapis_do_prehladu(&format!("{} · {t}", sklad::cas_text((z2.cas)())));
             };
             hlasenia::spusti_pc(z.sklad.koren.clone(), h, std::sync::Arc::new(prehlad));
+            cfg!(windows).then(|| skripty::po_starte(&z.sklad.koren)).flatten().iter().for_each(|t| hlas(t));
         }
     }
     if server {

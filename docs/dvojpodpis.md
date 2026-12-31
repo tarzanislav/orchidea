@@ -85,8 +85,10 @@ pri preklade.
 
 Tajné kľúče sú **len na počítači vlastníka** v priečinku `KLUCE` (vedľa `ZBER_MERANI`), nikdy v repozitári, e-maile ani cloude.
 
-**1. Vytvoriť (raz):** do priečinka `KLUCE` daj `KLUCE-VYTVORIT.bat` a `KLUCE-ZALOHA.bat` (z `nastroje/windows/`; konce riadkov musia
-byť CRLF) a dvakrát klikni na **`KLUCE-VYTVORIT.bat`**. Vzniknú dva súbory:
+**Skripty:** `KLUCE-VYTVORIT.bat`, `KLUCE-ZALOHA.bat` a `KLUCE-OBNOVA.bat` ukladá do priečinka `KLUCE` sám zberač na PC pri každom
+štarte (H503) – netreba nič sťahovať. Priečinok `KLUCE` musí už existovať; na novom počítači ho vytvor a zberač spusti znova.
+
+**1. Vytvoriť (raz):** v priečinku `KLUCE` dvakrát klikni na **`KLUCE-VYTVORIT.bat`**. Vzniknú dva súbory:
 
 - `kanal-tajne-kluce.dpapi` – tajné kľúče chránené systémom Windows (otvorí ich len ten istý používateľ na tom istom počítači);
 - `VEREJNE-KLUCE.TXT` – verejné kľúče; tento súbor sa pošle vláknu A, ktoré ich dá do `VEREJNY_KLUC`

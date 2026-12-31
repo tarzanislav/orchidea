@@ -17,7 +17,7 @@ konštanta `VEREJNY_KLUC` v `sklenik/korene/src/kanal.rs`. Vydanie podpísané i
 
 **Kým je `VEREJNY_KLUC` prázdny, kanál sa vôbec nespustí** – krabička nič nesťahuje a v denníku je riadok
 `aktualizácie (H500): kanál je VYPNUTÝ – tento program ešte nemá verejné kľúče vydavateľa …`. Postup: vlastník spustí
-`KLUCE-VYTVORIT.bat` a `KLUCE-ZALOHA.bat`, pošle `VEREJNE-KLUCE.TXT` vláknu A, vlákno A doplní `VEREJNY_KLUC` (preklad stráži dĺžky
+`KLUCE-VYTVORIT.bat` a `KLUCE-ZALOHA.bat` (do `KLUCE` ich uloží zberač), pošle `VEREJNE-KLUCE.TXT` vláknu A, vlákno A doplní `VEREJNY_KLUC` (preklad stráži dĺžky
 a odmietne skúšobný kľúč) a nová zostava ide na kartu aj do zberača.
 
 **Kontrola kľúčov v programe (H503):** skúška `h503_verejny_kluc_v_programe` zastaví preklep (veľké číslice, bod mimo krivky).
