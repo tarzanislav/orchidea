@@ -130,15 +130,18 @@ PC preto do `ZBER_MERANI\_hlasenia-krabicky.txt` pripisuje pseudonymy svojich kr
 
 | Strop | Server 07 (`ntfy.sh`) | PC (relé) |
 |---|---|---|
-| známa krabička | 48 správ za hodinu | 1000 za hodinu (relé má vlastný denný strop) |
+| známa krabička | 48 správ za hodinu a rovný diel z 5 000 za deň (najmenej 240) | 1000 za hodinu aj deň (relé má vlastný denný strop) |
+| známa krabička nad stropom (H503) | odloží sa; rovný diel z 20 MB za deň | – |
 | všetky neznáme pseudonymy spolu | 100 za deň, najviac 20 nových priečinkov | to isté |
-| všetko spolu | 5 000 za deň (asi 20 MB) | to isté |
 | server ešte nemá zoznam krabičiek | neznáme 200 za deň (ako predtým) | – |
 
-- Nad strop sa správa neuloží, len spočíta. Počty idú do denníka hneď pri prvej a potom najviac raz za 6 h; do prehľadu nič.
+- **Známa krabička nad stropom (H503):** server správy nezahodí, ale odloží do `ODLOZENE_RRRR-MM-DD.txt` vedľa `SIFRA_…`.
+  Synchronizácia ich prenesie a PC pravé spozná podľa značky, ostatné len spočíta.
+- **Stropy nie sú spoločné (H503):** miesto jednej krabičky nevezmú správy s iným pseudonymom.
+- Čo sa nezmestí ani medzi odložené, a neznáme nad stropom, sa neuloží, len spočíta. Počty idú do denníka hneď pri prvej a potom najviac raz za 6 h; do prehľadu nič.
 - Odpoveď dlhšia ako 4 MB sa číta po častiach od poslednej správy, takže smeti nezastavia čítanie skutočných správ.
-- **Čo to nezaručí:** kto pozná tému aj pseudonym krabičky, vie na `ntfy.sh` minúť jej hodinový strop a správa z tej hodiny sa
-  môže stratiť. Hlavnej cesty sa to netýka (relé pustí len kľúč krabičky) a ďalší súhrn nesie počítadlá aspoň 7 dní.
+- **Čo to nezaručí:** aj odložené majú strop. Správa zo záložnej cesty sa pri dlhom silnom zahltení môže stratiť. Hlavnej cesty
+  sa to netýka (relé pustí len kľúč krabičky) a ďalší súhrn nesie počítadlá aspoň 7 dní.
 
 ## Čo krabička posiela
 

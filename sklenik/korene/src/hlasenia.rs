@@ -571,7 +571,7 @@ pub fn uloz_na_serveri(koren: &Path, prijate: &[Prijata]) -> io::Result<Ulozene>
 /// Súbor posledných id cesty – relé a záložná cesta majú každé svoj.
 fn subor_poslednych(cesta: surove::Cesta) -> &'static str {
     match cesta {
-        surove::Cesta::Zaloha => POSLEDNA,
+        surove::Cesta::Zaloha | surove::Cesta::Odlozene => POSLEDNA,
         surove::Cesta::Rele => POSLEDNA_RELE,
     }
 }
@@ -629,12 +629,14 @@ pub fn temy(text: Option<&str>) -> Vec<(String, String)> {
     v
 }
 
-/// **Synchronizácia:** z priečinka `_externe/` sa medzi serverom a PC prenášajú len surové súbory `SIFRA_…`;
+/// **Synchronizácia:** z priečinka `_externe/` sa medzi serverom a PC prenášajú len surové súbory `SIFRA_…` a `ODLOZENE_…`;
 /// dešifrované `HLASENIA_…`, stav PC a stav servera ostávajú tam, kde vznikli (dešifrované nikdy na server).
 pub fn nesynchronizovat(cesta: &str) -> bool {
     cesta.strip_prefix(EXTERNE).and_then(|z| z.strip_prefix('/')).is_some_and(|z| {
         let meno = z.rsplit('/').next().unwrap_or("");
-        !(meno.starts_with(SUROVE) && meno.ends_with(".txt") && z.split('/').count() == 3)
+        !([SUROVE, surove::ODLOZENE].iter().any(|z| meno.starts_with(z))
+            && meno.ends_with(".txt")
+            && z.split('/').count() == 3)
     })
 }
 

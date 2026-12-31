@@ -108,21 +108,27 @@ fn kolo_temy(
 struct Zahodene {
     smeti: usize,
     nad_limit: usize,
+    odlozene: usize,
     ohlasene: Option<Instant>,
 }
 
 impl Zahodene {
-    fn pridaj(&mut self, smeti: usize, nad_limit: usize, teraz: Instant) -> Option<String> {
-        self.smeti += smeti;
-        self.nad_limit += nad_limit;
+    fn pridaj(&mut self, u: hl::Ulozene, teraz: Instant) -> Option<String> {
+        self.smeti += u.smeti;
+        self.nad_limit += u.nad_limit;
+        self.odlozene += u.odlozene;
         let cas = self.ohlasene.is_none_or(|o| teraz.saturating_duration_since(o) >= ZAHODENE_KAZDYCH);
-        if self.smeti + self.nad_limit == 0 || !cas {
+        if self.smeti + self.nad_limit + self.odlozene == 0 || !cas {
             return None;
         }
         self.ohlasene = Some(teraz);
         let (s, n) = (std::mem::take(&mut self.smeti), std::mem::take(&mut self.nad_limit));
+        let odlozene = match std::mem::take(&mut self.odlozene) {
+            0 => String::new(),
+            o => format!(", odložené nad stropom krabičky {o} – pravé z nich vyberie počítač"),
+        };
         Some(format!(
-            "hlásenia mimo LAN (H501): zahodené nečitateľné {s}, nad stropom {n} (ďalší súčet o 6 h)"
+            "hlásenia mimo LAN (H501): zahodené nečitateľné {s}, nad stropom {n}{odlozene} (ďalší súčet o 6 h)"
         ))
     }
 }
@@ -140,7 +146,7 @@ pub fn spusti_server(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + 
             if u.nove > 0 {
                 hlas(&format!("hlásenia mimo LAN (H360): uložené zašifrované {}", u.nove));
             }
-            if let Some(t) = zahodene.pridaj(u.smeti, u.nad_limit, Instant::now()) {
+            if let Some(t) = zahodene.pridaj(u, Instant::now()) {
                 hlas(&t);
             }
             let chyba = chyby.join(" · ");
@@ -254,7 +260,7 @@ pub fn spusti_pc(
                         k.ulozene.nove, k.zapisane
                     ));
                 }
-                zahodene.pridaj(k.ulozene.smeti, k.ulozene.nad_limit, Instant::now()).iter().for_each(|t| hlas(t));
+                zahodene.pridaj(k.ulozene, Instant::now()).iter().for_each(|t| hlas(t));
                 stav_rele.zmena(k.problemy.join(" · ")).iter().for_each(|t| hlas(t));
             }
             let stav = match kolo_pc(&koren) {
@@ -265,7 +271,8 @@ pub fn spusti_pc(
                             v.nove, v.kriticke
                         ));
                     }
-                    zahodene.pridaj(v.smeti, 0, Instant::now()).iter().for_each(|t| hlas(t));
+                    let smeti = hl::Ulozene { smeti: v.smeti, ..Default::default() };
+                    zahodene.pridaj(smeti, Instant::now()).iter().for_each(|t| hlas(t));
                     riadky_prehladu(&v).iter().for_each(|r| prehlad(r));
                     stav_pc(&v)
                 }
@@ -432,10 +439,12 @@ mod skusky {
         assert_eq!((u.nove, u.smeti, chyby.len()), (1, 60, 0));
         assert!(t.1 > 1 && t.1 <= POKRACOVANI_NAJVIAC, "{}", t.1);
         let (mut z, od) = (Zahodene::default(), Instant::now());
-        assert!(z.pridaj(0, 0, od).is_none());
-        assert!(z.pridaj(60, 5, od).unwrap().contains("nečitateľné 60, nad stropom 5"));
-        assert!(z.pridaj(7, 1, od + Duration::from_secs(900)).is_none());
-        assert!(z.pridaj(3, 0, od + ZAHODENE_KAZDYCH).unwrap().contains("nečitateľné 10, nad stropom 1"));
+        let u = |smeti, nad_limit, odlozene| hl::Ulozene { smeti, nad_limit, odlozene, ..Default::default() };
+        assert!(z.pridaj(u(0, 0, 0), od).is_none());
+        assert!(z.pridaj(u(60, 5, 0), od).unwrap().contains("nečitateľné 60, nad stropom 5 ("));
+        assert!(z.pridaj(u(7, 1, 2), od + Duration::from_secs(900)).is_none());
+        let t = z.pridaj(u(3, 0, 1), od + ZAHODENE_KAZDYCH).unwrap();
+        assert!(t.contains("nečitateľné 10, nad stropom 1, odložené nad stropom krabičky 3"), "{t}");
         let v = pc::VysledokPc {
             bez_kluca: (0..50).map(|i| format!("{i:016x}")).collect(),
             ..Default::default()

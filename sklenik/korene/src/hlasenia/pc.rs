@@ -1,4 +1,5 @@
-//! Čítanie hlásení na počítači vlastníka: surové súbory `SIFRA_…` → čitateľné `HLASENIA_…` vedľa nich.
+//! Čítanie hlásení na počítači vlastníka: surové súbory `SIFRA_…` → čitateľné `HLASENIA_…` vedľa nich. Rovnako sa
+//! prejdú aj `ODLOZENE_…` (H503 – záložná cesta nad stropom krabičky): pravú správu ukáže značka, ostatné sa spočítajú.
 //!
 //! - Správy prichádzajú dvoma cestami (H501): `SIFRA_…` zo záložnej cez server, `RELE_…` z relé. Tá istá správa z oboch
 //!   je jedna; poradie čísel sa sleduje pre každú cestu zvlášť (jedna cesta smie druhú predbehnúť).
@@ -66,8 +67,9 @@ struct PrijateKrabicky {
     nove: String,
 }
 
-/// Slovo cesty v súbore prijatých.
-const SLOVO_RELE: &str = "rele";
+/// Cesty a ich slovo v súbore prijatých (neznáme alebo chýbajúce slovo = záložná).
+const SLOVA: [(Cesta, &str); 3] =
+    [(Cesta::Zaloha, "zaloha"), (Cesta::Rele, "rele"), (Cesta::Odlozene, "odlozene")];
 
 enum Zaradenie {
     Nova,
@@ -81,7 +83,8 @@ impl PrijateKrabicky {
         for r in fs::read_to_string(cesta_prijatych(ext, pseudonym)).unwrap_or_default().lines() {
             let mut c = r.split(' ');
             if let (Some(Ok(p)), Some(z)) = (c.next().map(str::parse::<u64>), c.next()) {
-                let cesta = if c.next() == Some(SLOVO_RELE) { Cesta::Rele } else { Cesta::Zaloha };
+                let slovo = c.next().unwrap_or_default();
+                let cesta = SLOVA.iter().find(|s| s.1 == slovo).map_or(Cesta::Zaloha, |s| s.0);
                 v.zdvihni(cesta, p);
                 v.znacky.insert(z.to_string());
             }
@@ -100,7 +103,7 @@ impl PrijateKrabicky {
             return Zaradenie::Opakovana;
         }
         let nizsie = self.najvyssie.get(&cesta).is_some_and(|n| s.pocitadlo <= *n);
-        let slovo = if cesta == Cesta::Rele { SLOVO_RELE } else { "zaloha" };
+        let slovo = SLOVA.iter().find(|s| s.0 == cesta).map_or("zaloha", |s| s.1);
         self.nove.push_str(&format!("{} {z} {slovo}\n", s.pocitadlo));
         self.znacky.insert(z);
         self.zdvihni(cesta, s.pocitadlo);
@@ -156,7 +159,7 @@ fn podpriecinky(d: &Path) -> Vec<PathBuf> {
 /// Cesta a deň z mena surového súboru.
 fn cesta_a_den(meno: &str) -> Option<(Cesta, &str)> {
     let den = meno.strip_suffix(".txt")?;
-    [Cesta::Zaloha, Cesta::Rele].into_iter().find_map(|c| Some((c, den.strip_prefix(c.predpona())?)))
+    SLOVA.into_iter().find_map(|(c, _)| Some((c, den.strip_prefix(c.predpona())?)))
 }
 
 /// Mená surových súborov priečinka (každá cesta v poradí dní).
@@ -411,6 +414,11 @@ mod skusky {
 
     const TEXT: &str = "hlasenie=1\ndruh=suhrn\n";
 
+    /// Správa so správnym tvarom a cudzím obsahom.
+    fn cudzia(pseudonym: &str, i: usize) -> String {
+        format!("OH2 {pseudonym} {}", orchidea_pomocky::base64::zakoduj_url(&[i as u8; 60]))
+    }
+
     /// **H360/H499:** staré správy OH1 sa stále prečítajú (smeti a cudzí kľúč zahodí, druhý beh nič nové, nedokončený
     /// riadok počká, nič sa nemaže); bez tajného kľúča čakajú.
     #[test]
@@ -510,8 +518,18 @@ mod skusky {
         assert_eq!((pocty(&r), r.nizsie.len()), ((1, 0, 0, 1), 0), "{r:?}");
         let r = cez_rele(&[prijata("r3", &s(14, TEXT))]);
         assert_eq!((r.nove, r.nizsie.len()), (1, 1), "na tej istej ceste nižšie číslo poznámku má");
+        // H503: správa odložená nad stropom sa prečíta (bez poznámky o poradí), cudzie s tým istým pseudonymom nie
+        let mut vela: Vec<Prijata> = (0..48).map(|i| prijata(&format!("n{i}"), &cudzia(&p, i))).collect();
+        vela.extend([prijata("n48", &s(30, "hlasenie=1\nodlozena=ano\n")), prijata("n49", &cudzia(&p, 49))]);
+        let znami = BTreeSet::from([p.clone()]);
+        let u = super::super::surove::uloz(&k, &vela, Cesta::Zaloha, &znami).unwrap();
+        assert!(u.odlozene >= 2 && u.nad_limit == 0, "{u:?}");
+        let r = citaj(&znamy);
+        assert_eq!((pocty(&r), r.nizsie.len()), ((1, 0, 49, 0), 0), "{r:?}");
+        assert!(fs::read_to_string(d.join("HLASENIA_2026-12-22.txt")).unwrap().contains("odlozena=ano"));
+        assert_eq!(citaj(&znamy), VysledokPc::default());
         // surové ostali celé
-        assert_eq!(fs::read_to_string(d.join("SIFRA_2026-12-22.txt")).unwrap().lines().count(), 8);
+        assert_eq!(fs::read_to_string(d.join("SIFRA_2026-12-22.txt")).unwrap().lines().count(), 8 + 48 - 8);
         let _ = fs::remove_dir_all(&k);
     }
 }
