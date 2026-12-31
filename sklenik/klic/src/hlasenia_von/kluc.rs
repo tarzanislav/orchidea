@@ -11,7 +11,6 @@ use orchidea_siet::http::nahoda_jadra;
 use sklenik_korene::hlasenia::KlucKrabicky;
 use sklenik_korene::hlasenia::kluc::{NAHODA_B, SUBOR_KLUCA, vymaz_text};
 use sklenik_korene::hlasenia::oh2::{self, dalsie_pocitadlo};
-#[cfg(target_pointer_width = "64")]
 use std::io;
 use std::path::Path;
 use std::sync::Mutex;
@@ -93,7 +92,6 @@ impl Odosielac {
 static ODOSIELAC: Mutex<Option<Odosielac>> = Mutex::new(None);
 
 /// Zavolá `f` s kľúčom a priečinkom hlásení na 2. oddiele spúšťacej karty (kľúč prípadne načíta alebo vytvorí).
-#[cfg(target_pointer_width = "64")]
 fn s_kartou<R>(
     disk: Option<&str>,
     f: impl FnOnce(&mut Odosielac, &Path) -> Result<R, ChybaSpravy>,
@@ -120,15 +118,6 @@ fn s_kartou<R>(
         Some(k) => f(k, o.priecinok()),
         None => Err(ChybaSpravy::Znova("bez kľúča".into())),
     }
-}
-
-/// 32-bitové dosky nemajú voľbu hlásení na krabičke – nikdy neposielajú, kľúč nevzniká.
-#[cfg(not(target_pointer_width = "64"))]
-fn s_kartou<R>(
-    _disk: Option<&str>,
-    _f: impl FnOnce(&mut Odosielac, &Path) -> Result<R, ChybaSpravy>,
-) -> Result<R, ChybaSpravy> {
-    Err(ChybaSpravy::Znova("len 64-bitové dosky".into()))
 }
 
 /// Pseudonym krabičky; kľúč prípadne načíta z karty alebo vytvorí. **Volať len so súhlasom človeka.**
@@ -161,7 +150,6 @@ mod skusky {
     /// **H499:** kľúč vznikne raz a ostáva; číslo správy je na karte skôr ako správa a po reštarte pokračuje aj
     /// s hodinami posunutými dozadu; bez zápisu na kartu správa nevznikne; poškodený kľúč je chyba a neprepíše sa.
     #[test]
-    #[cfg_attr(target_family = "wasm", ignore = "WASI – súbory v dočasnom priečinku")]
     fn h499_kluc_a_cislo_na_karte() {
         let d = docasny("kluc");
         let (mut a, novy) = Odosielac::z_priecinka(&d).unwrap();

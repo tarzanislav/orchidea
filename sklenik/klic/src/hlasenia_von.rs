@@ -40,7 +40,25 @@
 //! (overené tvary), bez dátumu a času začiatku, trvanie po 10 min; riadky denníka cez `cierna_skrinka::cisti`.
 //! Autor vie, čia krabička je (pseudonym krabičky) – preto sa hlásenia nikde nenazývajú „anonymné“.
 
+#[cfg(target_pointer_width = "64")]
 mod kluc;
+/// 32-bitové dosky nemajú voľbu hlásení na krabičke – nikdy neposielajú a kľúč na nich nevzniká.
+#[cfg(not(target_pointer_width = "64"))]
+mod kluc {
+    #[allow(dead_code)]
+    pub enum ChybaSpravy {
+        Znova(String),
+        Vynechat,
+    }
+
+    pub fn pseudonym(_disk: Option<&str>) -> Result<String, String> {
+        Err("len 64-bitové dosky".into())
+    }
+
+    pub fn zostav(_disk: Option<&str>, _text: &str, _cas_utc: u64) -> Result<String, ChybaSpravy> {
+        Err(ChybaSpravy::Znova("len 64-bitové dosky".into()))
+    }
+}
 
 use crate::cierna_skrinka::{self as cs, Skrinka, Udalost};
 use sklenik_korene::hlasenia::{self as hl, Druh, Pravidla};
@@ -1896,6 +1914,98 @@ mod skusky {
         assert_eq!(p.vo_fronte(), FRONTA_NAJVIAC);
         p.zahod();
         assert!(!p.caka());
+    }
+
+    /// **H499 – celá cesta v jednom behu:** krabička (texty, fronta, kľúč a číslo na karte) → riadok OH2 → odpoveď relé
+    /// → server (uloží šifrované) → PC (kľúč prevzatý z karty) → čitateľný text. Relé jednu správu doručí dvakrát
+    /// (krabička nedostala odpoveď a poslala presne ten istý riadok) – na PC je raz.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn h499_krabicka_server_pocitac() {
+        use sklenik_korene::hlasenia::{kluce_pc, pc};
+        let d = std::env::temp_dir().join(format!("orchidea-h499-cesta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (karta, server) = (d.join("karta"), d.join("MERANIA"));
+        let merania = d.join("RPI").join("ZBER_MERANI");
+        std::fs::create_dir_all(&karta).unwrap();
+        // krabička: súhrn a kritická udalosť; kľúč vznikne na karte, pseudonym v texte je z neho
+        let (mut o, novy) = kluc::Odosielac::z_priecinka(&karta).unwrap();
+        assert!(novy);
+        let mut s = skrinka();
+        s.pseudonym = o.pseudonym().to_string();
+        let suhrn = texty_suhrnu(
+            &s,
+            "aaaa0001",
+            "2026-12-24 08:00:00",
+            StavSuhrnu { interval_dni: 1, ..StavSuhrnu::default() },
+        );
+        let udalost = Kriticka {
+            druh: "pad_domova",
+            popis: "Domov skončil n=1".into(),
+            cas: "2026-12-24 08:01:00".into(),
+        };
+        let kriticka = text_kritickej(&s, "aaaa0002", "2026-12-24 08:01:00", &[udalost], 0);
+        let mut p = Planovac::novy(Pravidla::default(), 0);
+        p.zarad_suhrn(suhrn.clone(), 0);
+        p.zarad(Druh::Kriticke, kriticka.clone());
+        // odosielanie: prvý pokus relé prijme, krabička to nevie a pošle znova
+        let cas = 1_798_099_200u64; // 2026-12-24 08:00 UTC
+        let (mut mono, mut prijate) = (0, Vec::new());
+        while let Some(c) = p.vezmi(mono) {
+            let r = c.riadok.clone().unwrap_or_else(|| o.zostav(&karta, &c.text, cas).unwrap());
+            p.zostavena(&r);
+            prijate.push(r);
+            if prijate.len() == 1 {
+                p.zlyhalo(mono);
+                mono += OPAKOVANIE_S;
+            } else {
+                p.odoslane();
+            }
+        }
+        assert_eq!(prijate.len(), suhrn.len() + kriticka.len() + 1);
+        assert_eq!(prijate[0], prijate[1], "opakovanie je presne ten istý riadok");
+        assert!(prijate.iter().all(|r| r.starts_with(&format!("OH2 {} ", s.pseudonym))));
+        // relé → server
+        let telo: String = prijate
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let t = hl::TEMA;
+                let c = cas + i as u64;
+                format!(
+                    "{{\"id\":\"m{i}\",\"time\":{c},\"event\":\"message\",\"topic\":\"{t}\",\"message\":\"{r}\"}}\n"
+                )
+            })
+            .collect();
+        let u = hl::uloz_na_serveri(&server, &hl::rozober_poll(&telo, hl::TEMA)).unwrap();
+        assert_eq!((u.nove, u.smeti), (prijate.len(), 0));
+        // server → PC (synchronizujú sa len surové súbory)
+        let rel = hl::cesta_surovych(cas, &s.pseudonym);
+        assert!(!hl::nesynchronizovat(&rel));
+        let surovy = std::fs::read_to_string(server.join(&rel)).unwrap();
+        assert!(!surovy.contains("teplota") && !surovy.contains("pad_domova"), "na serveri je len šifra");
+        std::fs::create_dir_all(merania.join(&rel).parent().unwrap()).unwrap();
+        std::fs::write(merania.join(&rel), &surovy).unwrap();
+        // PC: najprv bez kľúča (čaká), potom kľúč z karty
+        let kluce = kluce_pc::priecinok(&merania).unwrap();
+        let citaj = || {
+            let krabicky = |p: &str| kluce_pc::nacitaj(&kluce, p);
+            pc::citaj_priecinok(&merania, &pc::Kluce { stary: None, krabicky: &krabicky }).unwrap()
+        };
+        let v = citaj();
+        assert!(v.nove == 0 && v.bez_kluca.contains(&s.pseudonym));
+        let z_karty = hl::KlucKrabicky::zo_suboru(&karta.join(hl::kluc::SUBOR_KLUCA)).unwrap().unwrap();
+        assert_eq!(kluce_pc::uloz(&kluce, &z_karty), Ok(kluce_pc::Ulozenie::Novy));
+        let v = citaj();
+        assert_eq!((v.nove, v.kriticke, v.opakovane, v.smeti), (prijate.len() - 1, 1, 1, 0), "{v:?}");
+        assert!(v.nizsie.is_empty() && v.bez_kluca.is_empty(), "{v:?}");
+        let den = merania.join(&rel).with_file_name("HLASENIA_2026-12-24.txt");
+        let citatelne = std::fs::read_to_string(den).unwrap();
+        for t in suhrn.iter().chain(&kriticka) {
+            assert_eq!(citatelne.matches(t.trim_end()).count(), 1, "{t}");
+        }
+        assert_eq!(citaj(), pc::VysledokPc::default());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// **H499:** správa, ktorá sa už odosiela, ostáva prvá (ani kritická, ani plná fronta ju nepredbehne) a pri

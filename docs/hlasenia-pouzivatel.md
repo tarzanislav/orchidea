@@ -1,4 +1,4 @@
-# Hlásenia chýb a meranie z krabičky u používateľa (H360)
+# Hlásenia chýb a meranie z krabičky u používateľa (H360, tvar OH2 – H499)
 
 Krabička s obrazom **u používateľa** (`rezim=pouzivatel`, H340 – napr. kľúč pre rodinu kamaráta, mimo LAN vlastníka,
 bez zberača) posiela vlastníkovi **šifrované** technické údaje o poruchách – **len keď súhlas dal človek na
@@ -38,37 +38,45 @@ krabičke** (H364: otázka pri prvom štarte alebo Nastavenia → Hlásenia chý
 Pri štarte je v denníku riadok `HLASENIA_SUHLAS zapisovac=ano|nie|- na_krabicke=ano|nie|- otazka=ano|nie (H364)`.
 32-bitové dosky (bez Domova) sa nepýtajú a neposielajú nič.
 
-Kód: `sklenik/korene/src/hlasenia.rs` (formát, šifrovanie, relé, server, PC), `sklenik/klic/src/hlasenia_von.rs`
-(krabička), `sklenik/klic/src/cierna_skrinka.rs` (počítadlá a podrobné meranie – H357), `sklenik/zberac/src/hlasenia.rs`
-(server a PC), `sklenik/korene/src/kanal.rs` (nastavenia na diaľku).
+Kód: `sklenik/korene/src/hlasenia.rs` (texty, relé, server) a `sklenik/korene/src/hlasenia/` (`oh2.rs` – tvar správy,
+`kluc.rs` – kľúč krabičky, `kluce_pc.rs` – kľúče na PC, `pc.rs` – čítanie na PC, `oh1.rs` – staré správy, len čítanie),
+`sklenik/klic/src/hlasenia_von.rs` (krabička), `sklenik/klic/src/hlasenia_von/kluc.rs` (kľúč a číslo správy na karte),
+`sklenik/sadic/src/kluc_hlaseni.rs` (Zapisovač), `sklenik/klic/src/cierna_skrinka.rs` (počítadlá a podrobné meranie – H357), `sklenik/zberac/src/hlasenia.rs`
+(server, PC a `--kluc-krabicky`), `sklenik/korene/src/kanal.rs` (nastavenia na diaľku).
 
 ## Tok správ
 
 ```text
 krabička ──HTTPS POST──▶ relé ntfy.sh/<téma> ◀──HTTPS GET poll (15 min)── server zberača 07 ──synchronizácia──▶ PC
- zašifruje                vidí šifru a IP          ukladá zašifrované (_externe)                     dešifruje
+ zašifruje (K)            vidí šifru a IP          ukladá zašifrované (_externe)                     prečíta (K)
 ```
 
 Všetko ide **len odchádzajúcim spojením** (domácnosť vlastníka nemá verejnú IP ani otvorené porty).
 
 1. **Krabička** zostaví text, zašifruje ho a pošle `POST https://ntfy.sh/<téma>` (overený TLS – autority Mozilla,
    pole `X-Firebase: no`). Správa ≤ 4 096 B. Bez siete čaká vo fronte v pamäti (najviac 24), ďalší pokus najskôr
-   o 5 min.
+   o 5 min. Vo fronte je text; riadok OH2 vznikne tesne pred prvým pokusom a pri opakovaní ide presne ten istý.
 2. **Relé** (ntfy.sh, bez účtu) drží správy ~12 h.
 3. **Server zberača (07)** raz za 15 min stiahne nové (`GET …/<téma>/json?poll=1&since=<posledné id>`) a uloží ich
    **zašifrované** do `MERANIA/_externe/RRRR-MM/<pseudonym>/SIFRA_RRRR-MM-DD.txt` (riadok `<id> <čas> <správa>`,
-   len pripisuje). Nič nedešifruje – tajný kľúč nemá. Najviac 200 správ za deň; smeti bez tvaru hlásenia zahodí.
+   len pripisuje). Nič nedešifruje – kľúče nemá, kontroluje len tvar. Najviac 200 správ za deň; smeti bez tvaru hlásenia zahodí.
 4. **Synchronizácia** prenesie `SIFRA_…` na PC do `ZBER_MERANI\_externe\…` ako ostatné merania (v `ZBER_MERANI` sa
    nič nemaže). Dešifrované súbory a stavové súbory sa nesynchronizujú (nikdy na server).
-5. **PC zberač** raz za 5 min dešifruje nové riadky do čitateľných
+5. **PC zberač** raz za 5 min prečíta nové riadky do čitateľných
    `ZBER_MERANI\_externe\RRRR-MM\<pseudonym>\HLASENIA_RRRR-MM-DD.txt` (pripisuje, nemaže). Do okna a denníka len
-   počty: `hlásenia mimo LAN (H360): dešifrované N (kritických K), nečitateľné zahodené M`. Nečitateľné správy
-   (smeti na verejnej téme, cudzí kľúč) sa zahodia.
+   počty: `hlásenia mimo LAN (H360): prečítané N (kritických K), nečitateľné zahodené M`. Čo sa stane so správou:
+
+   | Správa | PC |
+   |---|---|
+   | kľúč krabičky na PC ešte nie je | surová ostane a prečíta sa hneď po prevzatí kľúča; v okne raz riadok, ktorá krabička čaká |
+   | tá istá správa prijatá znova (rovnaká značka) | ticho sa vynechá |
+   | nižšie číslo s inou značkou | uloží sa s poznámkou, do `_prehlad.txt` jeden riadok – nie je to poplach |
+   | nesedí značka alebo tvar | zahodí sa a ráta |
 
 ## Čo krabička posiela
 
 **Súhrn** pokrýva **celé obdobie od predošlého súhrnu** (H398) – denný najviac **3 správy**, týždenný a mesačný
-najviac **8 správ**, každá ≤ 4 096 B (limit relé; text ≤ 2 900 B → zašifrovaná ≤ 3 997 B). Denný súhrn za dlhší čas
+najviac **8 správ**, každá ≤ 4 096 B (limit relé; text ≤ 3 016 B). Denný súhrn za dlhší čas
 (krabička bola vypnutá alebo bez siete viac ako 36 h) dostane 8 správ ako týždenný. Obsah:
 - verzia, model, čip siete a rýchlosť linky, kritický bod jadra;
 - prvý štart, deň od prvého štartu, interval, posledný súhrn, posledná kritická udalosť, kritické správy dnes a nad
@@ -159,28 +167,59 @@ bieleho zoznamu a v medziach, len novšie ako uložené** – aj keď stav nenes
 (riadky `tema=<téma>`, voliteľne pred nimi `rele=https://…`) – synchronizácia ho prenesie na server 07 a ten
 sťahuje aj nové témy (popri predvolenej).
 
-## Kľúče
+## Kľúč krabičky
 
-- **Tajný kľúč hlásení je len na PC vlastníka:** `<priečinok nad ZBER_MERANI>\KLUCE\hlasenia-tajny.txt` – pri
-  `…\RPI\ZBER_MERANI` teda **`…\RPI\KLUCE\hlasenia-tajny.txt`**. Nikdy do `ZBER_MERANI` (synchronizuje sa na server),
-  repozitára, e-mailu ani cloudu. Server ho nemá a nepotrebuje.
-- Verejný kľúč je `VEREJNY_KLUC` v `sklenik/korene/src/hlasenia.rs` (samostatný pár, nie podpisový kľúč kanála).
-- Nový pár (len keby sa kľúč stratil alebo unikol): `orchidea-zberac --hlasenia-kluce <priečinok mimo repozitára>` a
-  nový verejný kľúč do `VEREJNY_KLUC` – krabičky ho dostanú s ďalšou verziou kanála.
-- Kontrola, že tajný kľúč patrí ku kódu: `ORCHIDEA_H360_TAJNY=<cesta> cargo test -p sklenik-korene h360_tajny`.
+Každá krabička má **vlastný kľúč** `K` (32 náhodných bajtov) a k nemu **pseudonym** (8 náhodných bajtov, nie MAC ani
+sériové číslo). Pozná ich len krabička a PC vlastníka. Server ani relé kľúč nemajú.
 
-## Šifrovanie
+- **Na karte:** 2. oddiel, `ORCHIDEA/HLASENIA/KLUC.TXT` (verzia, pseudonym, kľúč, kontrolný súčet) a vedľa neho
+  `POCITADLO.TXT` (číslo poslednej správy). Poškodený kľúč je chyba – krabička neposiela nič a do denníka to raz
+  napíše; nový si ticho nevytvorí.
+- **Na PC:** `<priečinok nad ZBER_MERANI>\KLUCE\krabicky\<pseudonym>.kluc`, chránený Windows (DPAPI) – otvorí ho len
+  ten istý používateľ na tom istom počítači. Nikdy nie v `ZBER_MERANI` (synchronizuje sa na server). Uložený kľúč sa
+  neprepíše iným.
 
-ECIES (SEC 1 v2 5.1) so súčasťami vlastnej kryptografie ORCHIDEE: jednorazový pár P-256 (FIPS 186-5 A.2.1) → ECDH
-s verejným kľúčom hlásení (SP 800-56A) → HKDF-SHA-256 (RFC 5869; soľ = R ‖ Q, info `ORCHIDEA hlasenia v1
-aes-256-gcm`) → AES-256-GCM (SP 800-38D; AAD = `OH1 <pseudonym>`). Správa: `OH1 <pseudonym> <base64(R ‖ šifra ‖
-značka)>`. Pseudonym (8 náhodných bajtov z čiernej skrinky, nie MAC ani sériové číslo) je navonok kvôli priečinku na
-serveri; AAD ho viaže na obsah.
+**Ako kľúč vznikne – vlastník nekliká nič navyše:**
+
+| Situácia | Kľúč |
+|---|---|
+| Zapisovač na PC so zberačom zapisuje **novú kartu pre používateľa** | nový – najprv chránene na PC, potom na kartu |
+| Zapisovač prepisuje kartu so **„Zachovať nastavenia“** | ostane z karty a prevezme sa aj na PC; v zálohe karty je len chránený |
+| Kartu zapísal niekto na PC bez zberača alebo cez Zápis obrazu | krabička si vytvorí vlastný, keď na nej človek zapne hlásenia |
+| Krabička bez kľúča, hlásenia zapnuté | krabička si vytvorí vlastný; bez súhlasu nič nevznikne |
+
+**Prevzatie kľúča z karty** (len keď si ho vytvorila krabička – PC vtedy hlási, že jej správy čakajú):
+1. Kartu alebo kľúč krabičky vlož do počítača so zberačom.
+2. V príkazovom riadku v priečinku zberača spusti `orchidea-zberac --kluc-krabicky E:` (písmeno ktoréhokoľvek oddielu
+   karty). Karta sa len číta.
+3. Odpoveď je jedna veta, napríklad „Kľúč krabičky … je uložený na tomto počítači – jej hlásenia sa prečítajú do
+   5 minút.“ Čakajúce správy sa dočítajú samy.
+
+**Staré správy OH1** (do 31. 12. 2026) PC stále prečíta svojím `KLUCE\hlasenia-tajny.txt`; krabička ich už neposiela.
+Kontrola, že súbor patrí k nim: `ORCHIDEA_H360_TAJNY=<cesta> cargo test -p sklenik-korene h360_tajny`.
+
+## Tvar správy OH2 (H499)
+
+```text
+OH2 <pseudonym: 16 malých šestnástkových> <base64url bez „=“: S (16 B) ‖ šifra ‖ značka (16 B)>
+```
+
+- Celý riadok len ASCII, 76 až 4 096 B, bez nového riadka na konci; text 1 až 3 016 B.
+- `S` – 16 nových náhodných bajtov pre každú správu. HKDF-SHA-256 (RFC 5869) z `K` so soľou `ORCHIDEA hlasenia v2` a
+  info `sprava ‖ S` dá 44 B: kľúč AES-256 (32 B) a nonce (12 B) – každá správa má vlastný kľúč.
+- AES-256-GCM (SP 800-38D), pridané údaje `OH2 <pseudonym>`. Vnútro: počítadlo (8 B, najvyšší bajt prvý) ‖ text UTF-8.
+- Počítadlo = väčšie z (posledné + 1, čas UTC v sekundách); na kartu sa uloží **skôr**, než správa odíde.
+- Pôvod dokazuje značka GCM – `K` poznajú len krabička a PC vlastníka.
+- Pripravený kľúč pre relé: `K_rele` = HKDF z `K` s tou istou soľou a info `rele` (32 B). Zatiaľ sa neposiela.
+
+**Skúšobné vzory** (dobré aj zlé, aj pre relé): `sklenik/korene/tests/vzory/oh2.json`. Počíta ich nezávisle
+`python3 nastroje/vzory_oh2.py` (Python `cryptography`; bez voľby porovná súbor, `--zapis` ho zapíše). Kľúč `00 01 … 1f`
+vo vzoroch je **verejný skúšobný** – program ho ako kľúč krabičky odmietne.
 
 ## Bezpečnosť a súkromie
 
-- **Z obrazu sa dá vyčítať len téma a verejný kľúč.** Kto ich má, vie na tému posielať smeti (PC ich zahodí, server
-  ukladá najviac 200 správ za deň) a čítať šifru – obsah nie.
+- **V obraze je len téma, žiadny kľúč.** Smeti na téme PC zahodí a ráta, server uloží najviac 200 správ za deň.
+- **Kto má v ruke kartu krabičky, má aj jej kľúč** – len tejto jednej; ostatných krabičiek sa to netýka.
 - **Nikto nezistí vlastníka:** v obraze nie je nič o ňom (žiadna adresa, meno, účet); téma je náhodný reťazec.
 - **Prevádzkovateľ relé** vidí len šifru, pseudonym, čas a IP domácnosti, ktorá posiela – a IP siete vlastníka, z
   ktorej server 07 sťahuje (obsah nikdy). Iný odberateľ témy IP odosielateľa nevidí.
@@ -211,7 +250,7 @@ serveri; AAD ho viaže na obsah.
    znova. **Áno, posielať** → `HLASENIA_SUHLAS … odpoved=ano` a `hlásenia (H360): zapnuté – šifrovaný súhrn …` (až
    keď je čo poslať, najneskôr o 30 min); ďalší štart bez otázky (`na_krabicke=ano otazka=nie`).
 2. O 30–31 min: prvý súhrn na relé; server 07 do 15 min: `hlásenia mimo LAN (H360): uložené zašifrované N`;
-   po synchronizácii PC do 5 min: `dešifrované N`. Súbor `ZBER_MERANI\_externe\RRRR-MM\<pseudonym>\HLASENIA_…txt`.
+   po synchronizácii PC do 5 min: `prečítané N` (kľúč karty zapísanej Zapisovačom už na PC je; inak `--kluc-krabicky`). Súbor `ZBER_MERANI\_externe\RRRR-MM\<pseudonym>\HLASENIA_…txt`.
 3. Kritická: napr. vytiahnuť sieťový kábel nestačí (nie je kritická); vyvolať pád Domova (H302) → správa
    `druh=kriticke udalost=pad_domova` do ~1 min (bez siete po návrate siete, najskôr o 5 min).
 4. Vypnúť „Hlásenia chýb“ v Nastaveniach TV → `TV (H364): voľba hlásení chýb v Nastaveniach – platí hneď` a pred
