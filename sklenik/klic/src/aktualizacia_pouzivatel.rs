@@ -9,9 +9,10 @@
 //!    sťahovanie sa preruší, keď medzitým začne film.
 //! 2. **Čo pošle:** len požiadavky HTTPS GET na verejné vydanie `pouzivatel-stabilne` (vlastné HTTPS, autority
 //!    Mozilla) – **žiadne údaje, žiadne identifikátory, žiadna telemetria**.
-//! 3. **Čo overí** ([`sklenik_korene::kanal`]): podpis ECDSA P-256 stavu `stav-pouzivatel.txt` verejným kľúčom
-//!    zostaveným v programe, kanál, druh `klic`, procesor, novšiu verziu (aj čas zostavenia), veľkosť a BLAKE3 každého
-//!    súboru. Podpis chýba alebo nesedí, BLAKE3 nesedí → **nič sa neinštaluje**, riadok do denníka. Vydanie zatiaľ
+//! 3. **Čo overí** ([`sklenik_korene::kanal`]): dvojitý podpis (H500 – ECDSA P-384 a SLH-DSA, platia len oba) stavu
+//!    `stav-pouzivatel.txt` verejnými kľúčmi zostavenými v programe, kanál, druh `klic`, procesor, novšiu verziu (aj čas
+//!    zostavenia – ani staršiu, ako už raz prijala: [`navrat`]), veľkosť a BLAKE3 každého
+//!    súboru. **Kým program verejné kľúče nemá, kanál sa nespustí** (riadok v denníku, žiadna sieť). Podpis chýba alebo nesedí, BLAKE3 nesedí → **nič sa neinštaluje**, riadok do denníka. Vydanie zatiaľ
 //!    nie je (404 – celé Vianoce) → nič, tichý riadok raz za deň.
 //! 4. **Inštalácia** je cesta R264 ([`crate::aktualizacia::priprav_z_kanala`]): zápis na spúšťací disk, reštart
 //!    **len keď sa nepozerá** ([`smie_restart`]: televízor v pohotovosti alebo vypnutý obraz, prípadne noc 3–5 h; vždy
@@ -39,7 +40,7 @@
 //!   zápise): 10 min po vypnutí obrazu, v noci 3–5 h, alebo po [`OKNO_DNI`] dňoch čakania kedykoľvek mimo filmu;
 //! - **skúšobný kanál** `kanal_pouzivatel=skuska` → vydanie `pouzivatel-skuska` (všetko ostatné rovnaké);
 //! - **núdzová cesta**: keď overenie certifikátu GitHubu zlyhá [`TLS_DNI`] dni po sebe (zlé hodiny, staré koreňové
-//!   autority), sťahuje sa bez overenia certifikátu ([`BezAutority`]) – obsah chráni podpis ECDSA a BLAKE3, staršiu
+//!   autority), sťahuje sa bez overenia certifikátu ([`BezAutority`]) – obsah chráni dvojitý podpis a BLAKE3, staršiu
 //!   verziu nepustí čas zostavenia (tá istá cesta [`kolo`]); riadok `AKTUALIZACIA_NUDZA tls=…`;
 //! - počítadlá dní ([`Dni`]) prežijú reštart – súbor `aktualizacia/kanal.txt` (zapisuje sa len pri zmene).
 //!
@@ -50,12 +51,13 @@
 //! nesťahuje sa ([`VACSI_AKO_SMIE`]); pri **chybe siete** sa súbor skúsi trikrát ([`ziskaj_s_opakovanim`]).
 
 pub mod hned; // H470: kontrola hneď po štarte, sťahovanie do pamäte, zápis v bezpečnej chvíli, Nainštalovať teraz
+pub mod navrat; // H500: najvyššie prijaté časy na 2. oddiele – starší podpísaný stav neplatí
 pub mod rucna; // H453: ručná kontrola zo Stavu krabičky (tá istá cesta, bez dvojitého behu)
 
 use crate::linux::hlas;
 use crate::strazca::{BRZDENIE_POD_STROPOM, Profil};
 use sklenik_korene::aktualizacia::Stiahnuty;
-use sklenik_korene::kanal::{self, Posudok};
+use sklenik_korene::kanal::{self, Krabicka, Najvyssie, Posudok, VerejneKluce};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -417,17 +419,15 @@ pub type Stiahni<'a> = dyn FnMut() -> Result<Stiahnuty, String> + 'a;
 pub type Priprav<'a> = dyn FnMut(&str, &mut Stiahni<'_>) -> Result<bool, String> + 'a;
 
 /// Jedna kontrola kanála (čistá logika): stav a podpis zo `zdroj`, posudok, súbory a ich BLAKE3, potom `priprav`
-/// (verzia, sťahovanie) – v KLÍČI [`crate::aktualizacia::priprav_z_kanala`]. `odmietnute` – verzie, ktoré tu už
-/// zlyhali; `pokracuj` sa pýta pred každým súborom; **H356:** `okno` – smie sa teraz zapisovať na kľúč (pýta sa až
+/// (verzia, sťahovanie) – v KLÍČI [`crate::aktualizacia::priprav_z_kanala`]. `krabicka` – procesor, bežiaca verzia,
+/// najvyšší prijatý čas a verzie, ktoré tu už zlyhali; `prijate` dostane časy z overeného stavu ešte pred sťahovaním
+/// ([`navrat`]); `pokracuj` sa pýta pred každým súborom; **H356:** `okno` – smie sa teraz zapisovať na kľúč (pýta sa až
 /// keď je novšia verzia; inak [`Vysledok::CakaNaOkno`] a nič sa nesťahuje).
-#[allow(clippy::too_many_arguments)]
 pub fn kolo(
     zdroj: &mut dyn Zdroj,
-    kluc: &str,
-    arch: &str,
-    verzia: &str,
-    cas: u64,
-    odmietnute: &[String],
+    kluc: &VerejneKluce<'_>,
+    krabicka: &Krabicka<'_>,
+    prijate: &mut dyn FnMut(Najvyssie),
     pokracuj: &mut dyn FnMut() -> bool,
     okno: &mut dyn FnMut() -> bool,
     priprav: &mut Priprav<'_>,
@@ -441,7 +441,12 @@ pub fn kolo(
         Ok(p) => p.map(|p| String::from_utf8_lossy(&p).into_owned()),
         Err(e) => return Vysledok::Chyba(format!("{}: {e}", kanal::PODPIS)),
     };
-    let b = match kanal::posud(&stav, podpis.as_deref(), kluc, arch, verzia, cas, odmietnute) {
+    let posudok = kanal::posud(&stav, podpis.as_deref(), kluc, krabicka);
+    if !matches!(posudok, Posudok::Odmietnuty(_)) {
+        // podpis platí – najvyššie prijaté časy hneď (nie až po stiahnutí: výpadok prúdu by ich stratil)
+        prijate(Najvyssie::zo_stavu(&String::from_utf8_lossy(&stav), krabicka.arch));
+    }
+    let b = match posudok {
         Posudok::Novsia(b) => b,
         Posudok::Nic(r) => return Vysledok::Nic(r),
         Posudok::Odmietnuty(r) => return Vysledok::Odmietnute(r),
@@ -666,9 +671,18 @@ pub fn ziskaj_z_adresy(
     }
 }
 
+/// Riadok denníka, keď program nemá verejné kľúče kanála ([`kanal::VEREJNY_KLUC`]).
+const BEZ_KLUCOV: &str = "aktualizácie (H500): kanál je VYPNUTÝ – tento program ešte nemá verejné kľúče vydavateľa \
+     (ECDSA P-384 a SLH-DSA); nič sa nesťahuje ani neinštaluje, kým ich nedostane novšia zostava";
+
 /// Spustí klienta kanála (vlákno s nízkou prioritou) – KLÍČ v obraze u používateľa s `aktualizacie_pouzivatel` ≠ nie.
-/// **H356:** `skuska` – `kanal_pouzivatel=skuska` (vydanie [`kanal::ZNACKA_SKUSKA`]).
+/// **H356:** `skuska` – `kanal_pouzivatel=skuska` (vydanie [`kanal::ZNACKA_SKUSKA`]). **H500:** bez verejných kľúčov
+/// v programe sa nespustí nič – ani vlákno, ani sieť.
 pub fn spusti(skuska: bool) {
+    if !kanal::VEREJNY_KLUC.nastavene() {
+        hlas(BEZ_KLUCOV);
+        return;
+    }
     rucna::zapni_kanal();
     let r = std::thread::Builder::new().name("kanal-pouzivatel".into()).spawn(move || {
         let _ = crate::sys::nizka_priorita();
@@ -697,6 +711,8 @@ pub fn spusti(skuska: bool) {
         let mut odmietnute: Vec<String> = Vec::new();
         // H482: prerušenia teplom po sebe (hysteréza a rastúci odstup)
         let mut prerusenia_teplom: u32 = 0;
+        // H500: najvyššie prijaté časy (2. oddiel)
+        let mut zaznam = navrat::Zaznam::default();
         loop {
             // čas kontroly, bez filmu, pod prahom tepla; H453: ručná žiadosť (Stav krabičky) – kontrola hneď tými
             // istými bránami. H470: verzia stiahnutá do pamäte sa zapíše na kľúč pri prvej bezpečnej chvíli
@@ -730,6 +746,7 @@ pub fn spusti(skuska: bool) {
                 rucna::cakaj(Duration::from_secs(60));
             }
             rucna::zacni();
+            zaznam.nacitaj(&mut navrat::z_karty);
             let (teplo_dni, okno_dni) = (teplo.pocet, okno.pocet);
             let mut zachovane = crate::posledna_sanca::zamkni(&ZACHOVANE);
             let mut z_pamate = 0;
@@ -739,13 +756,18 @@ pub fn spusti(skuska: bool) {
                 let mut zach = Zachovavac::novy(&mut gh, &mut zachovane);
                 // H360: stav a podpis si zapamätá – nastavenia na diaľku platia aj bez novej verzie
                 let mut z = Zachytavac::novy(&mut zach);
+                let krabicka = Krabicka {
+                    arch: crate::aktualizacia::arch(),
+                    verzia: crate::aktualizacia::verzia(),
+                    cas: crate::aktualizacia::cas(),
+                    najvyssi_cas: zaznam.najvyssie.zostavenie,
+                    zlyhane: &odmietnute,
+                };
                 let v = kolo(
                     &mut z,
                     kanal::VEREJNY_KLUC,
-                    crate::aktualizacia::arch(),
-                    crate::aktualizacia::verzia(),
-                    crate::aktualizacia::cas(),
-                    &odmietnute,
+                    &krabicka,
+                    &mut |n| zaznam.prijmi(n, &mut navrat::na_kartu),
                     &mut || smie_stahovat(posledny_stav(), profil, teplo_dni),
                     // H470: sťahuje sa vždy (do pamäte, keď nie je okno zápisu – `hned::priprav`)
                     &mut || true,
@@ -755,7 +777,11 @@ pub fn spusti(skuska: bool) {
                     },
                 );
                 if let Some(stav) = z.stav.take() {
-                    crate::hlasenia_von::nastavenia_z_kanala(&stav, z.podpis.as_deref());
+                    if zaznam.najvyssie.smu_nastavenia(&stav) {
+                        crate::hlasenia_von::nastavenia_z_kanala(&stav, z.podpis.as_deref());
+                    } else {
+                        hlas("aktualizácie (H500): nastavenia v stave kanála sú staršie ako už prijaté – neplatia");
+                    }
                 }
                 z_pamate += zach.z_pamate;
                 (v, gh.tls_chyba, gh.odpoved)
@@ -894,15 +920,17 @@ pub fn pouzi_nudzu(tls_dni: u32) -> bool {
 pub fn riadok_nudze(chyba: &str, dni: u32) -> String {
     let tls: String = chyba.split_whitespace().collect::<Vec<_>>().join("_").chars().take(160).collect();
     format!(
-        "AKTUALIZACIA_NUDZA tls={tls} dni={dni} – sťahujem bez overenia certifikátu (obsah chráni podpis ECDSA \
-         a BLAKE3, staršiu verziu nepustí čas zostavenia)"
+        "AKTUALIZACIA_NUDZA tls={tls} dni={dni} – sťahujem bez overenia certifikátu (obsah chráni dvojitý \
+         podpis a BLAKE3, staršiu verziu nepustí čas zostavenia)"
     )
 }
 
 #[cfg(test)]
 mod skusky {
     use super::*;
+    use orchidea_kryptografia::dvojpodpis::NAHODA_KLUCOV_B;
     use sklenik_korene::aktualizacia::{self as balik, Balik, Subor};
+    use sklenik_korene::kanal::TajneKluce;
     use std::collections::HashMap;
 
     /// Skúšobné vydanie v pamäti; počíta požiadavky.
@@ -934,9 +962,27 @@ mod skusky {
         Profil::pre_model_v_rezime("Amediatech X96 Max Plus", true)
     }
 
-    fn par() -> ([u8; 32], String) {
-        kanal::par_klucov(&[7; 40])
+    /// Pár skúšobných kľúčov z daných bajtov; verejné texty ostanú v pamäti do konca behu.
+    fn par_z(nahoda: &[u8; NAHODA_KLUCOV_B]) -> (TajneKluce, VerejneKluce<'static>) {
+        let t = TajneKluce::z_nahody(nahoda);
+        let (p, s) = t.verejne();
+        (t, VerejneKluce { p384: p.leak(), slhdsa: s.leak() })
     }
+
+    fn par() -> (TajneKluce, VerejneKluce<'static>) {
+        par_z(&[7; NAHODA_KLUCOV_B])
+    }
+
+    fn podpis(t: &TajneKluce, stav: &[u8]) -> Vec<u8> {
+        kanal::podpis(t, stav, &[1; 16]).unwrap().into_bytes()
+    }
+
+    /// Krabička ARM64 s bežiacou verziou aaa1111 (čas 1000), bez záznamu o prijatých časoch.
+    const KRABICKA: Krabicka<'static> =
+        Krabicka { arch: "aarch64", verzia: "aaa1111", cas: 1000, najvyssi_cas: 0, zlyhane: &[] };
+
+    /// Skúška, ktorá sa o prijaté časy nezaujíma.
+    fn nic(_: Najvyssie) {}
 
     /// Podpísané vydanie verzie `verzia` s jedným súborom `init`.
     fn vydanie(verzia: &str, cas: u64, init: &[u8], podpisat: bool) -> Vydanie {
@@ -955,7 +1001,7 @@ mod skusky {
         let stav = kanal::stav_z_popisu(&b);
         let mut v = Vydanie::default();
         if podpisat {
-            v.subory.insert(kanal::PODPIS.into(), kanal::podpis(&t, stav.as_bytes()).unwrap().into_bytes());
+            v.subory.insert(kanal::PODPIS.into(), podpis(&t, stav.as_bytes()));
         }
         v.subory.insert(kanal::STAV.into(), stav.into_bytes());
         v.subory.insert("klic-aarch64--init".into(), init.to_vec());
@@ -965,7 +1011,7 @@ mod skusky {
     /// Jedno kolo s bežiacou verziou aaa1111 (čas 1000); `pripravene` zachytí, čo by išlo na kartu.
     fn kolo_s(z: &mut Vydanie, pripravene: &mut Vec<(String, Vec<u8>)>, film: bool) -> Vysledok {
         let (_, kluc) = par();
-        kolo(z, &kluc, "aarch64", "aaa1111", 1000, &[], &mut || !film, &mut || true, &mut |v, stiahni| {
+        kolo(z, &kluc, &KRABICKA, &mut nic, &mut || !film, &mut || true, &mut |v, stiahni| {
             let st = stiahni()?;
             pripravene.push((v.to_string(), st.subory[0].clone()));
             Ok(true)
@@ -995,10 +1041,8 @@ mod skusky {
         let r = kolo(
             &mut z,
             kanal::VEREJNY_KLUC,
-            "aarch64",
-            "aaa1111",
-            1000,
-            &[],
+            &KRABICKA,
+            &mut nic,
             &mut || true,
             &mut || true,
             &mut |_, _| panic!("nič sa nepripravuje"),
@@ -1015,15 +1059,14 @@ mod skusky {
         n.hodnoty.insert("hlasenia_suhrn_dni".into(), "2".into());
         let stav = kanal::stav_s_nastaveniami(None, &n);
         let mut v = Vydanie::default();
-        v.subory.insert(kanal::PODPIS.into(), kanal::podpis(&t, stav.as_bytes()).unwrap().into_bytes());
+        v.subory.insert(kanal::PODPIS.into(), podpis(&t, stav.as_bytes()));
         v.subory.insert(kanal::STAV.into(), stav.clone().into_bytes());
         let mut p = Vec::new();
         let mut z = Zachytavac::novy(&mut v);
-        let r =
-            kolo(&mut z, &kluc, "aarch64", "aaa1111", 1000, &[], &mut || true, &mut || true, &mut |_, _| {
-                p.push(());
-                Ok(true)
-            });
+        let r = kolo(&mut z, &kluc, &KRABICKA, &mut nic, &mut || true, &mut || true, &mut |_, _| {
+            p.push(());
+            Ok(true)
+        });
         assert!(matches!(&r, Vysledok::Nic(d) if d.contains("len nastavenia")), "{r:?}");
         assert!(p.is_empty(), "nič sa nepripravuje");
         let (st, po) = (z.stav.take().unwrap(), z.podpis.take());
@@ -1033,16 +1076,15 @@ mod skusky {
         // s balíkom: verzia sa pripraví a nastavenia platia tiež
         let mut v = vydanie("bbb2222", 2000, b"KLIC", false);
         let s2 = kanal::stav_s_nastaveniami(Some(std::str::from_utf8(&v.subory[kanal::STAV]).unwrap()), &n);
-        v.subory.insert(kanal::PODPIS.into(), kanal::podpis(&t, s2.as_bytes()).unwrap().into_bytes());
+        v.subory.insert(kanal::PODPIS.into(), podpis(&t, s2.as_bytes()));
         v.subory.insert(kanal::STAV.into(), s2.into_bytes());
         let mut z = Zachytavac::novy(&mut v);
         let mut pr = Vec::new();
-        let r =
-            kolo(&mut z, &kluc, "aarch64", "aaa1111", 1000, &[], &mut || true, &mut || true, &mut |v, st| {
-                let s = st()?;
-                pr.push((v.to_string(), s.subory[0].clone()));
-                Ok(true)
-            });
+        let r = kolo(&mut z, &kluc, &KRABICKA, &mut nic, &mut || true, &mut || true, &mut |v, st| {
+            let s = st()?;
+            pr.push((v.to_string(), s.subory[0].clone()));
+            Ok(true)
+        });
         assert_eq!(r, Vysledok::Pripravena("bbb2222".into()));
         let nn = kanal::nastavenia_zo_stavu(&z.stav.take().unwrap(), z.podpis.as_deref(), &kluc).unwrap();
         assert_eq!(nn.unwrap().hodnoty, n.hodnoty);
@@ -1077,10 +1119,8 @@ mod skusky {
         let r = kolo(
             &mut z,
             &kluc,
-            "aarch64",
-            "aaa1111",
-            1000,
-            &["bbb2222".into()],
+            &Krabicka { zlyhane: &["bbb2222".into()], ..KRABICKA },
+            &mut nic,
             &mut || true,
             &mut || true,
             &mut |_, _| panic!("zlyhaná verzia sa nesťahuje"),
@@ -1088,19 +1128,80 @@ mod skusky {
         assert!(matches!(r, Vysledok::Nic(_)));
         // cesta R264 povie „predtým zlyhala“ (stav na karte) → Zlyhala
         let mut z = vydanie("bbb2222", 2000, b"K", true);
-        let r =
-            kolo(&mut z, &kluc, "aarch64", "aaa1111", 1000, &[], &mut || true, &mut || true, &mut |_, _| {
-                Ok(false)
-            });
+        let r = kolo(&mut z, &kluc, &KRABICKA, &mut nic, &mut || true, &mut || true, &mut |_, _| Ok(false));
         assert_eq!(r, Vysledok::Zlyhala("bbb2222".into()));
         // plný kľúč pri verzii, ktorej meno obsahuje „404“: chyba karty (o hodinu znova) – odmietnutím je len súbor,
         // ktorý vo vydaní chýba („(404)“)
         let mut z = vydanie("c404abc", 2000, b"K", true);
-        let r =
-            kolo(&mut z, &kluc, "aarch64", "aaa1111", 1000, &[], &mut || true, &mut || true, &mut |v, _| {
-                Err(format!("verzia {v} sa nezmestí na kartu (treba 35.5 MB, voľných 3.0 MB)"))
-            });
+        let r = kolo(&mut z, &kluc, &KRABICKA, &mut nic, &mut || true, &mut || true, &mut |v, _| {
+            Err(format!("verzia {v} sa nezmestí na kartu (treba 35.5 MB, voľných 3.0 MB)"))
+        });
         assert!(matches!(&r, Vysledok::Chyba(e) if e.contains("c404abc") && e.contains("nezmestí")), "{r:?}");
+    }
+
+    /// **H500:** prijaté časy idú do záznamu hneď po overení podpisu, z neplatného stavu nikdy; krabička bežiaca zo
+    /// staršieho programu (čas 1000) starší podpísaný stav odmietne a ten istý alebo novší nainštaluje.
+    #[test]
+    fn h500_navrat_na_starsi_program() {
+        let (t, kluc) = par();
+        let mut zaznam = navrat::Zaznam::default();
+        let mut zapisy = 0;
+        let mut kontrola = |z: &mut Vydanie| {
+            let krabicka = Krabicka { najvyssi_cas: zaznam.najvyssie.zostavenie, ..KRABICKA };
+            let mut poradie = Vec::new();
+            let mut pr = |n: Najvyssie| {
+                zaznam.prijmi(n, &mut |_| {
+                    zapisy += 1;
+                    Ok(())
+                });
+            };
+            let r = kolo(z, &kluc, &krabicka, &mut pr, &mut || true, &mut || true, &mut |v, st| {
+                poradie.push(v.to_string());
+                st().map(|_| true)
+            });
+            (r, zaznam.najvyssie, zapisy)
+        };
+        let cas = |zostavenie, nastavenia| Najvyssie { zostavenie, nastavenia };
+        // nepodpísaný stav záznam nezvýši
+        let mut z = vydanie("fff9999", 9000, b"K", false);
+        assert!(matches!(kontrola(&mut z), (Vysledok::Odmietnute(_), n, 0) if n == cas(0, 0)));
+        // verzia ccc3333 (čas 3000) prijatá – aj keď sa jej súbor nestiahol
+        let mut z = vydanie("ccc3333", 3000, b"K", true);
+        z.subory.remove("klic-aarch64--init");
+        assert!(matches!(kontrola(&mut z), (Vysledok::Odmietnute(_), n, 1) if n == cas(3000, 0)));
+        // starší podpísaný stav (čas 2000, novší ako program 1000) – odmietnutý, súbory sa nesťahujú
+        let mut z = vydanie("bbb2222", 2000, b"K", true);
+        let r = kontrola(&mut z);
+        assert!(matches!(&r.0, Vysledok::Odmietnute(e) if e.contains("staršia ako už prijatá")), "{r:?}");
+        assert_eq!((r.1, r.2), (cas(3000, 0), 1));
+        assert_eq!(z.ziadosti, [kanal::STAV, kanal::PODPIS]);
+        // tá istá verzia znova (krabička ju stratila) a novšia s nastaveniami
+        let mut z = vydanie("ccc3333", 3000, b"K", true);
+        assert_eq!(kontrola(&mut z).0, Vysledok::Pripravena("ccc3333".into()));
+        let mut z = vydanie("ddd4444", 4000, b"K", false);
+        let n = kanal::NastaveniaKanala { cas: 77, ..Default::default() };
+        let s = kanal::stav_s_nastaveniami(Some(std::str::from_utf8(&z.subory[kanal::STAV]).unwrap()), &n);
+        z.subory.insert(kanal::PODPIS.into(), podpis(&t, s.as_bytes()));
+        z.subory.insert(kanal::STAV.into(), s.into_bytes());
+        assert_eq!(kontrola(&mut z), (Vysledok::Pripravena("ddd4444".into()), cas(4000, 77), 2));
+    }
+
+    /// Kým program nemá verejné kľúče, kanál neprijme nič a denník povie prečo.
+    #[test]
+    fn h500_bez_klucov_nic() {
+        let prazdne = VerejneKluce { p384: "", slhdsa: "" };
+        let mut z = vydanie("bbb2222", 2000, b"K", true);
+        let r = kolo(
+            &mut z,
+            &prazdne,
+            &KRABICKA,
+            &mut |_| panic!("nič sa neprijme"),
+            &mut || true,
+            &mut || true,
+            &mut |_, _| panic!("nič sa nepripravuje"),
+        );
+        assert!(matches!(&r, Vysledok::Odmietnute(e) if e.contains("nie sú v programe")), "{r:?}");
+        assert!(BEZ_KLUCOV.contains("nemá verejné kľúče"));
     }
 
     #[test]
@@ -1259,7 +1360,7 @@ mod skusky {
             };
             let stav = kanal::stav_z_popisu(&bal);
             let mut v = Vydanie::default();
-            v.subory.insert(kanal::PODPIS.into(), kanal::podpis(&t, stav.as_bytes()).unwrap().into_bytes());
+            v.subory.insert(kanal::PODPIS.into(), podpis(&t, stav.as_bytes()));
             v.subory.insert(kanal::STAV.into(), stav.into_bytes());
             v.subory.insert("klic-aarch64--a".into(), a.clone());
             v.subory.insert("klic-aarch64--b".into(), b.clone());
@@ -1272,10 +1373,8 @@ mod skusky {
             let r = kolo(
                 &mut zz,
                 &kluc,
-                "aarch64",
-                "aaa1111",
-                1000,
-                &[],
+                &KRABICKA,
+                &mut nic,
                 &mut || {
                     volani += 1;
                     volani <= prerusit_po
@@ -1361,20 +1460,17 @@ mod skusky {
     fn h356_kolo_caka_na_okno() {
         let (_, kluc) = par();
         let mut z = vydanie("bbb2222", 2000, b"NOVY KLIC", true);
-        let r =
-            kolo(&mut z, &kluc, "aarch64", "aaa1111", 1000, &[], &mut || true, &mut || false, &mut |_, _| {
-                panic!("mimo okna sa nič nezapisuje")
-            });
+        let r = kolo(&mut z, &kluc, &KRABICKA, &mut nic, &mut || true, &mut || false, &mut |_, _| {
+            panic!("mimo okna sa nič nezapisuje")
+        });
         assert_eq!(r, Vysledok::CakaNaOkno("bbb2222".into()));
         assert!(!z.ziadosti.iter().any(|s| s.starts_with("klic-")), "súbory sa nesťahujú");
         for mut z in [Vydanie::default(), vydanie("aaa1111", 2000, b"K", true)] {
             let r = kolo(
                 &mut z,
                 &kluc,
-                "aarch64",
-                "aaa1111",
-                1000,
-                &[],
+                &KRABICKA,
+                &mut nic,
                 &mut || true,
                 &mut || panic!("okno"),
                 &mut |_, _| panic!("nič"),
@@ -1399,20 +1495,10 @@ mod skusky {
                 }
                 *nudzi += 1;
                 let mut p = Vec::new();
-                let v = kolo(
-                    z,
-                    &kluc,
-                    "aarch64",
-                    "aaa1111",
-                    1000,
-                    &[],
-                    &mut || true,
-                    &mut || true,
-                    &mut |v, st| {
-                        p.push((v.to_string(), st()?.subory[0].clone()));
-                        Ok(true)
-                    },
-                );
+                let v = kolo(z, &kluc, &KRABICKA, &mut nic, &mut || true, &mut || true, &mut |v, st| {
+                    p.push((v.to_string(), st()?.subory[0].clone()));
+                    Ok(true)
+                });
                 (v, None, true)
             })
         };
@@ -1496,6 +1582,7 @@ mod skusky {
     /// priečinka namiesto spúšťacieho disku) a štartér. Skúšobný pár kľúčov vzniká až za behu.
     mod cela_cesta {
         use super::super::*;
+        use super::{KRABICKA, NAHODA_KLUCOV_B, TajneKluce, nic, par_z, podpis};
         use sklenik_korene::aktualizacia::{self as balik, Balik, Subor};
         use std::collections::HashMap;
         use std::io::{BufRead, BufReader, Write};
@@ -1783,9 +1870,8 @@ mod skusky {
         }
 
         /// Skúšobný pár kľúčov vzniká až za behu z náhody systému – v repozitári nie je ani skúšobný kľúč.
-        fn par_klucov() -> ([u8; 32], String) {
-            let nahoda: [u8; 40] = orchidea_siet::http::nahoda_jadra(40).unwrap().try_into().unwrap();
-            kanal::par_klucov(&nahoda)
+        fn par_klucov() -> (TajneKluce, VerejneKluce<'static>) {
+            par_z(&orchidea_siet::http::nahoda_jadra(NAHODA_KLUCOV_B).unwrap().try_into().unwrap())
         }
 
         fn docasny(meno: &str) -> PathBuf {
@@ -1827,7 +1913,7 @@ mod skusky {
         fn vydaj(
             g: &MiestnyGitHub,
             znacka: &str,
-            tajny: &[u8; 32],
+            tajny: &TajneKluce,
             (verzia, cas): (&str, u64),
             subory: &[(&'static str, Vec<u8>)],
             ako: &dyn Fn(usize) -> Ako,
@@ -1850,8 +1936,7 @@ mod skusky {
                 g.nahraj(znacka, &kanal::subor_vydania(&b.druh, &b.arch, cesta), data.clone(), ako(i));
             }
             let stav = kanal::stav_z_popisu(&b);
-            let podpis = kanal::podpis(tajny, stav.as_bytes()).unwrap();
-            g.nahraj(znacka, kanal::PODPIS, podpis.into_bytes(), Ako::Dlzka);
+            g.nahraj(znacka, kanal::PODPIS, podpis(tajny, stav.as_bytes()), Ako::Dlzka);
             g.nahraj(znacka, kanal::STAV, stav.into_bytes(), Ako::Dlzka);
             b
         }
@@ -1861,7 +1946,7 @@ mod skusky {
         fn kolo_proti(
             g: &MiestnyGitHub,
             znacka: &str,
-            kluc: &str,
+            kluc: &VerejneKluce<'_>,
             karta: &Path,
             pokracuj: &mut dyn FnMut() -> bool,
             okno: bool,
@@ -1873,7 +1958,7 @@ mod skusky {
         fn kolo_s_opakovanim(
             g: &MiestnyGitHub,
             znacka: &str,
-            kluc: &str,
+            kluc: &VerejneKluce<'_>,
             karta: &Path,
             pokracuj: &mut dyn FnMut() -> bool,
             okno: bool,
@@ -1883,10 +1968,8 @@ mod skusky {
             kolo(
                 &mut zdroj,
                 kluc,
-                crate::aktualizacia::arch(),
-                "aaa1111",
-                1000,
-                &[],
+                &Krabicka { arch: crate::aktualizacia::arch(), ..KRABICKA },
+                &mut nic,
                 pokracuj,
                 &mut || okno,
                 &mut |v, stiahni| crate::aktualizacia::priprav_z_kanala_do(karta, v, stiahni),
@@ -2003,10 +2086,8 @@ mod skusky {
                 kolo(
                     &mut zdroj,
                     &kluc,
-                    crate::aktualizacia::arch(),
-                    "aaa1111",
-                    1000,
-                    &[],
+                    &Krabicka { arch: crate::aktualizacia::arch(), ..KRABICKA },
+                    &mut nic,
                     &mut || true,
                     &mut || true,
                     &mut |v, stiahni| {
@@ -2050,10 +2131,8 @@ mod skusky {
             let r = kolo(
                 &mut zdroj,
                 &kluc,
-                crate::aktualizacia::arch(),
-                "aaa1111",
-                1000,
-                &[],
+                &Krabicka { arch: crate::aktualizacia::arch(), ..KRABICKA },
+                &mut nic,
                 &mut || true,
                 &mut || true,
                 &mut |v, stiahni| {
@@ -2334,7 +2413,12 @@ mod skusky {
                 println!("KANAL_SKUSKA preskočená – chýba ORCHIDEA_KANAL_ADRESA");
                 return;
             };
-            let kluc = env("ORCHIDEA_KANAL_KLUC").unwrap_or_else(|| kanal::VEREJNY_KLUC.to_string());
+            // „<P-384>,<SLH-DSA>“ šestnástkovo; bez premennej kľúče v programe
+            let kluc_env = env("ORCHIDEA_KANAL_KLUC");
+            let kluc = kluc_env.as_deref().and_then(|k| k.split_once(',')).map_or(
+                *kanal::VEREJNY_KLUC,
+                |(p384, slhdsa)| VerejneKluce { p384: p384.trim(), slhdsa: slhdsa.trim() },
+            );
             let nas_arch = crate::aktualizacia::arch();
             let arch = env("ORCHIDEA_KANAL_ARCH").unwrap_or_else(|| nas_arch.to_string());
             let verzia = env("ORCHIDEA_KANAL_VERZIA").unwrap_or_else(|| "aaa1111".into());
@@ -2391,10 +2475,8 @@ mod skusky {
             let v = kolo(
                 &mut zdroj,
                 &kluc,
-                &arch,
-                &verzia,
-                cas,
-                &[],
+                &Krabicka { arch: &arch, verzia: &verzia, cas, ..KRABICKA },
+                &mut nic,
                 &mut || true,
                 &mut || true,
                 &mut |v, stiahni| {

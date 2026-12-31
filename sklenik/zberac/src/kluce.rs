@@ -1,0 +1,667 @@
+//! **H500 – tajné kľúče vydavateľa na počítači vlastníka**: tvorba, uloženie, záloha na USB a obnova.
+//!
+//! - `--kanal-kluce <priečinok KLUCE>` – vytvorí oba páry (ECDSA P-384 a SLH-DSA). Tajnú časť uloží do
+//!   [`SUBOR_TAJNYCH`] chránenú systémom Windows (DPAPI – otvorí ju len ten istý používateľ na tom istom počítači),
+//!   verejné kľúče vypíše a uloží do [`SUBOR_VEREJNYCH`]. **Existujúce kľúče nikdy neprepíše** – len ich ukáže.
+//! - `--kluce-zaloha <cieľ na USB> [priečinok KLUCE]` – heslo si vypýta v okne konzoly (nezobrazuje sa, dvakrát, aspoň
+//!   [`HESLO_NAJMENEJ`] znakov) a zapíše nový súbor zálohy; hneď ho z cieľa prečíta, otvorí a porovná.
+//! - `--kluce-obnova <súbor zálohy> <priečinok KLUCE>` – na novom počítači z hesla obnoví [`SUBOR_TAJNYCH`].
+//!
+//! **Tvar zálohy** (text, konce riadkov LF): komentáre `#`, potom presne riadky `format=`, `kdf=pbkdf2-hmac-sha256`,
+//! `kroky=`, `sol=` (32 B), `nonce=` (12 B), `odtlacok=` (verejných kľúčov), `data=` – všetko šestnástkovo. Kľúč
+//! AES-256 = PBKDF2-HMAC-SHA-256(heslo v UTF-8, soľ, kroky); `data` = šifra ‖ značka AES-256-GCM, AAD sú riadky
+//! `format=` … `odtlacok=` aj s koncami riadkov (zmenený počet krokov či soľ sa teda pozná). Vnútri je text s riadkami
+//! `<meno>=<šestnástkovo>`; dnes `kanal=` (48 B P-384 ‖ 64 B SLH-DSA).
+//!
+//! Tajné hodnoty sa nikdy nevypisujú, chyby ich neobsahujú a po použití sa prepíšu nulami.
+
+use orchidea_kryptografia::aes::AesGcm;
+use orchidea_kryptografia::dvojpodpis::{self, NAHODA_KLUCOV_B, TajneKluce, VerejneKluce};
+use orchidea_kryptografia::{pbkdf2, rovnake, zotri};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+mod windows;
+
+/// Tajné kľúče v priečinku kľúčov (obsah chráni Windows).
+pub const SUBOR_TAJNYCH: &str = "kanal-tajne-kluce.dpapi";
+/// Verejné kľúče – jediný súbor z priečinka kľúčov, ktorý smie von.
+pub const SUBOR_VEREJNYCH: &str = "VEREJNE-KLUCE.TXT";
+/// Najkratšie heslo zálohy v znakoch.
+pub const HESLO_NAJMENEJ: usize = 12;
+/// Kroky PBKDF2 novej zálohy (asi sekunda na počítači).
+const KROKY: u32 = 1_000_000;
+/// Medze počtu krokov pri obnove (slabšia ani nezmyselne pomalá záloha sa neotvorí).
+const KROKY_OD: u32 = 600_000;
+const KROKY_DO: u32 = 20_000_000;
+const FORMAT: &str = "orchidea-zaloha-klucov-1";
+const KDF: &str = "pbkdf2-hmac-sha256";
+/// Meno položky kľúčov kanála vnútri zálohy.
+const POLOZKA_KANAL: &str = "kanal";
+
+type Volanie = fn(&[u8]) -> io::Result<Vec<u8>>;
+
+/// Ochrana tajného súboru na počítači.
+#[derive(Debug, Clone, Copy)]
+pub struct Ochrana {
+    pub chran: Volanie,
+    pub otvor: Volanie,
+}
+
+/// DPAPI – len Windows; inde chyba (tajné kľúče sa bez ochrany neuložia).
+#[cfg(windows)]
+pub const SYSTEM: Ochrana = Ochrana { chran: windows::chran, otvor: windows::otvor };
+#[cfg(not(windows))]
+pub const SYSTEM: Ochrana = Ochrana { chran: len_windows, otvor: len_windows };
+
+#[cfg(not(windows))]
+fn len_windows(_: &[u8]) -> io::Result<Vec<u8>> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "tajné kľúče vie chrániť len Windows – spusti to na počítači",
+    ))
+}
+
+/// Heslo z konzoly bez zobrazenia (argument je výzva).
+pub type Heslo<'a> = dyn FnMut(&str) -> io::Result<String> + 'a;
+
+#[cfg(windows)]
+fn heslo_z_konzoly(vyzva: &str) -> io::Result<String> {
+    windows::heslo(vyzva)
+}
+#[cfg(not(windows))]
+fn heslo_z_konzoly(_: &str) -> io::Result<String> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "heslo sa zadáva len vo Windows"))
+}
+
+// ---- pomôcky ----
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn z_hex(t: &str) -> Option<Vec<u8>> {
+    if !t.len().is_multiple_of(2) || !t.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).ok()).collect()
+}
+
+fn vymaz_text(t: String) {
+    zotri(&mut t.into_bytes());
+}
+
+/// Náhodné bajty zo systému.
+pub fn nahoda<const D: usize>() -> Result<[u8; D], String> {
+    let mut v = orchidea_siet::http::nahoda_jadra(D).map_err(|e| format!("náhoda systému: {e}"))?;
+    let n = v.as_slice().try_into().map_err(|_| "náhoda systému: krátka".to_string());
+    zotri(&mut v);
+    n
+}
+
+/// Je priečinok v repozitári git? Tajné kľúče ani vydania tam nepatria.
+pub fn v_repozitari(p: &Path) -> bool {
+    fs::canonicalize(p).ok().is_some_and(|p| p.ancestors().any(|a| a.join(".git").exists()))
+}
+
+/// Nový súbor – existujúci sa **nikdy** neprepíše; po zápise sa prečíta a porovná.
+fn novy_subor(cesta: &Path, obsah: &[u8]) -> Result<(), String> {
+    let chyba = |e: io::Error| format!("{}: {e}", cesta.display());
+    let mut m = fs::OpenOptions::new();
+    m.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut m, 0o600);
+    let mut f = m.open(cesta).map_err(chyba)?;
+    let r = f.write_all(obsah).and_then(|()| f.sync_all());
+    drop(f);
+    let citane = r.and_then(|()| fs::read(cesta));
+    match citane {
+        Ok(c) if c == obsah => Ok(()),
+        // súbor sme práve vytvorili my – nedopísaný neostane
+        r => {
+            let _ = fs::remove_file(cesta);
+            Err(r.map_or_else(chyba, |_| format!("{}: po zápise sa prečítal inak", cesta.display())))
+        }
+    }
+}
+
+/// Riadok `meno=hodnota` z textu (bez komentárov).
+fn pole<'a>(t: &'a str, meno: &str) -> Option<&'a str> {
+    t.lines().find_map(|r| r.strip_prefix(meno)?.strip_prefix('=').map(str::trim_end))
+}
+
+// ---- tajné a verejné kľúče v priečinku ----
+
+/// Cesta k tajným kľúčom: priečinok kľúčov alebo priamo súbor.
+fn cesta_tajnych(p: &Path) -> PathBuf {
+    if p.is_dir() { p.join(SUBOR_TAJNYCH) } else { p.to_path_buf() }
+}
+
+/// Tajné kľúče zo súboru [`SUBOR_TAJNYCH`] (`cesta` = súbor alebo priečinok kľúčov).
+pub fn nacitaj(cesta: &Path, o: &Ochrana) -> Result<TajneKluce, String> {
+    let c = cesta_tajnych(cesta);
+    let chyba = |e: &str| format!("{}: {e}", c.display());
+    let t = fs::read_to_string(&c).map_err(|e| chyba(&e.to_string()))?;
+    let blok =
+        pole(&t, "dpapi").and_then(z_hex).ok_or_else(|| chyba("nie je to súbor tajných kľúčov kanála"))?;
+    let mut b = (o.otvor)(&blok).map_err(|e| {
+        chyba(&format!(
+            "Windows kľúče neotvoril – vytvoril ich iný používateľ alebo iný počítač? ({e}) Obnov ich zo zálohy: \
+             --kluce-obnova"
+        ))
+    })?;
+    let k = TajneKluce::z_bajtov(&b);
+    zotri(&mut b);
+    let k = k.ok_or_else(|| chyba("obsah je poškodený – obnov kľúče zo zálohy (--kluce-obnova)"))?;
+    if pole(&t, "odtlacok") != Some(k.odtlacok().as_str()) {
+        return Err(chyba("odtlačok nesedí – súbor je poškodený"));
+    }
+    Ok(k)
+}
+
+fn text_verejnych(k: &TajneKluce) -> String {
+    let (p384, slhdsa) = k.verejne();
+    format!(
+        "# ORCHIDEA – VEREJNÉ kľúče vydavateľa aktualizácií (H500). Tento súbor NIE JE tajný.\n\
+         # Pošli ho vláknu A – hodnoty idú do sklenik/korene/src/kanal.rs (VEREJNY_KLUC).\n\
+         odtlacok={}\np384={p384}\nslhdsa={slhdsa}\n",
+        k.odtlacok()
+    )
+}
+
+/// Uloží kľúče do priečinka `d` (len keď tam žiadne nie sú), prečíta ich späť a skúšobne podpíše a overí.
+pub fn uloz(d: &Path, k: &TajneKluce, o: &Ochrana) -> Result<(), String> {
+    let mut b = k.do_bajtov();
+    let blok = (o.chran)(&b).map_err(|e| format!("ochrana kľúčov: {e}"));
+    let cesta = d.join(SUBOR_TAJNYCH);
+    let r = blok.and_then(|blok| {
+        novy_subor(
+            &cesta,
+            format!(
+                "# ORCHIDEA – TAJNÉ kľúče vydavateľa aktualizácií (H500), chránené systémom Windows.\n\
+                 # Otvorí ich len tento používateľ na tomto počítači. Nikam ich neposielaj; zálohu na USB robí\n\
+                 # KLUCE-ZALOHA.bat (heslo). Bez zálohy sa po poruche počítača nedajú obnoviť.\n\
+                 odtlacok={}\ndpapi={}\n",
+                k.odtlacok(),
+                hex(&blok)
+            )
+            .as_bytes(),
+        )
+    });
+    let r = r.and_then(|()| {
+        let mut spat = nacitaj(&cesta, o)?.do_bajtov();
+        let zhoda = rovnake(&spat, &b);
+        zotri(&mut spat);
+        if zhoda { Ok(()) } else { Err(format!("{}: prečítané kľúče sa líšia", cesta.display())) }
+    });
+    zotri(&mut b);
+    r?;
+    // skúšobný podpis celou cestou
+    let (p384, slhdsa) = k.verejne();
+    let t =
+        k.podpis("ORCHIDEA skuska klucov", b"skuska", &nahoda()?).ok_or("skúšobný podpis sa nepodaril")?;
+    dvojpodpis::over(&VerejneKluce { p384: &p384, slhdsa: &slhdsa }, "ORCHIDEA skuska klucov", b"skuska", &t)
+        .map_err(|e| format!("skúšobný podpis: {e}"))
+}
+
+/// Uloží verejné kľúče; existujúci súbor musí mať tie isté (inak chyba – neprepisuje sa).
+fn uloz_verejne(d: &Path, k: &TajneKluce) -> Result<(), String> {
+    let cesta = d.join(SUBOR_VEREJNYCH);
+    let text = text_verejnych(k);
+    match fs::read_to_string(&cesta) {
+        Ok(t) if ["p384", "slhdsa"].iter().all(|m| pole(&t, m) == pole(&text, m)) => Ok(()),
+        Ok(_) => Err(format!("{} už je a má iné kľúče – neprepisujem ho", cesta.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => novy_subor(&cesta, text.as_bytes()),
+        Err(e) => Err(format!("{}: {e}", cesta.display())),
+    }
+}
+
+/// `--kanal-kluce`: vytvorí kľúče, alebo ukáže existujúce. Vráti text pre človeka (len verejné údaje).
+pub fn vytvor(priecinok: &Path, o: &Ochrana) -> Result<String, String> {
+    fs::create_dir_all(priecinok).map_err(|e| format!("{}: {e}", priecinok.display()))?;
+    if v_repozitari(priecinok) {
+        return Err(format!("{} je v repozitári git – tajné kľúče tam nesmú byť", priecinok.display()));
+    }
+    let tajny = priecinok.join(SUBOR_TAJNYCH);
+    let boli = tajny.symlink_metadata().is_ok();
+    let k = if boli {
+        nacitaj(&tajny, o)?
+    } else {
+        if priecinok.join(SUBOR_VEREJNYCH).symlink_metadata().is_ok() {
+            return Err(format!(
+                "v {} je {SUBOR_VEREJNYCH}, ale tajné kľúče chýbajú – obnov ich zo zálohy (--kluce-obnova); nové by \
+                 krabičky neprijali",
+                priecinok.display()
+            ));
+        }
+        let mut n = nahoda::<NAHODA_KLUCOV_B>()?;
+        let k = TajneKluce::z_nahody(&n);
+        zotri(&mut n);
+        uloz(priecinok, &k, o)?;
+        k
+    };
+    uloz_verejne(priecinok, &k)?;
+    let (p384, slhdsa) = k.verejne();
+    Ok(format!(
+        "{}\ntajné kľúče:   {} (chráni ich Windows)\nverejné kľúče: {}\n\nodtlačok {}\np384={p384}\nslhdsa={slhdsa}",
+        if boli {
+            "Kľúče už existujú – nič sa nezmenilo."
+        } else {
+            "Kľúče sú vytvorené a skúšobný podpis sedí."
+        },
+        tajny.display(),
+        priecinok.join(SUBOR_VEREJNYCH).display(),
+        k.odtlacok()
+    ))
+}
+
+// ---- záloha ----
+
+/// Kľúč AES-256 z hesla; po použití sa prepíše nulami.
+fn aes_z_hesla(heslo: &str, sol: &[u8], kroky: u32) -> Option<AesGcm> {
+    let mut k = [0u8; 32];
+    pbkdf2::pbkdf2_sha256(heslo.as_bytes(), sol, kroky, &mut k);
+    let a = AesGcm::novy(&k);
+    zotri(&mut k);
+    a
+}
+
+/// Text zálohy (tvar v opise modulu).
+fn zasifruj_zalohu(
+    k: &TajneKluce,
+    heslo: &str,
+    sol: &[u8; 32],
+    nonce: &[u8; 12],
+    kroky: u32,
+) -> Option<String> {
+    let mut b = k.do_bajtov();
+    let mut data = format!("{POLOZKA_KANAL}={}\n", hex(&b)).into_bytes();
+    zotri(&mut b);
+    let hlavicka = format!(
+        "format={FORMAT}\nkdf={KDF}\nkroky={kroky}\nsol={}\nnonce={}\nodtlacok={}\n",
+        hex(sol),
+        hex(nonce),
+        k.odtlacok()
+    );
+    let znacka = aes_z_hesla(heslo, sol, kroky)?.zasifruj(nonce, hlavicka.as_bytes(), &mut data);
+    Some(format!(
+        "# ORCHIDEA – ZÁLOHA TAJNÝCH KĽÚČOV (H500), zašifrovaná heslom. Bez hesla ju neotvorí nikto.\n\
+         # Obnova na počítači: orchidea-zberac --kluce-obnova <tento súbor> <priečinok KLUCE>\n\
+         {hlavicka}data={}{}\n",
+        hex(&data),
+        hex(&znacka)
+    ))
+}
+
+/// Rozobratá záloha bez tajomstva.
+struct Zaloha {
+    hlavicka: String,
+    kroky: u32,
+    sol: Vec<u8>,
+    nonce: [u8; 12],
+    odtlacok: String,
+    data: Vec<u8>,
+}
+
+/// Prísny rozbor: po komentároch presne sedem riadkov v danom poradí. (CRLF sa prijme – súbor mohol prejsť editorom.)
+fn rozober_zalohu(t: &str) -> Result<Zaloha, String> {
+    let riadky: Vec<&str> = t.lines().filter(|r| !r.is_empty() && !r.starts_with('#')).collect();
+    let mena = ["format", "kdf", "kroky", "sol", "nonce", "odtlacok", "data"];
+    let h: Vec<&str> =
+        riadky.iter().zip(mena).filter_map(|(r, m)| r.strip_prefix(m)?.strip_prefix('=')).collect();
+    let [format, kdf, kroky, sol, nonce, odtlacok, data] = h[..] else {
+        return Err("nie je to záloha kľúčov ORCHIDEE alebo je poškodená".into());
+    };
+    if riadky.len() != mena.len() || format != FORMAT || kdf != KDF {
+        return Err("záloha má neznámy tvar (novší program?)".into());
+    }
+    let kroky =
+        kroky.parse().ok().filter(|k| (KROKY_OD..=KROKY_DO).contains(k)).ok_or("neprípustný počet krokov")?;
+    let (Some(sol), Some(nonce), Some(data)) = (z_hex(sol), z_hex(nonce), z_hex(data)) else {
+        return Err("záloha je poškodená (zlé znaky)".into());
+    };
+    Ok(Zaloha {
+        hlavicka: riadky[..6].iter().map(|r| format!("{r}\n")).collect(),
+        kroky,
+        nonce: nonce.try_into().map_err(|_| "záloha je poškodená (nonce)")?,
+        sol,
+        odtlacok: odtlacok.to_string(),
+        data,
+    })
+}
+
+/// Otvorí zálohu heslom. `Ok(None)` = zlé heslo (alebo zmenený súbor).
+fn otvor_zalohu(z: &Zaloha, heslo: &str) -> Result<Option<TajneKluce>, String> {
+    let (mut data, znacka) =
+        z.data.split_last_chunk::<16>().map(|(d, z)| (d.to_vec(), *z)).ok_or("záloha je krátka")?;
+    let aes = aes_z_hesla(heslo, &z.sol, z.kroky).ok_or("šifra")?;
+    if aes.desifruj(&z.nonce, z.hlavicka.as_bytes(), &mut data, &znacka).is_err() {
+        return Ok(None);
+    }
+    let kluce =
+        std::str::from_utf8(&data).ok().and_then(|t| pole(t, POLOZKA_KANAL)).and_then(z_hex).and_then(
+            |mut b| {
+                let k = TajneKluce::z_bajtov(&b);
+                zotri(&mut b);
+                k
+            },
+        );
+    zotri(&mut data);
+    match kluce {
+        Some(k) if k.odtlacok() == z.odtlacok => Ok(Some(k)),
+        _ => Err("záloha sa otvorila, ale kľúče v nej nie sú v poriadku".into()),
+    }
+}
+
+/// Nové heslo zálohy: dvakrát rovnaké, aspoň [`HESLO_NAJMENEJ`] znakov; tri pokusy.
+fn nove_heslo(heslo: &mut Heslo<'_>) -> Result<String, String> {
+    for _ in 0..3 {
+        let a = heslo(&format!("Heslo zálohy (aspoň {HESLO_NAJMENEJ} znakov, pri písaní sa nezobrazuje): "))
+            .map_err(|e| format!("heslo: {e}"))?;
+        if a.chars().count() < HESLO_NAJMENEJ {
+            println!("Heslo je krátke – má mať aspoň {HESLO_NAJMENEJ} znakov. Skús znova.");
+            vymaz_text(a);
+            continue;
+        }
+        let b = heslo("To isté heslo ešte raz: ").map_err(|e| format!("heslo: {e}"))?;
+        let zhoda = rovnake(a.as_bytes(), b.as_bytes());
+        vymaz_text(b);
+        if zhoda {
+            return Ok(a);
+        }
+        println!("Heslá sa líšia. Skús znova.");
+        vymaz_text(a);
+    }
+    Err("heslo sa trikrát nepodarilo zadať – záloha nevznikla".into())
+}
+
+/// Koreň disku cesty (`E:` vo Windows); inde `None`.
+fn disk(p: &Path) -> Option<std::ffi::OsString> {
+    match fs::canonicalize(p).ok()?.components().next()? {
+        std::path::Component::Prefix(d) => Some(d.as_os_str().to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
+/// `--kluce-zaloha`: zašifruje kľúče z priečinka `kluce` heslom do nového súboru v `ciel` a skúšobne ho otvorí.
+pub fn zalohuj(
+    ciel: &Path,
+    kluce: &Path,
+    o: &Ochrana,
+    heslo: &mut Heslo<'_>,
+    cas: crate::sklad::Cas,
+) -> Result<String, String> {
+    let k = nacitaj(kluce, o)?;
+    fs::create_dir_all(ciel).map_err(|e| format!("{}: {e}", ciel.display()))?;
+    if v_repozitari(ciel) {
+        return Err(format!("{} je v repozitári git – záloha tam nesmie byť", ciel.display()));
+    }
+    if let (Some(a), Some(b)) = (disk(ciel), disk(kluce))
+        && a == b
+    {
+        return Err("cieľ je na tom istom disku ako kľúče – záloha patrí na USB kľúč".into());
+    }
+    let subor = ciel.join(format!(
+        "ORCHIDEA-ZALOHA-KLUCOV-{:04}-{:02}-{:02}_{:02}-{:02}-{:02}.txt",
+        cas.0, cas.1, cas.2, cas.3, cas.4, cas.5
+    ));
+    let h = nove_heslo(heslo)?;
+    let r = (|| {
+        let t = zasifruj_zalohu(&k, &h, &nahoda()?, &nahoda()?, KROKY)
+            .ok_or("zálohu sa nepodarilo zašifrovať")?;
+        novy_subor(&subor, t.as_bytes())?;
+        // hneď skúšobná obnova z toho, čo je na USB
+        let z =
+            rozober_zalohu(&fs::read_to_string(&subor).map_err(|e| format!("{}: {e}", subor.display()))?)?;
+        let spat = otvor_zalohu(&z, &h)?.ok_or("skúšobné otvorenie zálohy zlyhalo")?;
+        let (mut a, mut b) = (spat.do_bajtov(), k.do_bajtov());
+        let zhoda = rovnake(&a, &b);
+        zotri(&mut a);
+        zotri(&mut b);
+        if zhoda { Ok(()) } else { Err("skúšobne otvorená záloha má iné kľúče".to_string()) }
+    })();
+    vymaz_text(h);
+    r?;
+    Ok(format!(
+        "Záloha je hotová a skúšobne otvorená: {}\nodtlačok kľúčov {}\nHeslo si zapíš na papier a ulož inde ako USB \
+         kľúč – bez hesla sa záloha nedá otvoriť.",
+        subor.display(),
+        k.odtlacok()
+    ))
+}
+
+/// `--kluce-obnova`: kľúče zo zálohy uloží do priečinka `kluce` (chránené týmto počítačom). Iné kľúče neprepíše.
+pub fn obnov(zaloha: &Path, kluce: &Path, o: &Ochrana, heslo: &mut Heslo<'_>) -> Result<String, String> {
+    let z = rozober_zalohu(&fs::read_to_string(zaloha).map_err(|e| format!("{}: {e}", zaloha.display()))?)?;
+    fs::create_dir_all(kluce).map_err(|e| format!("{}: {e}", kluce.display()))?;
+    if v_repozitari(kluce) {
+        return Err(format!("{} je v repozitári git – tajné kľúče tam nesmú byť", kluce.display()));
+    }
+    let mut k = None;
+    for _ in 0..3 {
+        let h = heslo("Heslo zálohy (pri písaní sa nezobrazuje): ").map_err(|e| format!("heslo: {e}"))?;
+        let r = otvor_zalohu(&z, &h);
+        vymaz_text(h);
+        k = r?;
+        if k.is_some() {
+            break;
+        }
+        println!("Zlé heslo (alebo je súbor zálohy zmenený). Skús znova.");
+    }
+    let k = k.ok_or("záloha sa neotvorila – nič sa nezmenilo")?;
+    if kluce.join(SUBOR_TAJNYCH).symlink_metadata().is_ok() {
+        let tam = nacitaj(kluce, o)?;
+        if tam.odtlacok() != k.odtlacok() {
+            return Err(format!(
+                "v {} sú iné kľúče ({}) ako v zálohe ({}) – neprepisujem ich",
+                kluce.display(),
+                tam.odtlacok(),
+                k.odtlacok()
+            ));
+        }
+        uloz_verejne(kluce, &k)?;
+        return Ok(format!("Tie isté kľúče tu už sú – nič sa nezmenilo (odtlačok {}).", k.odtlacok()));
+    }
+    uloz(kluce, &k, o)?;
+    uloz_verejne(kluce, &k)?;
+    Ok(format!("Kľúče sú obnovené v {} (odtlačok {}), skúšobný podpis sedí.", kluce.display(), k.odtlacok()))
+}
+
+/// Predvolený priečinok kľúčov: `KLUCE` vedľa priečinka, v ktorom je program (`…\ZBER_MERANI` → `…\KLUCE`).
+fn predvoleny_priecinok() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.parent()?.join("KLUCE"))
+}
+
+/// Príkazy `--kanal-kluce`, `--kluce-zaloha`, `--kluce-obnova`.
+pub fn prikaz(prikaz: &str, arg: &[String], cas: crate::sklad::Cas) -> Result<(), String> {
+    let von = match (prikaz, arg) {
+        ("--kanal-kluce", [d]) => vytvor(Path::new(d), &SYSTEM)?,
+        ("--kluce-zaloha", [ciel, zvysok @ ..]) if zvysok.len() < 2 => {
+            let kluce = zvysok.first().map(PathBuf::from).or_else(predvoleny_priecinok);
+            let kluce = kluce.ok_or("priečinok KLUCE sa nenašiel – zadaj ho ako druhý údaj")?;
+            zalohuj(Path::new(ciel), &kluce, &SYSTEM, &mut heslo_z_konzoly, cas)?
+        }
+        ("--kluce-obnova", [zaloha, d]) => {
+            obnov(Path::new(zaloha), Path::new(d), &SYSTEM, &mut heslo_z_konzoly)?
+        }
+        _ => {
+            return Err("použitie: orchidea-zberac --kanal-kluce <priečinok KLUCE> | --kluce-zaloha <priečinok na USB> \
+                        [priečinok KLUCE] | --kluce-obnova <súbor zálohy> <priečinok KLUCE>"
+                .into());
+        }
+    };
+    println!("{von}");
+    Ok(())
+}
+
+#[cfg(test)]
+pub mod skusky {
+    use super::*;
+
+    /// Náhradná ochrana len pre skúšky (bajty xor 0x5a za značkou) – nič nechráni, v programe nie je.
+    pub const SKUSKA: Ochrana = Ochrana {
+        chran: |b| Ok([b"SKUSKA".to_vec(), b.iter().map(|x| x ^ 0x5a).collect()].concat()),
+        otvor: |b| {
+            let b = b.strip_prefix(b"SKUSKA").ok_or_else(|| io::Error::other("cudzí počítač"))?;
+            Ok(b.iter().map(|x| x ^ 0x5a).collect())
+        },
+    };
+
+    const HESLO: &str = "Dlhé heslo s ľščťž 42";
+    const CAS: crate::sklad::Cas = (2027, 1, 1, 10, 20, 30);
+
+    fn docasny(meno: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("orchidea-h500-{meno}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        d
+    }
+
+    /// Odpovede na výzvy v poradí; po poslednej chyba.
+    fn hesla(odpovede: &[&str]) -> impl FnMut(&str) -> io::Result<String> {
+        let mut v: Vec<String> = odpovede.iter().rev().map(|s| s.to_string()).collect();
+        move |_| v.pop().ok_or_else(|| io::Error::other("koniec vstupu"))
+    }
+
+    /// Celá cesta: vytvoriť → znova (nič sa nezmení) → zálohovať → „nový počítač“ → obnoviť → tie isté kľúče.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok ani náhodu systému")]
+    fn h500_kluce_zaloha_obnova() {
+        let d = docasny("kluce");
+        let (kluce, usb, novy) = (d.join("KLUCE"), d.join("USB"), d.join("NOVY-KLUCE"));
+        let t = vytvor(&kluce, &SKUSKA).unwrap();
+        assert!(t.starts_with("Kľúče sú vytvorené"), "{t}");
+        let k = nacitaj(&kluce, &SKUSKA).unwrap();
+        let (p384, slhdsa) = k.verejne();
+        // verejný súbor má len verejné kľúče; výpis ani súbory nemajú tajné bajty otvorene
+        let verejne = fs::read_to_string(kluce.join(SUBOR_VEREJNYCH)).unwrap();
+        assert!(
+            verejne.contains(&format!("p384={p384}\n")) && verejne.contains(&format!("slhdsa={slhdsa}\n"))
+        );
+        let tajne = fs::read_to_string(kluce.join(SUBOR_TAJNYCH)).unwrap();
+        let b = k.do_bajtov();
+        for cast in [&b[..16], &b[16..48], &b[48..64], &b[64..80]] {
+            for text in [&t, &verejne, &tajne] {
+                assert!(!text.contains(&hex(cast)), "tajné bajty v otvorenom texte");
+            }
+        }
+        // druhý raz nič nezmení; chýbajúci verejný súbor doplní
+        fs::remove_file(kluce.join(SUBOR_VEREJNYCH)).unwrap();
+        assert!(vytvor(&kluce, &SKUSKA).unwrap().starts_with("Kľúče už existujú"));
+        assert_eq!(fs::read_to_string(kluce.join(SUBOR_VEREJNYCH)).unwrap(), verejne);
+        assert_eq!(fs::read_to_string(kluce.join(SUBOR_TAJNYCH)).unwrap(), tajne);
+        // záloha: krátke heslo, nerovnaké heslá, potom dobré
+        let mut h = hesla(&["kratke", HESLO, "iné dlhé heslo 1234", HESLO, HESLO]);
+        let t = zalohuj(&usb, &kluce, &SKUSKA, &mut h, CAS).unwrap();
+        let subor = usb.join("ORCHIDEA-ZALOHA-KLUCOV-2027-01-01_10-20-30.txt");
+        assert!(t.contains("skúšobne otvorená") && subor.is_file() && !t.contains(HESLO));
+        let zaloha = fs::read_to_string(&subor).unwrap();
+        assert!(
+            !zaloha.contains(HESLO) && !zaloha.contains(&hex(&b[..16])) && zaloha.contains("kroky=1000000\n")
+        );
+        // existujúca záloha sa neprepíše
+        assert!(zalohuj(&usb, &kluce, &SKUSKA, &mut hesla(&[HESLO, HESLO]), CAS).is_err());
+        assert_eq!(fs::read_to_string(&subor).unwrap(), zaloha);
+        // obnova na „novom počítači“: raz zlé heslo, potom dobré
+        let t = obnov(&subor, &novy, &SKUSKA, &mut hesla(&["zle heslo 123456", HESLO])).unwrap();
+        assert!(t.contains("obnovené"), "{t}");
+        assert_eq!(nacitaj(&novy, &SKUSKA).unwrap().do_bajtov(), b);
+        assert_eq!(fs::read_to_string(novy.join(SUBOR_VEREJNYCH)).unwrap(), verejne);
+        assert!(obnov(&subor, &novy, &SKUSKA, &mut hesla(&[HESLO])).unwrap().contains("už sú"));
+        // priečinok s inými kľúčmi sa neprepíše
+        let ine = d.join("INE");
+        vytvor(&ine, &SKUSKA).unwrap();
+        let pred = fs::read(ine.join(SUBOR_TAJNYCH)).unwrap();
+        assert!(obnov(&subor, &ine, &SKUSKA, &mut hesla(&[HESLO])).unwrap_err().contains("neprepisujem"));
+        assert_eq!(fs::read(ine.join(SUBOR_TAJNYCH)).unwrap(), pred);
+        // trikrát zlé heslo – nič nevznikne
+        let prazdny = d.join("PRAZDNY");
+        assert!(obnov(&subor, &prazdny, &SKUSKA, &mut hesla(&["a", "b", "c", HESLO])).is_err());
+        assert!(!prazdny.join(SUBOR_TAJNYCH).exists());
+        // verejný súbor bez tajných kľúčov: nové kľúče nevzniknú
+        fs::create_dir_all(d.join("LEN-VEREJNE")).unwrap();
+        fs::write(d.join("LEN-VEREJNE").join(SUBOR_VEREJNYCH), &verejne).unwrap();
+        assert!(vytvor(&d.join("LEN-VEREJNE"), &SKUSKA).unwrap_err().contains("zálohy"));
+        // repozitár git
+        fs::create_dir_all(d.join("repo/.git")).unwrap();
+        assert!(vytvor(&d.join("repo/KLUCE"), &SKUSKA).unwrap_err().contains("repozitári"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Poškodené a cudzie súbory: iný počítač, zmenený riadok, slabšie kroky, orezaná záloha.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
+    fn h500_poskodene_subory() {
+        let k = TajneKluce::z_nahody(&[5; NAHODA_KLUCOV_B]);
+        let t = zasifruj_zalohu(&k, HESLO, &[1; 32], &[2; 12], KROKY_OD).unwrap();
+        let otvor = |t: &str| rozober_zalohu(t).and_then(|z| otvor_zalohu(&z, HESLO));
+        assert_eq!(otvor(&t).unwrap().unwrap().do_bajtov(), k.do_bajtov());
+        assert!(otvor(&t.replace('\n', "\r\n")).unwrap().is_some(), "konce riadkov z editora");
+        // zmenená hlavička (soľ, kroky v medziach, odtlačok) alebo šifra → neotvorí sa
+        let iny_odtlacok = t.replace(&k.odtlacok(), "0000-0000-0000-0000");
+        for zly in [
+            t.replace("sol=01", "sol=02"),
+            t.replace("nonce=02", "nonce=03"),
+            t.replace("kroky=600000", "kroky=600001"),
+            iny_odtlacok,
+            t.replacen("data=", "data=00", 1),
+        ] {
+            assert_ne!(zly, t);
+            assert!(otvor(&zly).unwrap().is_none());
+        }
+        for zly in [
+            t.replace("kroky=600000", "kroky=1000"),
+            t.replace("kroky=600000", "kroky=4000000000"),
+            t.replace("format=", "format=x"),
+            t.replace("kdf=pbkdf2-hmac-sha256", "kdf=ziadna"),
+            t.replace("sol=", "soll="),
+            t.trim_end().to_string() + "zz\n",
+            t.clone() + "data=00\n",
+            t[..t.find("data=").unwrap()].to_string(),
+            String::new(),
+        ] {
+            assert!(otvor(&zly).is_err(), "{zly}");
+        }
+        let d = docasny("poskodene");
+        fs::create_dir_all(&d).unwrap();
+        uloz(&d, &k, &SKUSKA).unwrap();
+        let c = d.join(SUBOR_TAJNYCH);
+        let dobry = fs::read_to_string(&c).unwrap();
+        let cudzi = hex(b"SKUSKA");
+        for (zly, co) in [
+            (dobry.replace(&cudzi, "00"), "iný počítač"),
+            (dobry.replace("dpapi=", "dpap="), "nie je to súbor"),
+            (dobry.replace(&k.odtlacok(), "0000-0000-0000-0000"), "odtlačok"),
+            (dobry[..dobry.len() - 41].to_string() + "\n", "poškodený"),
+        ] {
+            fs::write(&c, zly).unwrap();
+            let e = nacitaj(&d, &SKUSKA).unwrap_err();
+            assert!(e.contains(co), "{co}: {e}");
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Mimo Windows sa tajné kľúče bez ochrany neuložia a nič nezostane na disku.
+    #[test]
+    #[cfg(all(not(windows), not(target_family = "wasm")))]
+    fn h500_mimo_windows_nic() {
+        let d = docasny("mimo");
+        assert!(vytvor(&d, &SYSTEM).unwrap_err().contains("Windows"));
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Windows: skutočné DPAPI tam a späť, zmenený blok sa neotvorí.
+    #[test]
+    #[cfg(windows)]
+    fn h500_dpapi_tam_a_spat() {
+        let b = (SYSTEM.chran)(b"skuska").unwrap();
+        assert!(!b.windows(6).any(|w| w == b"skuska"));
+        assert_eq!((SYSTEM.otvor)(&b).unwrap(), b"skuska");
+        let mut zly = b.clone();
+        let n = zly.len();
+        zly[n - 1] ^= 1;
+        assert!((SYSTEM.otvor)(&zly).is_err());
+    }
+}

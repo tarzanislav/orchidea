@@ -5,6 +5,7 @@
 //! | [`sha2`] | odtlačky SHA-256, SHA-384, SHA-512 | FIPS 180-4 |
 //! | [`hmac`] | overovací kód správy | RFC 2104, FIPS 198-1 |
 //! | [`hkdf`] | odvodenie kľúčov (TLS 1.3) | RFC 5869 |
+//! | [`pbkdf2`] | kľúč z hesla PBKDF2-HMAC-SHA-256 (záloha kľúčov, H500) | RFC 8018, SP 800-132 |
 //! | [`ec`] | overenie podpisu ECDSA na P-256 a P-384 | FIPS 186-5, SP 800-186, SEC 1 |
 //! | [`p256`] | dohoda o kľúči ECDH na P-256 (secp256r1) v konštantnom čase, úplné vzorce | FIPS 186-5 A.2.1, SEC 1, SP 800-56A, RFC 8446 |
 //! | [`p384`] | dohoda o kľúči ECDH a podpis ECDSA na P-384 (secp384r1) v konštantnom čase, úplné vzorce | FIPS 186-5, SEC 1, SP 800-56A, RFC 8446, RFC 8422, RFC 6979 |
@@ -31,6 +32,7 @@ pub mod hkdf;
 pub mod hmac;
 pub mod p256;
 pub mod p384;
+pub mod pbkdf2;
 pub mod rsa;
 pub mod sha2;
 pub mod slhdsa;
