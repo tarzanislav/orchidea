@@ -981,12 +981,40 @@ impl FormatBodu {
             ciel.extend_from_slice(&hodnota.to_le_bytes()[..self.bajtov]);
         }
     }
+
+    /// **H495:** bajty pamäte obrazovky späť na body 0xRRGGBB (opak [`FormatBodu::preved`]); `None` = menej ako 8 bitov
+    /// na farbu – pôvodné body sa z nich nedajú zistiť.
+    pub fn spat(&self, bajty: &[u8]) -> Option<Vec<Farba>> {
+        if self.bajtov == 0 || [self.r, self.g, self.b].iter().any(|k| k.1 != 8) {
+            return None;
+        }
+        let bod = |b: &[u8]| {
+            let v = b.iter().rev().fold(0u32, |v, &x| v << 8 | u32::from(x));
+            let kanal = |(o, _): (u32, u32)| (v >> o) & 0xFF;
+            kanal(self.r) << 16 | kanal(self.g) << 8 | kanal(self.b)
+        };
+        Some(bajty.chunks_exact(self.bajtov).map(bod).collect())
+    }
 }
 
 #[cfg(test)]
 mod skusky {
     use super::*;
     use crate::periferie::{Rozhranie, Ulozisko, Vstup};
+
+    /// H495: body z pamäte obrazovky späť – 32 aj 24 bitov bez straty, 16 bitov sa nedá.
+    #[test]
+    fn h495_body_spat() {
+        let body = [0x12_34_56, 0xFF_00_80, 0, 0xFF_FF_FF];
+        let mut b = Vec::new();
+        for (bajtov, a) in [(4, (24, 8)), (4, (0, 0)), (3, (0, 0))] {
+            let f = FormatBodu { bajtov, r: (16, 8), g: (8, 8), b: (0, 8), a };
+            f.preved(&body, &mut b);
+            assert_eq!(f.spat(&b).as_deref(), Some(&body[..]), "{bajtov} {a:?}");
+        }
+        let f = FormatBodu { bajtov: 2, r: (11, 5), g: (5, 6), b: (0, 5), a: (0, 0) };
+        assert_eq!(f.spat(&[0; 8]), None);
+    }
 
     fn supis() -> Supis {
         Supis {
