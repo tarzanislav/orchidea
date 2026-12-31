@@ -534,7 +534,7 @@ fn prikaz_kanala_s(
 ///   (existujúci súbor neprepíše; priečinok v repozitári git odmietne), verejný vypíše (do
 ///   `sklenik/korene/src/hlasenia.rs`, `VEREJNY_KLUC`). Na PC patrí tajný kľúč do `…\RPI\KLUCE\hlasenia-tajny.txt`
 ///   (vedľa `ZBER_MERANI`).
-/// - `--kanal-nastavenia <priečinok KLUCE> <súbor nastavení> <výstupný priečinok> [stabilny|skuska]` – podpísané
+/// - `--kanal-nastavenia <tajný súbor kanála> <súbor nastavení> <výstupný priečinok> [stabilny|skuska]` – podpísané
 ///   nastavenia na diaľku (frekvencia hlásení a pod., `sklenik_korene::kanal::POVOLENE`) bez novej verzie: keď vo
 ///   výstupe už je `stav-pouzivatel.txt` (s balíkom), balík ostane a nahradia sa len nastavenia; inak vznikne stav len
 ///   s nastaveniami. Zapíše `stav-pouzivatel.txt` a `.podpis` (overí verejným kľúčom v programe).
