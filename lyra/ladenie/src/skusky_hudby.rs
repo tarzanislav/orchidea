@@ -178,12 +178,14 @@ fn odhad_plati_na_celu_skladbu() {
     assert_eq!(o.zisk_db(), -8.0, "hneď od začiatku");
     hraj(&mut u, &sum(-7.0, 20.0), 0);
     assert_eq!(o.zisk_db(), -8.0, "ďalej sa už nemení");
-    // odhad, ktorý prišiel neskoro, zisk rýchlo posunie
+    // odhad, ktorý prišiel neskoro, zisk posunie plynulo
     o.zacina(8, false);
     u.replaygain(None);
     hraj(&mut u, &sum(-7.0, 1.0), 0);
     o.odhad(8, Odhad { lufs: -28.0, spicka: 0.5 });
-    hraj(&mut u, &sum(-28.0, 1.5), 0);
+    hraj(&mut u, &sum(-28.0, 1.0), 0);
+    assert!((-5.5..-3.0).contains(&o.zisk_db()), "{}", o.zisk_db());
+    hraj(&mut u, &sum(-28.0, 3.5), 0);
     assert!((f64::from(o.zisk_db()) - (STROP_DBTP - db(0.5))).abs() < 1e-3, "najviac po rezervu špičky");
 }
 

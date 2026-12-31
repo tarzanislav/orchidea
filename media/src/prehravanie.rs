@@ -939,6 +939,10 @@ impl Prehravanie {
     pub fn nastav_upravu_zvuku(&mut self, mut u: Option<Box<dyn crate::zvuk::UpravaZvuku>>) {
         if let Some(x) = u.as_mut() {
             x.replaygain(self.k.znacky().and_then(|z| z.replaygain()).as_ref());
+            if let Some(z) = self.zvuk.as_mut() {
+                let max = self.schopnosti.max_bitov;
+                z.prevodnik.po_uprave(if max == 0 { 24 } else { u32::from(max) });
+            }
         }
         self.uprava_zvuku = u;
     }

@@ -442,10 +442,14 @@ impl Vlakno {
         let pozeranie = Arc::new(d.pozeranie);
         *zamok(&self.spolocne.pozeranie) = Some(pozeranie.clone());
         let titulky = titulky_same(d.jazyky.clone(), d.titulky);
+        let subor = match &d.zdroj {
+            Zdroj::Subor(cesta) => Some((cesta.clone(), hudba::PRED_ZACIATKOM)),
+            _ => None,
+        };
         let (zdroj, povod) = zdroj(d.zdroj, d.jazyky);
         let (hudba, zdroj) = match &d.hudba {
             Some(h) => {
-                let (h, z) = self.hudba(h, zdroj, povod == Povod::Subor);
+                let (h, z) = self.hudba(h, zdroj, subor);
                 (Some(h), z)
             }
             None => (None, zdroj),

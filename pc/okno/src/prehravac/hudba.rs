@@ -13,10 +13,12 @@
 use super::{Film, Ohlasene, Spolocne, Uloha, Vlakno, rozober, zamok, zdroj};
 use lyra_ladenie::hudba::ZvukHudby;
 use orchidea_media::json::Json;
-use orchidea_prehravanie::odhad::s_odhadom;
+pub use orchidea_prehravanie::odhad::PRED_ZACIATKOM;
+use orchidea_prehravanie::odhad::{VOPRED, s_odhadom};
 use orchidea_prehravanie::prehravac::nadvazanie::{Hudba, Nasledujuca};
 use orchidea_prehravanie::prehravac::{Faza, Prikaz as Povel, Zdroj as ZdrojSlucky};
 use orchidea_stahovac::prehravanie::{Dielo, HudbaDiela, Zdroj};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -58,8 +60,14 @@ pub(super) fn zvuk(h: &HudbaDiela) -> ZvukHudby {
 }
 
 impl Vlakno {
-    /// Slučke povie, že dielo je hudba, a zdroju pridá odhad hlasitosti.
-    pub(super) fn hudba(&mut self, h: &HudbaDiela, z: ZdrojSlucky, subor: bool) -> (Hudba, ZdrojSlucky) {
+    /// Slučke povie, že dielo je hudba, a zdroju pridá odhad hlasitosti (skladba zo súboru; druhý údaj hovorí, ako dlho
+    /// smie trvať).
+    pub(super) fn hudba(
+        &mut self,
+        h: &HudbaDiela,
+        z: ZdrojSlucky,
+        subor: Option<(PathBuf, Duration)>,
+    ) -> (Hudba, ZdrojSlucky) {
         self.cislo += 1;
         let ovladanie = self.spolocne.ovladanie.clone();
         let hudba = Hudba {
@@ -69,7 +77,11 @@ impl Vlakno {
             album: h.album,
             nadvazuje: h.potom.is_some(),
         };
-        (hudba, if subor { s_odhadom(z, ovladanie, self.cislo) } else { z })
+        let z = match subor {
+            Some((cesta, najdlhsie)) => s_odhadom(z, cesta, (ovladanie, self.cislo), najdlhsie),
+            None => z,
+        };
+        (hudba, z)
     }
 
     /// Slučka chce vedieť, čo má hrať po tejto skladbe.
@@ -77,16 +89,13 @@ impl Vlakno {
         let Some(f) = self.film.as_ref().filter(|f| f.poradie == poradie) else { return };
         let potom = f.potom.clone().filter(|_| !self.po_dieli());
         let otvorene = potom.and_then(|co| (self.otvor)(co, &|| self.spolocne.plati(poradie)).ok());
-        let (Some(h), Some(Zdroj::Subor(_))) =
-            (otvorene.as_ref().and_then(|d| d.hudba.clone()), otvorene.as_ref().map(|d| &d.zdroj))
-        else {
-            return self.povel(Povel::Dalsia(None));
-        };
-        let Some(mut dielo) = otvorene else { return };
-        // pre slučku stačí zdroj; prázdna cesta sa už neotvorí
-        let subor = std::mem::replace(&mut dielo.zdroj, Zdroj::Subor(std::path::PathBuf::new()));
-        let (z, _) = zdroj(subor, dielo.jazyky.clone());
-        let (hudba, z) = self.hudba(&h, z, true);
+        let nasla_sa = otvorene.and_then(|d| match (&d.zdroj, d.hudba.clone()) {
+            (Zdroj::Subor(cesta), Some(h)) => Some((cesta.clone(), h, d)),
+            _ => None,
+        });
+        let Some((cesta, h, dielo)) = nasla_sa else { return self.povel(Povel::Dalsia(None)) };
+        let (z, _) = zdroj(Zdroj::Subor(cesta.clone()), dielo.jazyky.clone());
+        let (hudba, z) = self.hudba(&h, z, Some((cesta, VOPRED)));
         let vopred = Vopred { cislo: hudba.cislo, dielo, zdroj: Arc::new(Mutex::new(z)) };
         let posli = self.posli.clone();
         thread::spawn(move || {

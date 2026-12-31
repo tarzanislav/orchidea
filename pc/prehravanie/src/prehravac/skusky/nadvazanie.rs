@@ -673,6 +673,38 @@ fn replaygain_zo_znaciek_suboru() {
     }
 }
 
+/// Stíšená 16-bitová skladba si vo výstupe nechá jemné vzorky; nestíšená je presne taká, aká je v súbore.
+#[test]
+fn stisenie_nezaokruhluje_na_16_bitov() {
+    let n = 2 * 44_100;
+    for (zvuk, na_16) in [(NIC, true), (ZvukHudby { vyrovnat: true, ladenie: false }, false)] {
+        let mut z = Znacky::nove();
+        z.pridaj("REPLAYGAIN_TRACK_GAIN", "-7.30 dB");
+        let mut x = Hranie::nove(zvuk, vec![so_znackami(1.0, 44_100, 0, n, Some(z))]);
+        x.bez(3 * S);
+        let v = x.data(0);
+        let cele = v.iter().flatten().filter(|x| (*x * 32_768.0).fract() == 0.0).count();
+        assert_eq!(cele == 2 * v.len(), na_16, "{zvuk:?}: {cele} z {}", 2 * v.len());
+        assert!(na_16 || cele < v.len() / 50);
+    }
+}
+
+/// Výstup zmizne vo chvíli, keď je v zásobníku už ďalšia skladba: obe dohrajú, v novom výstupe.
+#[test]
+fn zmena_vystupu_na_hranici() {
+    let n = 5 * 44_100;
+    let zvuk = ZvukHudby { vyrovnat: true, ladenie: false };
+    let mut x = Hranie::nove(zvuk, vec![ton(44_100, 0, n), vyssi(2.0, n), vyssi(2.0, n)]);
+    x.bez(4_800 * MS);
+    x.s.znova(x.teraz.get(), true);
+    x.bez(8 * S);
+    assert_eq!((x.stav().faza, x.stav().dielo, x.prudov(), x.podteceni()), (Faza::Skoncene, 3, 2, 0));
+    let v = x.data(1);
+    let (prva, druha) = (vzoriek_tonu(&v, TON_HZ) as i64, vzoriek_tonu(&v, 2.0 * TON_HZ) as i64);
+    assert!((prva - 212 * 441 / 10).abs() < 400, "zvyšok prvej: {prva}");
+    assert!((druha - n).abs() < 5, "druhá celá: {druha}");
+}
+
 /// Rádio: tá istá úprava zvuku, ale nič sa nepripravuje a nikam sa neposúva.
 #[test]
 fn radio() {
@@ -713,5 +745,117 @@ fn nie_je_na_co_nadviazat() {
         x.bez(5 * S);
         assert_eq!((x.stav().faza, x.stav().dielo, x.vypytane), (Faza::Skoncene, 1, 1));
         assert_eq!(x.data(0).len() as i64, n);
+    }
+}
+
+/// Výstup, ktorý vzorky len počíta; na meranie záťaže.
+struct Pocita(Rc<Cell<i64>>, u32, u64, Option<i64>);
+
+impl Pocita {
+    fn zahrane(&self) -> u64 {
+        let od = self.3.map_or(0, |od| (self.0.get() - od).max(0));
+        ((od as f64 * f64::from(self.1) / 1e9) as u64).min(self.2)
+    }
+}
+
+impl Prud for Pocita {
+    fn zapis_hdmi(&mut self, z: &ZvukHdmi, od: usize) -> Result<usize, ChybaZvuku> {
+        let volne = u64::from(self.1 / 2).saturating_sub(self.2 - self.zahrane());
+        let n = (z.ramcov - od).min(volne as usize);
+        self.2 += n as u64;
+        Ok(n)
+    }
+    fn rozbehni(&mut self) -> Result<(), ChybaZvuku> {
+        self.3 = Some(self.0.get());
+        Ok(())
+    }
+    fn cakanie(&self) -> Result<Duration, ChybaZvuku> {
+        let navyse = (self.2 - self.zahrane()).saturating_sub(u64::from(self.1 / 4));
+        Ok(Duration::from_secs_f64(navyse as f64 / f64::from(self.1)))
+    }
+    fn meranie(&self) -> Result<MeranieZvuku, ChybaZvuku> {
+        let oneskorenie_ramcov = self.2 - self.zahrane();
+        Ok(MeranieZvuku { odovzdanych_ramcov: self.2, oneskorenie_ramcov, monotonny_ns: self.0.get() })
+    }
+    fn pauza(&mut self, _: bool) -> Result<(), ChybaZvuku> {
+        Ok(())
+    }
+    fn zahod(&mut self) -> Result<(), ChybaZvuku> {
+        Ok(())
+    }
+    fn podteceni(&self) -> u32 {
+        0
+    }
+    fn hlasitost(&mut self, _: f32) -> Result<(), ChybaZvuku> {
+        Ok(())
+    }
+}
+
+struct Pocitadlo(Rc<Cell<i64>>);
+
+impl Zvukovka for Pocitadlo {
+    fn najdi(&mut self) -> Result<SchopnostiHdmi, ChybaZvuku> {
+        Karty(self.0.clone(), Nahravky::default()).najdi()
+    }
+    fn otvor(&mut self, n: &NastavenieHdmi) -> Result<Box<dyn Prud>, ChybaZvuku> {
+        Ok(Box::new(Pocita(self.0.clone(), n.frekvencia, 0, None)))
+    }
+    fn zmenila_sa(&self) -> bool {
+        false
+    }
+}
+
+/// Koľko procesora stojí hranie skladieb z priečinka `ORCHIDEA_HUDBA` bez zvukového systému Windows:
+/// `ORCHIDEA_HUDBA=… cargo test --release --lib zataz_hrania -- --ignored --nocapture`.
+#[test]
+#[ignore = "len výpis"]
+fn zataz_hrania() {
+    let priecinok = std::env::var("ORCHIDEA_HUDBA").unwrap();
+    let mut subory: Vec<_> = std::fs::read_dir(priecinok).unwrap().map(|x| x.unwrap().path()).collect();
+    subory.sort();
+    let z = |vyrovnat, ladenie| Some(ZvukHudby { vyrovnat, ladenie });
+    for cesta in subory {
+        let data = std::fs::read(&cesta).unwrap();
+        let otvor = |d: Vec<u8>| {
+            orchidea_media::otvor(PametovyZdroj::novy(d), Limity::default()).map_err(|e| e.to_string().into())
+        };
+        print!("{:?}:", cesta.extension().unwrap());
+        for (meno, zvuk, viz) in [
+            ("bez úpravy ako doteraz", None, false),
+            ("všetko vypnuté", z(false, false), false),
+            ("vyrovnanie", z(true, false), false),
+            ("vizualizér", z(true, false), true),
+            ("432 Hz", z(true, true), false),
+        ] {
+            let teraz = Rc::new(Cell::new(100 * S));
+            let d = data.clone();
+            let mut s: Slucka<Hned, _> = Slucka::nova(
+                Box::new(move |_| otvor(d.clone())),
+                Box::new(Pocitadlo(teraz.clone())),
+                Box::new(|_, _| Err("hudba nemá obraz".into())),
+                Zapis::default(),
+                VolbyPrehravania::default(),
+            );
+            if let Some(zvuk) = zvuk {
+                let h = Hudba { zvuk, cislo: 1, ..Hudba::default() };
+                h.ovladanie.vizualizer(viz);
+                h.ovladanie.odhad(1, Odhad { lufs: -12.0, spicka: 0.9 });
+                s.nastav_hudbu(h);
+            }
+            let od = std::time::Instant::now();
+            s.zacni(0, teraz.get());
+            let mut krokov = 0;
+            while s.faza != Faza::Skoncene {
+                let c = s.krok(teraz.get(), None);
+                krokov += 1;
+                teraz.set(teraz.get() + c.najviac.map_or(S, |d| d.as_nanos() as i64).max(MS));
+            }
+            let hralo = (teraz.get() - 100 * S) as f64 / 1e9;
+            let podiel = od.elapsed().as_secs_f64() / hralo * 100.0;
+            print!(" {meno} {podiel:.2} % ({:.1}/s),", f64::from(krokov) / hralo);
+        }
+        let od = std::time::Instant::now();
+        let o = crate::odhad::zo_suboru(&cesta).unwrap();
+        println!(" odhad pred hraním {:.0} ms ({:.1} LUFS)", od.elapsed().as_secs_f64() * 1e3, o.lufs);
     }
 }

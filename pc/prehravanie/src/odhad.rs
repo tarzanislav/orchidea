@@ -5,21 +5,55 @@
 
 use crate::prehravac::Zdroj;
 use lyra_ladenie::hudba::{Odhad, Odhadovac, OvladanieHudby};
-use orchidea_media::kontajner::{Kontajner, Posun};
+use orchidea_jadro::Vysledok;
+use orchidea_media::kontajner::{self, Kontajner, Posun};
+use orchidea_media::limity::Limity;
 use orchidea_media::stopa::DruhStopy;
+use orchidea_media::zdroj::{SuborovyZdroj, ZdrojBajtov};
 use orchidea_media::zvuk::{BlokZvuku, RozlozenieKanalov, dekoder_zvuku};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
+use std::thread;
 use std::time::{Duration, Instant};
 
+/// Po takých kusoch sa pri odhade číta; zvyčajná dávka čítačky by pri dvanástich miestach prečítala celý súbor.
+const KUS: usize = 256 << 10;
 const MIEST: i64 = 12;
 const MIESTO_NS: i64 = 2_000_000_000;
 /// Bloky hneď po skoku: niektoré dekodéry sa po ňom ešte len chytajú.
 const NABEH: usize = 3;
 /// Toľko chýb za sebou na jednom mieste: skúsi sa ďalšie.
 const CHYB: usize = 50;
-/// S pomalým diskom sa nečaká dlhšie; počíta sa, čo sa dovtedy stihlo.
-pub const NAJDLHSIE: Duration = Duration::from_millis(300);
+/// Tak dlho smie odhad zdržať začiatok skladby, na ktorú človek klikol. Z pomalého disku sa dopočíta počas hrania.
+pub const PRED_ZACIATKOM: Duration = Duration::from_millis(300);
+/// Skladba pripravená vopred má času dosť.
+pub const VOPRED: Duration = Duration::from_secs(5);
+/// Dlhšie sa nemeria; z menej než polovice miest sa odhad neurobí a hlasitosť sa zmeria za behu.
+const NAJDLHSIE: Duration = Duration::from_secs(4);
+
+/// Súbor na odhad: číta sa po malých kusoch a bez čítania dopredu.
+#[derive(Debug)]
+struct PoKuskoch(SuborovyZdroj);
+
+impl ZdrojBajtov for PoKuskoch {
+    fn dlzka(&self) -> u64 {
+        self.0.dlzka()
+    }
+    fn citaj_na(&self, pozicia: u64, ciel: &mut [u8]) -> Vysledok<usize> {
+        self.0.citaj_na(pozicia, ciel)
+    }
+    fn davka(&self) -> Option<usize> {
+        Some(KUS)
+    }
+}
+
+/// Odhad zo súboru na disku.
+pub(crate) fn zo_suboru(cesta: &Path) -> Option<Odhad> {
+    let z = PoKuskoch(SuborovyZdroj::otvor(cesta).ok()?);
+    odhadni(kontajner::otvor(z, Limity::default()).ok()?, NAJDLHSIE)
+}
 
 /// `None`, keď sa skladba nedá čítať alebo je na zmeraných miestach ticho.
 pub fn odhadni(mut k: Box<dyn Kontajner>, najdlhsie: Duration) -> Option<Odhad> {
@@ -33,7 +67,10 @@ pub fn odhadni(mut k: Box<dyn Kontajner>, najdlhsie: Duration) -> Option<Odhad> 
     let kratka = trvanie < MIEST * MIESTO_NS * 5 / 4;
     let miesta = if kratka { 1 } else { MIEST };
     for n in 0..miesta {
-        if n > 0 && zaciatok.elapsed() > najdlhsie {
+        if zaciatok.elapsed() > najdlhsie {
+            if n < MIEST / 2 {
+                return None;
+            }
             break;
         }
         let nabeh = if kratka { 0 } else { NABEH };
@@ -60,28 +97,35 @@ pub fn odhadni(mut k: Box<dyn Kontajner>, najdlhsie: Duration) -> Option<Odhad> 
                 o.pridaj(&mut blok);
                 zmerane += blok.ramcov as i64 * 1_000_000_000 / i64::from(blok.frekvencia.max(1));
             }
-            if zaciatok.elapsed() > najdlhsie * 2 {
-                break;
-            }
         }
     }
     o.odhad()
 }
 
-/// Zdroj skladby s číslom `cislo`, ktorý pri prvom otvorení odhadne jej hlasitosť, ak ju treba: vyrovnanie je zapnuté a
-/// súbor značku nemá. Ďalšie otvorenia už nezdržia.
-pub fn s_odhadom(z: Zdroj, ovladanie: Arc<OvladanieHudby>, cislo: u64) -> Zdroj {
+/// Zdroj skladby `cesta` s číslom `cislo`, ktorý pri prvom otvorení odhadne jej hlasitosť, ak ju treba: vyrovnanie je
+/// zapnuté a súbor značku nemá. Čaká naň najviac `najdlhsie`, potom sa dopočíta na pozadí. Ďalšie otvorenia už nezdrží.
+pub fn s_odhadom(
+    z: Zdroj,
+    cesta: PathBuf,
+    (ovladanie, cislo): (Arc<OvladanieHudby>, u64),
+    najdlhsie: Duration,
+) -> Zdroj {
     let skusene = AtomicBool::new(false);
     Box::new(move |stopa| {
         let k = z(stopa)?;
         let treba = ovladanie.vyrovnava() && k.znacky().and_then(|z| z.replaygain()).is_none();
-        if !treba || skusene.swap(true, Ordering::Relaxed) {
-            return Ok(k);
+        if treba && !skusene.swap(true, Ordering::Relaxed) {
+            let (cesta, ovladanie) = (cesta.clone(), ovladanie.clone());
+            let (hotovo, cakaj) = channel();
+            thread::spawn(move || {
+                if let Some(o) = zo_suboru(&cesta) {
+                    ovladanie.odhad(cislo, o);
+                }
+                let _ = hotovo.send(());
+            });
+            let _ = cakaj.recv_timeout(najdlhsie);
         }
-        if let Some(o) = odhadni(k, NAJDLHSIE) {
-            ovladanie.odhad(cislo, o);
-        }
-        z(stopa)
+        Ok(k)
     })
 }
 
@@ -90,11 +134,11 @@ pub fn s_odhadom(z: Zdroj, ovladanie: Arc<OvladanieHudby>, cislo: u64) -> Zdroj 
 mod skusky {
     use super::*;
     use lyra_ladenie::hudba::ZvukHudby;
-    use orchidea_jadro::{Vysledok, Zlomok};
+    use orchidea_jadro::Zlomok;
+    use orchidea_media::PametovyZdroj;
     use orchidea_media::kontajner::FormatKontajnera;
     use orchidea_media::paket::Paket;
     use orchidea_media::stopa::{CisloPcm, Kodek, ParametreZvuku, PopisPcm, PoradieBajtov, Stopa};
-    use orchidea_media::{PametovyZdroj, limity::Limity};
 
     /// Šum, ktorého sila sa po častiach mení ako v piesni.
     #[derive(Debug)]
@@ -198,15 +242,18 @@ mod skusky {
             include_bytes!("../../../media/tests/data/spoj/ton-a.opus"),
         ] {
             let otvor = || orchidea_media::otvor(PametovyZdroj::novy(d.to_vec()), Limity::default()).unwrap();
-            let o = odhadni(otvor(), NAJDLHSIE).unwrap();
+            let o = odhadni(otvor(), VOPRED).unwrap();
             // tón 440 Hz v oboch kanáloch má hlasitosť o málo nižšiu než jeho sila
             assert!((sila - 1.6..sila).contains(&o.lufs), "{o:?}");
+            let cesta = std::env::temp_dir().join(format!("orchidea-odhad-{}", std::process::id()));
+            std::fs::write(&cesta, d).unwrap();
             let ovladanie = Arc::new(OvladanieHudby::default());
-            let z = s_odhadom(Box::new(move |_| Ok(otvor())), ovladanie.clone(), 1);
+            let kam = (ovladanie.clone(), 1);
+            let z = s_odhadom(Box::new(move |_| Ok(otvor())), cesta.clone(), kam, VOPRED);
             assert!(z(None).is_ok() && !ovladanie.ma_odhad(1), "vyrovnanie je vypnuté");
             ovladanie.nastav(ZvukHudby { vyrovnat: true, ladenie: false });
-            let prvy = |mut k: Box<dyn Kontajner>| k.dalsi_paket().unwrap().map(|p| p.pozicia);
-            assert_eq!(prvy(z(None).unwrap()), prvy(otvor()), "od začiatku");
+            assert!(z(None).is_ok());
+            std::fs::remove_file(&cesta).unwrap();
             assert!(ovladanie.ma_odhad(1));
         }
     }

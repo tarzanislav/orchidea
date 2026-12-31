@@ -33,8 +33,9 @@ const NAJVIAC_NADOL_DB: f64 = 24.0;
 const ZACIATOK_DB: f64 = -6.0;
 /// Zisk sa mení po takýchto krátkych úsekoch, vnútri rovnomerne.
 const USEK_MS: usize = 10;
-/// Zapnutie a vypnutie počas hrania, odhad, ktorý prišiel až po začiatku.
+/// Zapnutie a vypnutie počas hrania; a odhad, ktorý z pomalého disku prišiel až po začiatku skladby.
 const PREPNUTIE_DB_S: f64 = 20.0;
+const NESKORY_ODHAD_DB_S: f64 = 4.0;
 
 /// Meranie za behu: do [`USADENIE_S`] sa zisk hľadá, potom sa mení, len keď je vedľa aspoň o [`NECITLIVOST_DB`].
 const USADENIE_S: f64 = 10.0;
@@ -230,6 +231,8 @@ struct Zisk {
     zosilnit_db: f64,
     /// zisk na celú skladbu
     pevny_db: Option<f64>,
+    /// ako rýchlo sa zisk posúva k pevnému
+    rychlost_db_s: f64,
     /// skladba sa začína: jej pevný zisk platí od prvej stotiny sekundy
     prvy: bool,
     merac: Option<MeracHlasitosti>,
@@ -245,6 +248,7 @@ impl Zisk {
             teraz_db,
             zosilnit_db: 0.0,
             pevny_db: None,
+            rychlost_db_s: PREPNUTIE_DB_S,
             prvy: true,
             merac: None,
             spicka: 0.0,
@@ -262,7 +266,7 @@ impl Zisk {
     fn ciel(&self, vyrovnat: bool) -> (f64, f64) {
         match (vyrovnat, self.pevny_db) {
             (false, _) => (0.0, PREPNUTIE_DB_S),
-            (true, Some(z)) => (z, if self.prvy { f64::INFINITY } else { PREPNUTIE_DB_S }),
+            (true, Some(z)) => (z, if self.prvy { f64::INFINITY } else { self.rychlost_db_s }),
             (true, None) => self.ciel.unwrap_or((self.teraz_db, 0.0)),
         }
     }
@@ -558,6 +562,9 @@ impl UpravaZvuku for UpravaHudby {
                         let rezerva = STROP_DBTP - db(o.spicka);
                         self.zisk.pevny_db = Some(ohranic(CIEL_LUFS - o.lufs, rezerva, NAJVIAC_NAHOR_DB));
                         self.zisk.merac = None;
+                        if !self.zisk.prvy {
+                            self.zisk.rychlost_db_s = NESKORY_ODHAD_DB_S;
+                        }
                     }
                     None => self.zisk.zmeraj(&self.vstup, &f.vahy, fs),
                 }

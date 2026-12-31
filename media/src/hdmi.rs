@@ -621,6 +621,14 @@ impl PrevodnikZvuku {
         &self.nastavenie
     }
 
+    /// Vzorky prídu po úprave zvuku. Po stíšení majú aj zo 16-bitového zdroja viac platných bitov; v 32-bitovom výstupe
+    /// sa zachová, koľko výstup prijme, najviac 24. Neupravené vzorky ostanú presne rovnaké.
+    pub fn po_uprave(&mut self, max_bitov: u32) {
+        if self.bajtov == 4 && !matches!(self.cesta, CestaZvuku::Priechod(_)) {
+            self.bitov = self.bitov.max(max_bitov.min(24));
+        }
+    }
+
     pub fn cesta(&self) -> CestaZvuku {
         self.cesta
     }

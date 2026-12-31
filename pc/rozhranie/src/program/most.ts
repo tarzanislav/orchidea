@@ -120,7 +120,7 @@ export type LyVyber = ({ druh: 'skladby'; hladat?: string } | { druh: 'album' | 
 export interface LyPolozkaRadu extends LySkladba { k: number; chyba: boolean }
 /** `teraz` je poradie hrajúcej položky v celom rade a `k` jej číslo; `zostava_s` = koľko ešte bude hrať s ňou vrátane. */
 export interface LyRad { celkom: number; teraz: number | null; k: number | null; zostava_s: number; nahodne: boolean; opakovat: 'nie' | 'vsetko' | 'jednu'; od: number; polozky: LyPolozkaRadu[] }
-/** Čo z LÝRY je práve v prehrávači; polohu, pauzu a hlasitosť hovorí `StavPrehravaca`. `ton_a` je nameraný tón A v Hz, kým sa meria, `null`. */
+/** Čo z LÝRY je práve v prehrávači; polohu, pauzu a hlasitosť hovorí `StavPrehravaca`. `ton_a` je nameraný tón A nahrávky v Hz (aj pri zapnutom ladení na 432 Hz); kým sa meria alebo sa určiť nedá, `null`. */
 export interface LyHra { skladba: LyPolozkaRadu | null; radio: LyRadio | null; poradie: number | null; celkom: number; nahodne: boolean; opakovat: LyRad['opakovat']; ton_a: number | null }
 /** `hra` je len pri hrajúcom rádiu, ktoré názov skladby posiela. `stav` je len pri vlastnom: adresa sa overuje na pozadí, `chyba` hovorí, prečo nehrá. */
 export interface LyRadio { kluc: string; nazov: string; krajina: 'Slovensko' | 'Česko' | 'Svet'; temy: string[]; hra: string | null; farba: string; logo: string | null; kvalita: string; verejnopravne: boolean; bez_reklam: boolean; posluchaci: boolean; vlastne: boolean; stav: 'overuje' | 'dobre' | 'chyba'; chyba: string | null; oblubene: boolean }
@@ -131,7 +131,7 @@ export interface LyOblubene { radia: LyRadio[]; albumy: LyAlbum[]; skladieb: num
 export interface LyZoznam { kluc: string; nazov: string; skladieb: number; trvanie_s: number; obaly: string[] }
 export interface LyHladanie { nacitava: boolean; interpreti: LyStrana<LyInterpret>; albumy: LyStrana<LyAlbum>; skladby: LySkladby; radia: LyStrana<LyRadio> }
 export interface LyZvuk { vyrovnat: boolean; ladenie: boolean; vizualizer: boolean }
-/** Vizualizér: 48 hodnôt 0 až 255 od hlbokých tónov po vysoké, najviac 30-krát za sekundu, len kým si ho stránka cez `ly_vizualizer` drží a hudba hrá. */
+/** Vizualizér: 48 hodnôt 0 až 255 od hlbokých tónov po vysoké, najviac 30-krát za sekundu, len kým si ho stránka cez `ly_vizualizer` drží a hudba hrá. Keď ho prestane byť vidieť (iná karta, skryté okno, koniec stránky), treba poslať `ano: false`. */
 let vizualizer: (v: number[]) => void = () => {}
 export const naVizualizer = (f: (v: number[]) => void) => (vizualizer = f)
 
