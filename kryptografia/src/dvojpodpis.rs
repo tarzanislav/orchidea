@@ -554,4 +554,29 @@ mod skusky {
         assert!(TajneKluce::z_bajtov(&[0; TAJNE_B]).is_none());
         assert!(TajneKluce::z_bajtov(&b[1..]).is_none());
     }
+
+    /// Časy na tomto stroji: `cargo test --release -p orchidea-kryptografia cas_dvojpodpisu -- --nocapture`.
+    #[test]
+    fn cas_dvojpodpisu() {
+        let t = kluce(1);
+        let h = [7u8; 48];
+        let zmeraj = |n: u32, f: &mut dyn FnMut()| {
+            let z = std::time::Instant::now();
+            (0..n).for_each(|_| f());
+            z.elapsed() / n
+        };
+        let (kp, _) = t.verejne();
+        let kp: [u8; 97] = z_hex(&kp).unwrap();
+        let mut p = [0u8; 96];
+        let podpis = zmeraj(5, &mut || p = p384::podpis_ecdsa(&t.p384, &h).unwrap());
+        let overenie =
+            zmeraj(5, &mut || assert!(ec::over(ec::Krivka::P384, &kp, &h, &p[..48], &p[48..]).is_ok()));
+        let _ = vzor(); // podpis vzoru sa do času neráta
+        let oba = zmeraj(5, &mut || {
+            assert_eq!(over(&verejne(), KONTEXT_KANAL, SPRAVA, &vzor().2), Ok(()));
+        });
+        println!(
+            "ECDSA P-384: podpis s kontrolou {podpis:?}, overenie {overenie:?}; dvojitý podpis: overenie {oba:?}"
+        );
+    }
 }

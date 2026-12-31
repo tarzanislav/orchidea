@@ -405,6 +405,9 @@ fn prikaz_kanala_s(
 ) -> Result<(), String> {
     use sklenik_korene::{aktualizacia as balik, kanal};
     use std::path::Path;
+    if !verejny.nastavene() {
+        return Err(kluce::PROGRAM_BEZ_KLUCOV.into());
+    }
     if prikaz == "--kanal-over" {
         let [priecinok] = arg else {
             return Err("použitie: orchidea-zberac --kanal-over <priečinok so súbormi vydania>".into());
@@ -577,6 +580,9 @@ fn prikaz_hlaseni(prikaz: &str, arg: &[String]) -> Result<(), String> {
                 .into());
         }
     };
+    if !kanal::VEREJNY_KLUC.nastavene() {
+        return Err(kluce::PROGRAM_BEZ_KLUCOV.into());
+    }
     let tajne = kluce::nacitaj(Path::new(tajny), &kluce::SYSTEM)?;
     let hodnoty =
         kanal::nastavenia_zo_suboru(&std::fs::read_to_string(subor).map_err(|e| format!("{subor}: {e}"))?)?;
@@ -2526,6 +2532,11 @@ mod skusky {
         .unwrap_err();
         assert!(e.contains("iný tajný kľúč"), "{e}");
         assert!(!von_cudzi.join(kanal::STAV).exists() && !von_cudzi.join(kanal::PODPIS).exists());
+        // program, do ktorého ešte nikto nedal verejné kľúče, to povie zrozumiteľne
+        let prazdne = kanal::VerejneKluce { p384: "", slhdsa: "" };
+        let e =
+            prikaz_kanala_s("--kanal-vydanie", &argumenty(&von_cudzi, &[]), &prazdne, &ochrana).unwrap_err();
+        assert!(e.contains("VEREJNE-KLUCE.TXT"), "{e}");
         // --kanal-over: v poriadku; zmenený, skrátený a chýbajúci súbor aj zmenený stav odhalí
         let over = |p: &std::path::Path| {
             prikaz_kanala_s("--kanal-over", &[p.display().to_string()], &verejny, &ochrana)

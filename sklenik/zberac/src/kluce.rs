@@ -41,6 +41,10 @@ const KDF: &str = "pbkdf2-hmac-sha256";
 /// Meno položky kľúčov kanála vnútri zálohy.
 const POLOZKA_KANAL: &str = "kanal";
 
+/// Program zostavený skôr, ako do neho vlákno A dalo verejné kľúče.
+pub const PROGRAM_BEZ_KLUCOV: &str = "tento program ešte nemá verejné kľúče kanála – pošli vláknu A súbor \
+     VEREJNE-KLUCE.TXT a počkaj na novú verziu zberača";
+
 type Volanie = fn(&[u8]) -> io::Result<Vec<u8>>;
 
 /// Ochrana tajného súboru na počítači.

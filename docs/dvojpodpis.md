@@ -1,0 +1,108 @@
+# Dvojitý podpis aktualizácií (H500) – spoločný tvar pre všetky projekty
+
+Každá aktualizácia nesie **dva podpisy naraz** nad tými istými bajtmi: **ECDSA P-384 so SHA-384** a **SLH-DSA-SHA2-128s**
+(FIPS 205 – stojí len na odtlačku SHA-256, odolný aj proti kvantovému počítaču). **Platí, len ak sedia oba.** Žiadna
+cesta s jedným podpisom neexistuje.
+
+Kód: `kryptografia/src/dvojpodpis.rs` (jedna funkcia `over`), `slhdsa.rs`, `p384.rs`, `ec.rs`. Bez cudzích knižníc a bez
+závislostí mimo balíka `orchidea-kryptografia` – projekt v Ruste ho prevezme celý, projekt v inom jazyku si postaví
+vlastné overenie podľa tohto dokumentu a vzorov.
+
+## Čo sa podpisuje
+
+`B = kontext ‖ 0x0A ‖ správa` (bajty za sebou, nič medzi nimi).
+
+| podpis | vstup |
+|---|---|
+| ECDSA P-384 (FIPS 186-5) | SHA-384(B); podpis `r ‖ s`, každé 48 bajtov, veľký endian (nie DER) |
+| SLH-DSA-SHA2-128s (FIPS 205, čistý režim, algoritmy 22 a 24) | správa = B, kontext normy = ten istý kontext (ASCII bez 0x0A) |
+
+**Kontext** oddeľuje účely – podpis pre jeden účel inde neplatí. Je to 1 až 255 viditeľných znakov ASCII (0x20–0x7E):
+
+| kontext | správa |
+|---|---|
+| `ORCHIDEA kanal pouzivatel v2` | `stav-pouzivatel.txt` (kanál krabičiek u používateľa) |
+| `ORCHIDEA balik zberaca v2` | `popis.txt` balíka (zatiaľ vypnuté) |
+| `ORCHIDEA windows v2` | programy pre Windows (pripravené) |
+
+Iný projekt si zvolí vlastný: `<PROJEKT> <účel> v<číslo>`. **Vlastný projekt = vlastné kľúče**, nie len vlastný kontext.
+
+## Súbor podpisu
+
+Presne tri riadky v tomto poradí, každý ukončený jedným `0x0A` (aj posledný), spolu vždy **10 722 bajtov**:
+
+```text
+alg=ecdsa-p384-sha384+slh-dsa-sha2-128s
+p384=<192 malých šestnástkových číslic>
+slhdsa=<10 476 znakov base64 (RFC 4648, kap. 4, s výplňou) = 7 856 bajtov>
+```
+
+**Rozbor je prísny.** Chyba je: chýbajúci, dvojitý, prehodený alebo neznámy riadok, komentár, prázdny riadok, medzera navyše,
+CRLF, BOM, veľké číslice, iná dĺžka, base64 s nenulovými nevyužitými bitmi. Jeden podpis má práve jeden zápis.
+
+## Verejné kľúče
+
+Dva texty šestnástkovo malými číslicami: P-384 ako nekomprimovaný bod `04 ‖ X ‖ Y` (194 číslic) a SLH-DSA
+`PK.seed ‖ PK.root` (64 číslic). Sú to konštanty v programe. **Prázdny ktorýkoľvek z nich = nič neplatí.**
+
+## Čo musí overenie urobiť
+
+1. Oba verejné kľúče sú vyplnené a majú správny tvar (bod leží na krivke).
+2. Prísny rozbor súboru podpisu.
+3. Overiť ECDSA nad SHA-384(B) **a** SLH-DSA nad B s kontextom; výsledok je `ano` len pri oboch.
+4. Až potom čítať obsah správy.
+
+Podpis nehovorí nič o veku: **ochranu pred starším podpísaným stavom si rieši každý projekt sám** (v kanáli krabičiek čas
+zostavenia a záznam najvyššieho prijatého času – `docs/kanal-pouzivatel.md`).
+
+## Vzory
+
+- `kryptografia/tests/dvojpodpis/orchidea.json` – podpísal tento kód **verejným skúšobným kľúčom** (semeno sú bajty 0, 1, 2 …
+  103: prvých 56 → P-384 podľa FIPS 186-5 A.2.1, ďalších 48 = SK.seed ‖ SK.prf ‖ PK.seed; náhoda podpisu SLH-DSA samé nuly).
+- `kryptografia/tests/dvojpodpis/openssl.json` – podpísal nezávislý OpenSSL 3.6.5.
+- Polia: `kontext`, `sprava_hex`, `p384`, `slhdsa`, `podpis` (celý súbor podpisu). Oba musia prejsť. **Musia neprejsť:** zmenený
+  bit v ktoromkoľvek z podpisov, `p384` z jedného vzoru so `slhdsa` z druhého, iný kontext, správa o bajt dlhšia, podpis
+  skrátený alebo predĺžený, prázdny kľúč, CRLF.
+- Jednotlivé podpisy: RFC 6979 A.2.6, Wycheproof (`ecdsa_secp384r1_sha384_test.json`), NIST ACVP
+  (`kryptografia/tests/acvp/`).
+- Krížová skúška oboma smermi: `nastroje/dvojpodpis_rozhodca.py` (OpenSSL 3.5 alebo novší); beží aj v CI.
+
+Skúšobný kľúč nesmie byť v ostrom programe: `const _: () = assert!(!dvojpodpis::su_skusobne(&VEREJNE_KLUCE));` to stráži už
+pri preklade.
+
+## Ceny (zmerané 31. 12. 2026, x86-64, optimalizovaný preklad)
+
+| | čas |
+|---|---|
+| tvorba kľúčov SLH-DSA | 70 ms |
+| podpis SLH-DSA (aj s kontrolou) | 0,52 s |
+| overenie SLH-DSA | 0,5 ms |
+| podpis ECDSA P-384 (aj s kontrolou) | 2,0 ms |
+| overenie ECDSA P-384 | 1,1 ms |
+| **overenie celého súboru podpisu (oba)** | **1,7 ms** |
+
+## Kľúče na počítači vlastníka
+
+Tajné kľúče sú **len na počítači vlastníka** v priečinku `KLUCE` (vedľa `ZBER_MERANI`), nikdy v repozitári, e-maile ani cloude.
+
+**1. Vytvoriť (raz):** do priečinka `KLUCE` daj `KLUCE-VYTVORIT.bat` a `KLUCE-ZALOHA.bat` (z `nastroje/windows/`; konce riadkov musia
+byť CRLF) a dvakrát klikni na **`KLUCE-VYTVORIT.bat`**. Vzniknú dva súbory:
+
+- `kanal-tajne-kluce.dpapi` – tajné kľúče chránené systémom Windows (otvorí ich len ten istý používateľ na tom istom počítači);
+- `VEREJNE-KLUCE.TXT` – verejné kľúče; tento súbor sa pošle vláknu A, ktoré ich dá do `VEREJNY_KLUC`
+  (`sklenik/korene/src/kanal.rs`).
+
+Existujúce kľúče skript nikdy neprepíše, len ich znova ukáže.
+
+**2. Zálohovať (hneď potom):** zasuň USB kľúč, dvakrát klikni na **`KLUCE-ZALOHA.bat`**, napíš písmeno USB kľúča a dvakrát heslo (aspoň
+12 znakov, pri písaní sa nezobrazuje). Program zálohu hneď skúšobne otvorí a porovná. USB kľúč ulož mimo počítača, heslo
+na papier na iné miesto. **Bez zálohy alebo bez hesla sa kľúče po poruche počítača nedajú obnoviť** – krabičky by potom
+neprijali žiadnu aktualizáciu a museli by sa prepáliť.
+
+**3. Obnoviť (nový počítač, nová inštalácia Windows):** v príkazovom riadku
+`orchidea-zberac.exe --kluce-obnova "E:\ORCHIDEA-ZALOHA\<súbor zálohy>" "<priečinok KLUCE>"` a heslo. Iné kľúče v priečinku sa
+neprepíšu.
+
+**Tvar zálohy** (dá sa otvoriť aj bez tohto programu): AES-256-GCM, kľúč = PBKDF2-HMAC-SHA-256(heslo UTF-8, `sol`, `kroky`),
+AAD = riadky `format=` až `odtlacok=` aj s `0x0A`, `data` = šifra ‖ značka 16 B; vnútri `kanal=<48 B tajný kľúč P-384 ‖ 64 B
+tajný kľúč SLH-DSA>` šestnástkovo.
