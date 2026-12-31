@@ -87,14 +87,14 @@ set "ZBERAC=%BALIKY%\zberac-windows-x86_64\orchidea-zberac.exe"
 if not exist "%ZBERAC%" (echo CHYBA: v stiahnutom zberaci chyba orchidea-zberac.exe. & goto koniec)
 if not exist "%BALIKY%\klic-aarch64\popis.txt" (echo CHYBA: v baliku chyba klic-aarch64\popis.txt. & goto koniec)
 
-rem --- 5. tajny kluc (len z priecinka KLUCE na tomto PC) -------------------------------------------------------
-set "KLUC="
-for %%k in ("%TU%..\KLUCE\kanal-pouzivatel-tajny.txt" "%TU%..\..\KLUCE\kanal-pouzivatel-tajny.txt" "%TU%KLUCE\kanal-pouzivatel-tajny.txt") do if not defined KLUC if exist "%%~k" set "KLUC=%%~fk"
-if not defined KLUC (echo CHYBA: nenasiel som KLUCE\kanal-pouzivatel-tajny.txt vedla priecinka VYDANIE. & goto koniec)
+rem --- 5. tajne kluce (len z priecinka KLUCE na tomto PC) ------------------------------------------------------
+set "KLUCE="
+for %%k in ("%TU%..\KLUCE" "%TU%..\..\KLUCE" "%TU%KLUCE") do if not defined KLUCE if exist "%%~k\kanal-tajne-kluce.dpapi" set "KLUCE=%%~fk"
+if not defined KLUCE (echo CHYBA: nenasiel som KLUCE\kanal-tajne-kluce.dpapi vedla priecinka VYDANIE. Kluce vytvori KLUCE-VYTVORIT.bat. & goto koniec)
 
 rem --- 6. podpis a kontrola ako krabicka -----------------------------------------------------------------------
 echo Podpisujem ...
-"%ZBERAC%" --kanal-vydanie "%KLUC%" "%BALIKY%\klic-aarch64" "%VYSTUP%" %KANAL% > "%ZAZNAM%" 2>&1
+"%ZBERAC%" --kanal-vydanie "%KLUCE%" "%BALIKY%\klic-aarch64" "%VYSTUP%" %KANAL% > "%ZAZNAM%" 2>&1
 if errorlevel 1 (type "%ZAZNAM%" & echo CHYBA pri podpise - na GitHub sa nic nenahralo. & goto koniec)
 "%ZBERAC%" --kanal-over "%VYSTUP%" >> "%ZAZNAM%" 2>&1
 if errorlevel 1 (type "%ZAZNAM%" & echo CHYBA: podpisane vydanie nepreslo kontrolou - na GitHub sa nic nenahralo. & goto koniec)

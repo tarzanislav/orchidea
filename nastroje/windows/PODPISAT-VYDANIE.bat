@@ -1,7 +1,7 @@
 @echo off
 rem ORCHIDEA - podpis vydania aktualizacie pre krabicky u pouzivatela (vlakno E, 25. 12. 2026)
-rem Pouzitie: na tento subor pretiahni subor tajneho kluca kanala (kanal-pouzivatel-tajny.txt),
-rem alebo ho spusti dvojklikom a kluc vyber v okne. Kluc ostava len na tomto PC - nikam sa nekopiruje.
+rem Pouzitie: dvojklik. Tajne kluce (H500) si najde v priecinku KLUCE vedla priecinka merani, alebo na tento
+rem subor pretiahni priecinok KLUCE. Kluce ostavaju len na tomto PC - nikam sa nekopiruju.
 rem Vedla tohto suboru musi byt priecinok klic-aarch64 (balik, ktory pripravilo vlakno E) a VYDANIE.TXT
 rem (riadok kanal=skuska alebo kanal=stabilny). Vysledok: priecinok podpisane a subor podpis-vystup.txt.
 rem Nic sa nemaze ani neprepisuje: ak priecinok podpisane uz je, skript skonci.
@@ -31,14 +31,14 @@ if exist "%VYSTUP%" (
   echo Priecinok podpisane uz existuje - vydanie je uz podpisane. Nic nerobim.
   goto koniec
 )
-set "KLUC=%~1"
-if not defined KLUC for /f "usebackq delims=" %%k in (`powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = 'Vyber tajny kluc kanala (kanal-pouzivatel-tajny.txt)'; $d.Filter = 'Kluc kanala|kanal-pouzivatel-tajny.txt|Textove subory|*.txt'; if ($d.ShowDialog() -eq 'OK') { $d.FileName }"`) do set "KLUC=%%k"
-if not defined KLUC (
-  echo Kluc nebol vybraty - nic sa nepodpisalo.
+set "KLUCE=%~1"
+for %%k in ("%TU%..\..\..\KLUCE" "%TU%..\..\KLUCE" "%TU%..\KLUCE") do if not defined KLUCE if exist "%%~k\kanal-tajne-kluce.dpapi" set "KLUCE=%%~fk"
+if not defined KLUCE (
+  echo CHYBA: nenasiel som priecinok KLUCE so suborom kanal-tajne-kluce.dpapi. Kluce vytvori KLUCE-VYTVORIT.bat.
   goto koniec
 )
 echo Podpisujem vydanie pre kanal %KANAL% ...
-"%ZBERAC%" --kanal-vydanie "%KLUC%" "%BALIK%" "%VYSTUP%" %KANAL% > "%ZAZNAM%" 2>&1
+"%ZBERAC%" --kanal-vydanie "%KLUCE%" "%BALIK%" "%VYSTUP%" %KANAL% > "%ZAZNAM%" 2>&1
 set "KOD=%ERRORLEVEL%"
 type "%ZAZNAM%"
 echo.
