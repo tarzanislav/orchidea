@@ -12,6 +12,8 @@ pub use hlasitost::Hlasitost;
 use kapitoly::Kapitoly;
 use krok::{KoniecUseku, Krok};
 use lyra_ladenie::film::Ovladanie;
+use lyra_ladenie::hudba::ZvukHudby;
+use nadvazanie::{Nadvazanie, Nasledujuca};
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania};
 use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea, ZvukHdmi};
@@ -30,6 +32,7 @@ use zive::Zive;
 mod hlasitost;
 pub mod kapitoly;
 mod krok;
+pub mod nadvazanie;
 mod snimky;
 mod strata;
 mod teletext;
@@ -130,6 +133,14 @@ pub enum Prikaz {
     PosunTitulkov(i64),
     /// orezávať čierne pruhy, ktoré sú súčasťou obrazu
     Orezat(bool),
+    /// vyrovnanie hlasitosti a ladenie hudby
+    ZvukHudby(ZvukHudby),
+    /// odpoveď na [`Stav::ziadost_dalsej`]; `None` = po tomto diele nič
+    Dalsia(Option<Nasledujuca>),
+    /// rad skladieb sa zmenil: pripravená skladba možno už neplatí, alebo nejaká pribudla
+    DalsiaZnova,
+    /// po tomto diele skončiť, aj keď je ďalšie pripravené
+    BezDalsej,
     /// ohlásiť stav aj bez zmeny
     Stav,
     /// vytvoriť obraz znova, akoby zmizla grafická karta (skúška)
@@ -183,8 +194,29 @@ pub struct Stav {
     pub obraz: Option<Ukazovany>,
     /// obraz dekóduje grafická karta, nie procesor
     pub dekoduje_karta: bool,
+    /// číslo hrajúcej skladby ([`Nasledujuca::cislo`]); zmení sa presne vtedy, keď ďalšia zaznie
+    pub dielo: u64,
+    /// každé nové číslo znamená: slučka chce vedieť, čo má hrať potom ([`Prikaz::Dalsia`])
+    pub ziadost_dalsej: u32,
+    /// nameraný tón A hrajúcej skladby v Hz
+    pub ton_a: Option<f32>,
     /// prečo film z grafickej karty prevzal procesor; výsledok skúšky karty potom treba zabudnúť a zopakovať
     pub karta_zlyhala: Option<String>,
+}
+
+impl Stav {
+    /// Zmenilo sa oproti predošlému niečo okrem plynutia času?
+    pub fn ine(&self, a: &Self) -> bool {
+        let b = self;
+        a.faza != b.faza
+            || (a.zvuk, a.video, a.trvanie_ns, a.stopy.len())
+                != (b.zvuk, b.video, b.trvanie_ns, b.stopy.len())
+            || (a.titulky, a.snimka_ns) != (b.titulky, b.snimka_ns)
+            || (&a.upozornenie, a.pokus) != (&b.upozornenie, b.pokus)
+            || (a.dielo, a.ziadost_dalsej, a.ton_a) != (b.dielo, b.ziadost_dalsej, b.ton_a)
+            // skončený titulok zo zoznamu len zmizne; nové treba poslať stránke
+            || b.texty.iter().any(|t| !a.texty.contains(t))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -248,6 +280,15 @@ struct Beh<D: Dekoder> {
     frekvencia: u32,
     /// zvuk z jadra a koľko rámcov z neho už zariadenie má
     blok: Option<(ZvukHdmi, usize)>,
+    /// od ktorého rámca prúdu sa píše toto dielo a ktorým sa naozaj začína; medzi nimi zaznie koniec predošlej
+    /// skladby, ktorý ešte držala úprava zvuku
+    zapis_od: u64,
+    pred_ramcov: u64,
+    /// koľko rámcov z nábehu úpravy zvuku sa ešte nemá hrať (`None` = ešte nevydala nič) a koľko ich bolo spolu
+    preskocit: Option<usize>,
+    preskocene: usize,
+    /// za koncom diela sa už dohralo aj to, čo držala úprava zvuku
+    vyprazdnene: bool,
     zvuk_dohral: bool,
     /// rámce zapísané od začiatku alebo posunu, kedy prišli prvé a či už znejú
     zapisanych: u64,
@@ -298,6 +339,7 @@ pub struct Slucka<D: Dekoder, P> {
     zdrzania: Zdrzania,
     straty: Straty,
     zive: Zive,
+    nadvazanie: Nadvazanie<D>,
     /// prečo sa hrá bez obrazu, hoci ho dielo má
     bez_obrazu: Option<String>,
     da_sa_znova: bool,
@@ -354,6 +396,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             zdrzania: Zdrzania::default(),
             straty: Straty::default(),
             zive: Zive::default(),
+            nadvazanie: Nadvazanie::default(),
             bez_obrazu: None,
             da_sa_znova: false,
             kontrola_vystupu_o: 0,
@@ -391,6 +434,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
 
     fn postav(&mut self, od_ns: i64, so_zvukom: bool) -> Result<(), Porucha> {
         // najprv zavrieť doterajšie: zdroj smie mať len jedno spojenie
+        self.zabudni_dalsiu();
         self.beh = None;
         self.platno.obrazove_titulky(ObrazoveTitulky::default());
         let k = (self.zdroj)(self.volby.stopa_zvuku)
@@ -399,7 +443,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         let mut upozornenie = None;
         let schopnosti = if so_zvukom {
             match self.zvukovka.najdi() {
-                Ok(s) => s,
+                Ok(s) => self.schopnosti_pre_hudbu(s),
                 Err(e) if ma_video => {
                     upozornenie = Some(e.to_string());
                     bez_zvuku()
@@ -417,7 +461,10 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         }
         let zo_suboru = k.kapitoly().to_vec();
         let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| Porucha::Zdroj(e.to_string()))?;
-        self.hlasitost.uprav(&mut p, &self.uprava);
+        self.nadvazanie.schopnosti = schopnosti;
+        if !self.uprava_hudby(&mut p) {
+            self.hlasitost.uprav(&mut p, &self.uprava);
+        }
         let mut dekoder = None;
         if let Some(v) = &p.info().video {
             match (self.vyroba)(v.tok, self.zlyhalo) {
@@ -432,10 +479,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         } else if ma_video && self.bez_obrazu.is_none() {
             upozornenie = p.info().chyba_videa.clone();
         }
-        let mut frekvencia = 48_000;
         let mut prud = None;
         if let Some(z) = &p.info().zvuk {
-            frekvencia = z.nastavenie.frekvencia.max(1);
             match self.zvukovka.otvor(&z.nastavenie) {
                 Ok(o) => prud = Some(o),
                 Err(e) if dekoder.is_some() => {
@@ -455,45 +500,11 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
             upozornenie = Some(e.clone());
         }
         let zaciatok = p.info().zaciatok_ns.unwrap_or(0);
-        let kapitoly = Kapitoly::nove(&zo_suboru, zaciatok, p.info().trvanie_ns);
         if self.pauza {
             p.pauza(0);
         }
-        let mut b = Beh {
-            p,
-            caka_prvu: dekoder.is_some(),
-            dekoder,
-            snimky: HashMap::new(),
-            casy: HashMap::new(),
-            poslane_ns: None,
-            ponahla: true,
-            ukazana_ns: None,
-            ukazana_o: None,
-            obnovene_ns: None,
-            pred_vyberom_ns: None,
-            perioda_ns: OBNOVA_NS,
-            meska_od: None,
-            trvanie_snimky: None,
-            druhe_pole_ns: None,
-            po_kluc: false,
-            koniec_videa: false,
-            prud,
-            frekvencia,
-            blok: None,
-            zvuk_dohral: false,
-            zapisanych: 0,
-            prve_ramce_ns: None,
-            znie: false,
-            prerusil_sa: 0,
-            dopln_o: 0,
-            merat_o: 0,
-            ciel_ns: zaciatok,
-            titulky: None,
-            vopred: None,
-            chyb: 0,
-            upozornenie,
-            kapitoly: Arc::new(kapitoly),
-        };
+        let mut b = Beh::nove(p, dekoder, upozornenie);
+        (b.prud, b.kapitoly) = (prud, Arc::new(Kapitoly::nove(&zo_suboru, zaciatok, b.p.info().trvanie_ns)));
         if let Some(vyber) = self.titulky_same.as_ref().filter(|_| self.vybrat_titulky) {
             let stopy = b.p.stopy();
             // bez zvukového výstupu platí stopa, ktorá by hrala
@@ -534,6 +545,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                 self.znova(t, true);
             }
         }
+        self.over_dalsiu(t);
         // strata karty pokazí aj dekodér, ten za to nemôže
         if self.over_kartu(t) {
             if let Some(b) = &self.beh
@@ -598,40 +610,23 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     fn krok_zvuku(&mut self, t: i64) -> Result<(), PoruchaZvuku> {
         let pauza = self.pauza;
         let Some(b) = self.beh.as_mut().filter(|b| !pauza && !b.zvuk_dohral) else { return Ok(()) };
-        let Some(prud) = &mut b.prud else { return Ok(()) };
+        // prúd drží krok: po ňom ním už môže hrať ďalšia skladba
+        let Some(mut prud) = b.prud.take() else { return Ok(()) };
+        let vysledok = self.krok_prudu(&mut *prud, t);
+        if let Some(b) = self.beh.as_mut().filter(|b| b.prud.is_none()) {
+            b.prud = Some(prud);
+        }
+        vysledok
+    }
+
+    fn krok_prudu(&mut self, prud: &mut dyn Prud, t: i64) -> Result<(), PoruchaZvuku> {
+        let Some(b) = &mut self.beh else { return Ok(()) };
         if t >= b.dopln_o {
-            let mut plny = false;
-            loop {
-                let (z, od) = match &mut b.blok {
-                    Some(z) => z,
-                    prazdny => match self.zdrzania.meraj(Usek::Subor, || b.p.dalsi_zvuk()) {
-                        Ok(Some(z)) => {
-                            b.chyb = 0;
-                            prazdny.insert((z, 0))
-                        }
-                        Ok(None) => break,
-                        Err(e) => {
-                            b.chyb += 1;
-                            if b.chyb >= NAJVIAC_CHYB {
-                                return Err(PoruchaZvuku::Subor(e.to_string()));
-                            }
-                            continue;
-                        }
-                    },
-                };
-                let n = self.zdrzania.meraj(Usek::Zvuk, || prud.zapis_hdmi(z, *od))?;
-                if n == 0 {
-                    plny = true;
-                    break;
-                }
-                *od += n;
-                b.zapisanych += n as u64;
-                if *od >= z.ramcov
-                    && let Some((z, _)) = b.blok.take()
-                {
-                    b.p.vrat_zvuk(z.data);
-                }
+            let mut plny = b.dopln(prud, &mut self.zdrzania)?;
+            if !plny && b.p.stav(t).koniec_zvuku {
+                plny = self.za_koncom(prud)?;
             }
+            let Some(b) = &mut self.beh else { return Ok(()) };
             if !b.znie && b.zapisanych > 0 {
                 // s malou zásobou by zvuk hneď stíchol; dlho sa však nečaká, stopa môže byť riedka
                 let zasoba = b.zapisanych * 1_000 / u64::from(b.frekvencia) >= ZASOBA_NA_ZACIATOK_MS;
@@ -649,6 +644,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                 }
             }
         }
+        let Some(b) = &mut self.beh else { return Ok(()) };
         let stav = b.p.stav(t);
         let prerusil_sa = prud.podteceni();
         if prerusil_sa > b.prerusil_sa {
@@ -664,10 +660,15 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         }
         b.merat_o = t + MERANIE_NS;
         let m = self.zdrzania.meraj(Usek::Zvuk, || prud.meranie())?;
+        let vlastne = nadvazanie::vlastne(m, b.pred_ramcov);
         // kým zariadenie nehrá, jeho čas nič nehovorí
-        if (1..m.odovzdanych_ramcov).contains(&m.oneskorenie_ramcov) {
-            b.p.meranie_zvuku(m);
+        if (1..vlastne.odovzdanych_ramcov).contains(&vlastne.oneskorenie_ramcov) {
+            b.p.meranie_zvuku(vlastne);
         }
+        if koniec && self.prejdi_na_dalsiu(&m, t)? {
+            return Ok(());
+        }
+        let Some(b) = &mut self.beh else { return Ok(()) };
         if koniec && m.oneskorenie_ramcov == 0 {
             b.zvuk_dohral = true;
             // stopa bez jediného zvuku by obraz nikdy nerozbehla
@@ -728,8 +729,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         let zvuk = b.prud.as_ref().filter(|_| !b.zvuk_dohral).map(|p| {
             if stav.koniec_zvuku && b.blok.is_none() {
                 // zariadenie dohráva posledné rámce
-                let zostava = p.meranie().map_or(0, |m| m.oneskorenie_ramcov);
-                za((i128::from(zostava) * 1_000_000_000 / i128::from(b.frekvencia)) as i64 + 5 * MS)
+                p.meranie().map_or(za(5 * MS), |m| self.cakanie_na_konci(b, &m, t))
             } else if stav.cas_ns.is_none() {
                 Duration::from_millis(5)
             } else {
@@ -775,6 +775,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         if let Some(p) = &mut b.prud {
             let _ = p.pauza(ano);
         }
+        self.pauza_dalsej(ano);
         self.uzavri(t);
     }
 
@@ -785,6 +786,9 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     }
 
     fn posun_na(&mut self, na_ns: i64, t: i64) {
+        if !self.zive.zivo {
+            self.zabudni_dalsiu();
+        }
         let Some(b) = self.beh.as_mut().filter(|_| !self.zive.zivo) else { return };
         let info = b.p.info();
         if info.trvanie_ns.is_none() && self.povod != Povod::Subor {
@@ -813,8 +817,14 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     /// Zisk platí hneď, vyrovnanie a zosilnenie pre zvuk, ktorý sa ešte len dekóduje.
     pub fn nastav_hlasitost(&mut self, h: Hlasitost) {
         self.hlasitost = h;
+        self.hlasitost_dalsej(h.zisk);
+        if let Some(h) = &self.nadvazanie.hudba {
+            h.ovladanie.zosilni(self.hlasitost.zosilnit_db);
+        }
         if let Some(b) = &mut self.beh {
-            h.uprav(&mut b.p, &self.uprava);
+            if self.nadvazanie.hudba.is_none() {
+                h.uprav(&mut b.p, &self.uprava);
+            }
             if let Some(p) = &mut b.prud {
                 let _ = p.hlasitost(h.zisk);
             }
@@ -889,7 +899,8 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         if self.faza == Faza::Skoncene && info.trvanie_ns.is_some() {
             return trvanie;
         }
-        let cas = self.krok.miesto_ns.or(b.p.stav(t).cas_ns).unwrap_or(b.ciel_ns);
+        let znie = b.p.stav(t).cas_ns.map(|c| (c - b.za_hodinami_ns()).max(b.ciel_ns.min(c)));
+        let cas = self.krok.miesto_ns.or(znie).unwrap_or(b.ciel_ns);
         cas.saturating_sub(info.zaciatok_ns.unwrap_or(0)).clamp(0, trvanie)
     }
 
@@ -901,6 +912,10 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
         s.praca = self.zdrzania.praca();
         s.pocty.kreslenie_us = s.praca.kreslenie_ns / 1_000 / self.pocty.zobrazenych.max(1);
         (s.posun_zvuku_ns, s.posun_titulkov_ns) = (self.volby.oneskorenie_obrazu_ns, self.posun_titulkov_ns);
+        if let Some(h) = &self.nadvazanie.hudba {
+            (s.dielo, s.ton_a) = (h.cislo, h.ovladanie.ton_a(h.cislo));
+        }
+        s.ziadost_dalsej = self.nadvazanie.ziadost;
         s.pokus = self.zive.zlyhani + 1;
         s.pozadu_ns = self.zive.zivo.then(|| self.zive.pozadu(t));
         if let Some(b) = &self.beh {
@@ -955,6 +970,52 @@ impl From<ChybaZvuku> for PoruchaZvuku {
 }
 
 impl<D: Dekoder> Beh<D> {
+    /// Dielo na začiatku, zatiaľ bez výstupu zvuku.
+    fn nove(p: Prehravanie, dekoder: Option<D>, upozornenie: Option<String>) -> Self {
+        let zaciatok = p.info().zaciatok_ns.unwrap_or(0);
+        let frekvencia = p.info().zvuk.as_ref().map_or(48_000, |z| z.nastavenie.frekvencia.max(1));
+        Self {
+            p,
+            caka_prvu: dekoder.is_some(),
+            dekoder,
+            snimky: HashMap::new(),
+            casy: HashMap::new(),
+            poslane_ns: None,
+            ponahla: true,
+            ukazana_ns: None,
+            ukazana_o: None,
+            obnovene_ns: None,
+            pred_vyberom_ns: None,
+            perioda_ns: OBNOVA_NS,
+            meska_od: None,
+            trvanie_snimky: None,
+            druhe_pole_ns: None,
+            po_kluc: false,
+            koniec_videa: false,
+            prud: None,
+            frekvencia,
+            blok: None,
+            zapis_od: 0,
+            pred_ramcov: 0,
+            preskocit: None,
+            preskocene: 0,
+            vyprazdnene: false,
+            zvuk_dohral: false,
+            zapisanych: 0,
+            prve_ramce_ns: None,
+            znie: false,
+            prerusil_sa: 0,
+            dopln_o: 0,
+            merat_o: 0,
+            ciel_ns: zaciatok,
+            titulky: None,
+            vopred: None,
+            chyb: 0,
+            upozornenie,
+            kapitoly: Arc::default(),
+        }
+    }
+
     /// Zo siete nič neprichádza a obraz už stojí.
     fn stoji_bez_udajov(&self, t: i64) -> bool {
         self.ukazana_o.is_some_and(|o| t - o > STOJACI_OBRAZ_NS) && self.p.stav(t).caka_na_udaje
@@ -992,6 +1053,8 @@ impl<D: Dekoder> Beh<D> {
         self.po_kluc = false;
         self.koniec_videa = false;
         self.blok = None;
+        (self.zapis_od, self.pred_ramcov) = (0, 0);
+        (self.preskocit, self.vyprazdnene) = (None, false);
         self.zvuk_dohral = false;
         (self.zapisanych, self.prve_ramce_ns, self.znie) = (0, None, false);
         self.dopln_o = 0;

@@ -17,6 +17,7 @@ use crate::dekodovanie::{Dekodovac, Dvojica, Ktorykolvek, Snimky, VlaknoDekodera
 use crate::karta_vie::KartaVie;
 use crate::obnova::Obnovy;
 pub use crate::prehravac::Prikaz;
+use crate::prehravac::nadvazanie::Hudba;
 use crate::prehravac::{Faza, Hlasitost, Povod, Slucka, Stav, TitulkyKZvuku, Zdroj};
 use crate::softver::{SoftverH264, SoftverMpeg2};
 use orchidea_media::prehravanie::VolbyPrehravania;
@@ -58,6 +59,8 @@ pub struct Nastavenie {
     pub na_hdr: NaHdr,
     /// orezávať čierne pruhy, ktoré sú súčasťou obrazu
     pub orezat: bool,
+    /// hudba alebo rádio: vyrovnanie, ladenie a ďalšia skladba bez medzery
+    pub hudba: Option<Hudba>,
 }
 
 /// Bežiaci prehrávač. Keď zanikne, prehrávanie skončí.
@@ -174,6 +177,9 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
     s.nastav_hlasitost(n.hlasitost);
     s.vyber_vystup(n.vystup);
     s.nastav_povod(n.povod);
+    if let Some(h) = n.hudba {
+        s.nastav_hudbu(h);
+    }
     if let Some(vyber) = n.titulky {
         s.nastav_titulky_same(vyber);
     }
@@ -192,16 +198,6 @@ fn over_rytmus(o: &mut Obnovy, teraz: i64) {
         let perioda = i64::from(menovatel) * 1_000_000_000 / i64::from(citatel);
         o.vzorka(perioda, cas::ns_z_pocitadla(i.qpcVBlank.cast_signed()), teraz);
     }
-}
-
-/// Zmenilo sa niečo okrem plynutia času?
-fn ine(a: &Stav, b: &Stav) -> bool {
-    a.faza != b.faza
-        || (a.zvuk, a.video, a.trvanie_ns, a.stopy.len()) != (b.zvuk, b.video, b.trvanie_ns, b.stopy.len())
-        || (a.titulky, a.snimka_ns) != (b.titulky, b.snimka_ns)
-        || (&a.upozornenie, a.pokus) != (&b.upozornenie, b.pokus)
-        // skončený titulok zo zoznamu len zmizne; nové treba poslať stránke
-        || b.texty.iter().any(|t| !a.texty.contains(t))
 }
 
 fn hraj(
@@ -272,6 +268,10 @@ fn hraj(
                 Prikaz::Titulky(i) => s.vyber_titulky(i, t),
                 Prikaz::PosunZvuku(o) => s.posun_zvuku(o, t),
                 Prikaz::PosunTitulkov(o) => s.posun_titulkov(o, t),
+                Prikaz::ZvukHudby(z) => s.nastav_zvuk_hudby(z),
+                Prikaz::Dalsia(n) => s.dalsia(n),
+                Prikaz::DalsiaZnova => s.dalsia_znova(t),
+                Prikaz::BezDalsej => s.bez_dalsej(t),
                 Prikaz::Stav => {}
                 Prikaz::Orezat(ano) => s.platno().nastav_orezanie(ano),
                 Prikaz::ObnovObraz => s.platno().vynut_obnovu(),
@@ -292,7 +292,7 @@ fn hraj(
         if !stav.stopy.is_empty() {
             poloha.store(stav.poloha_ns, Ordering::Relaxed);
         }
-        if oznam || ine(&naposledy, &stav) || stav.faza == Faza::Hra && t >= ohlasit_o {
+        if oznam || stav.ine(&naposledy) || stav.faza == Faza::Hra && t >= ohlasit_o {
             ohlasit_o = t + OHLASIT_NS;
             let mut hlaseny = stav.clone();
             hlaseny.praca.vlakno_ns = cas_vlakna_ns();

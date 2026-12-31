@@ -358,7 +358,7 @@ fn cena_uprav() {
     ] {
         let (o, mut u) = nova(z);
         o.vizualizer(vizualizer);
-        u.replaygain(Some(&rg(-6.0, 0.9, None)).filter(|_| znacka));
+        u.replaygain(znacka.then_some(&rg(-6.0, 0.9, None)));
         hraj(&mut u, &v[..9_600], 0);
         if !ton_a && let Some(f) = &mut u.format {
             f.ton = None;

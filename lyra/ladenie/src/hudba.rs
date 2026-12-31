@@ -54,6 +54,8 @@ const POISTKA_DB_S: f64 = 12.0;
 const TON_S: [f64; 2] = [8.0, 40.0];
 /// S istým výsledkom sa skončí skôr.
 const TON_ISTY_S: f64 = 20.0;
+/// Koľko posledných odhadov sa pamätá; po návrate k hrajúcej skladbe platí jej pôvodný.
+const ODHADOV: usize = 8;
 const PRELINANIE_MS: usize = 40;
 /// Snímok spektra v pamäti: pol sekundy zásobníka, oneskorenie ladenia a rezerva.
 const NAJVIAC_SPEKTIER: usize = 64;
@@ -71,6 +73,46 @@ pub struct Odhad {
     pub lufs: f64,
     /// najvyššia nájdená vzorka, 1,0 = plný rozsah
     pub spicka: f32,
+}
+
+/// Zmeria hlasitosť skladby z niekoľkých krátkych miest.
+#[derive(Debug, Default)]
+pub struct Odhadovac {
+    merac: Option<(RozlozenieKanalov, u32, MeracHlasitosti)>,
+    spicka: f32,
+    striedave: Vec<f32>,
+}
+
+impl Odhadovac {
+    /// Zvuk z iného miesta: s predošlým nesúvisí.
+    pub fn ine_miesto(&mut self) {
+        if let Some((.., m)) = &mut self.merac {
+            m.zabudni_okno();
+        }
+    }
+
+    pub fn pridaj(&mut self, blok: &mut BlokZvuku) {
+        orchidea_media::zvuk::na_plavajuce(blok);
+        let (r, fs) = (blok.rozlozenie, blok.frekvencia);
+        let VzorkyZvuku::F32(v) = &blok.vzorky else { return };
+        if r.0 == 0 || fs < 1000 {
+            return;
+        }
+        if self.merac.as_ref().is_none_or(|m| (m.0, m.1) != (r, fs)) {
+            self.merac = Some((r, fs, MeracHlasitosti::s_vahami(vahy(r), f64::from(fs))));
+        }
+        striedavo(v, blok.kanalov(), &mut self.striedave);
+        self.spicka = self.striedave.iter().fold(self.spicka, |a, x| a.max(x.abs()));
+        if let Some((.., m)) = &mut self.merac {
+            m.pridaj(&self.striedave);
+        }
+    }
+
+    /// `None` = na zmeraných miestach je ticho.
+    pub fn odhad(&self) -> Option<Odhad> {
+        let lufs = self.merac.as_ref()?.2.integrovana()?;
+        Some(Odhad { lufs, spicka: self.spicka })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -135,13 +177,22 @@ impl OvladanieHudby {
     pub fn zacina(&self, cislo: u64, album: bool) {
         let mut s = self.zamok();
         (s.skladba, s.album) = (cislo, album);
-        s.odhady.retain(|o| o.0 >= cislo);
+        let stare = s.odhady.len().saturating_sub(ODHADOV);
+        s.odhady.drain(..stare);
+    }
+
+    pub fn vyrovnava(&self) -> bool {
+        self.vyrovnat.load(Ordering::Relaxed)
     }
 
     pub fn odhad(&self, cislo: u64, o: Odhad) {
         let mut s = self.zamok();
         s.odhady.retain(|x| x.0 != cislo);
         s.odhady.push((cislo, o));
+    }
+
+    pub fn ma_odhad(&self, cislo: u64) -> bool {
+        self.zamok().odhady.iter().any(|o| o.0 == cislo)
     }
 
     /// Tón A nameraný v skladbe (Hz); `None`, kým sa meria alebo sa určiť nedá.
@@ -270,7 +321,7 @@ enum Druh {
 #[derive(Debug)]
 enum Cesta {
     Priamo,
-    Obmedzene(Obmedzovac),
+    Obmedzene(Box<Obmedzovac>),
     Ladene(Box<UpravaLyry>),
 }
 
@@ -278,7 +329,7 @@ impl Cesta {
     fn nova(druh: Druh, kanaly: usize, fs: u32) -> Self {
         match druh {
             Druh::Priamo => Self::Priamo,
-            Druh::Obmedzene => Self::Obmedzene(Obmedzovac::novy(kanaly, f64::from(fs), STROP_DBTP)),
+            Druh::Obmedzene => Self::Obmedzene(Box::new(Obmedzovac::novy(kanaly, f64::from(fs), STROP_DBTP))),
             Druh::Ladene => {
                 Self::Ladene(Box::new(UpravaLyry::nova(VolbyUpravy { preladit_432: true, vyrovnat: false })))
             }
