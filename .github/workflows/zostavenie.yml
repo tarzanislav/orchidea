@@ -646,12 +646,12 @@ jobs:
           foreach ($m in 'KLUCE-ZALOHA', 'KLUCE-OBNOVA') {
             Copy-Item "nastroje/windows/$m.bat" $kluce
             $von = Join-Path $rpi "$m.txt"
-            cmd /c "`"`"$(Join-Path $kluce "$m.bat")`" < nul > `"$von`" 2>&1`""
+            # cesty bez úvodzoviek: skript sa spustí priamo v priečinku KLUCE
+            Start-Process cmd -ArgumentList "/c $m.bat < nul > ..\$m.txt 2>&1" -WorkingDirectory $kluce -Wait -NoNewWindow
             $t = [IO.File]::ReadAllText($von)
             Write-Host $t
             if (-not $t.Contains('disk nie je pripojen')) { throw "$m.bat neprišiel po otázku na disk" }
           }
-          $global:LASTEXITCODE = 0
           $v = Get-Content -Encoding utf8 (Join-Path $kluce 'VEREJNE-KLUCE.TXT')
           if (-not ($v -match '^p384=04[0-9a-f]{192}$') -or -not ($v -match '^slhdsa=[0-9a-f]{64}$')) { throw 'VEREJNE-KLUCE.TXT nemá oba verejné kľúče' }
           # podpis balíka kľúčmi z chráneného súboru
