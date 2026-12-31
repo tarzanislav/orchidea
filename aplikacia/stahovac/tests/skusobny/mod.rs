@@ -71,8 +71,19 @@ pub fn po_castiach(p: &Poziadavka, d: &[u8]) -> Odpoved {
     let (od, po) = r.split_once('-').unwrap();
     let od: usize = od.parse().unwrap();
     let po = po.parse().unwrap_or(d.len() - 1).min(d.len() - 1);
+    usek(d, od, po)
+}
+
+/// Odpoveď s bajtmi `od` až `po` vrátane.
+pub fn usek(d: &[u8], od: usize, po: usize) -> Odpoved {
     Odpoved { stav: 206, telo: d[od..=po].to_vec(), ..Odpoved::default() }
         .s("Content-Range", &format!("bytes {od}-{po}/{}", d.len()))
+}
+
+/// Prvý bajt, ktorý si požiadavka pýta.
+pub fn zaciatok_rozsahu(p: &Poziadavka) -> usize {
+    let r = p.range.as_deref().and_then(|r| r.strip_prefix("bytes="));
+    r.and_then(|r| r.split_once('-')?.0.parse().ok()).unwrap_or(0)
 }
 
 type Obsluha = dyn Fn(&Poziadavka, usize) -> Odpoved + Send + Sync;

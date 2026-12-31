@@ -55,23 +55,24 @@ fn planov(s: &Skuska) -> usize {
 fn subor_bez_zmeny() {
     let s = Skuska::nova("priamo", 30, 5, 60);
     s.k.svet().subor = Some(kinovna::film());
+    // adresa vyprší uprostred filmu, za 30. sekundou
+    s.k.svet().vyprsi_od = Some(12 << 20);
     s.k.svet().udaje.insert("f5".into(), Udaj { miesto_ms: 20_000, ..Default::default() });
     let d = s.h().otvor(r#"{"druh":"kn_film","kluc":"ff5"}"#.into(), &|| true).unwrap();
     assert_eq!((d.nazov.as_str(), d.podnazov.as_deref()), (kinovna::nazov(5).as_str(), Some("1955")));
     assert_eq!((d.od_ms, d.uvod, d.zaver), (20_000, Some((30_000, 90_000)), Some((7_000_000, DLZKA_MS))));
     assert!(d.dalsi.is_none() && d.predosly.is_none());
 
-    // slovenský zvuk, hoci server ponúkol anglický; v súbore sú oba, nový plán netreba
+    // slovenský zvuk, hoci server ponúkol anglický; v súbore sú oba, nový plán netreba (počet je nižšie)
     let mut k = otvor(&d, None);
-    assert_eq!((zvuky(&*k), planov(&s)), (vec![("en".into(), false), ("sk".into(), true)], 1));
+    assert_eq!(zvuky(&*k), [("en".into(), false), ("sk".into(), true)]);
     assert_eq!(k.trvanie_ns().map(|t| t / S), Some(60));
     let titulky = k.stopy().iter().position(|s| s.druh == DruhStopy::Titulky).unwrap();
     assert_eq!((k.stopy()[titulky].jazyk.as_deref(), titulky), (Some("ces"), 3), "titulky mimo súboru");
     citaj(&mut *k, |i, _, b| i == 2 && b[0] == 0x51);
     assert!(!s.k.pocty(0).contains_key("titulky"), "stiahnu sa, až keď ich človek chce");
 
-    // adresa vyprší uprostred filmu: nová príde sama a hrá sa ďalej
-    s.k.svet().podpis_prudu += 1;
+    // druhý plán je nová adresa, ktorá príde sama; film sa číta dopredu na pozadí, preto na poradí nezáleží
     k.posun(48 * S, Posun::Presny).unwrap();
     let (_, cas) = citaj(&mut *k, |i, _, _| i == 0);
     assert!((46 * S..=48 * S).contains(&cas), "{cas}");
