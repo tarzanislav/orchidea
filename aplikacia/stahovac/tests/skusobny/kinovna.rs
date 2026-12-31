@@ -82,6 +82,8 @@ pub struct Svet {
     pub odmieta: Option<u16>,
     /// podpis, ktorý prúdy ešte prijmú; po zmene stará adresa neplatí
     pub podpis_prudu: u32,
+    /// od tohto bajtu súboru adresa prestane platiť (koniec súboru s registrom dá server vždy)
+    pub vyprsi_od: Option<usize>,
     /// čo posiela adresa filmu; bez neho plán povie HLS
     pub subor: Option<&'static [u8]>,
     pub planov: Vec<Json>,
@@ -302,7 +304,21 @@ impl Svet {
         let platny = format!("{PODPIS}-{}", self.podpis_prudu);
         match useky.as_slice() {
             ["stream", _] if sig != Some(&platny) => return bez_tela(403),
-            ["stream", _] => return super::po_castiach(p, self.subor.unwrap()),
+            ["stream", _] => {
+                let d = self.subor.unwrap();
+                let Some(h) = self.vyprsi_od else { return super::po_castiach(p, d) };
+                let od = super::zaciatok_rozsahu(p);
+                if od < h {
+                    // kratší úsek, než si program vypýtal: ďalej sa spýta znova
+                    return super::usek(d, od, h - 1);
+                }
+                if d.len() - od <= 1 << 20 {
+                    return super::po_castiach(p, d);
+                }
+                self.vyprsi_od = None;
+                self.podpis_prudu += 1;
+                return bez_tela(403);
+            }
             ["hls", _] if p.metoda == "DELETE" => return bez_tela(204),
             ["hls", r, "hlavny.m3u8"] => {
                 let telo = vysielanie::hlavny(&format!("/api/v1/hls/{r}"));

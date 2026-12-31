@@ -347,7 +347,8 @@ fn nic_v_priecinku_merani_sa_nemeni() {
     fn odtlacok(p: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
         let mut v = Vec::new();
         for e in std::fs::read_dir(p).unwrap().flatten() {
-            let m = e.metadata().unwrap();
+            // nie `e.metadata()`: Windows v zozname priečinka dáva časy, ktoré obnovuje až neskôr
+            let m = std::fs::metadata(e.path()).unwrap();
             if m.is_dir() {
                 v.extend(odtlacok(&e.path()));
             }
@@ -366,5 +367,8 @@ fn nic_v_priecinku_merani_sa_nemeni() {
     }
     s.ok(r#"{"prikaz":"nepouzivam","c":3}"#);
     s.ok(r#"{"prikaz":"velkost"}"#);
-    assert!(pred == odtlacok(&s.u.merania));
+    let po = odtlacok(&s.u.merania);
+    let ine: Vec<_> =
+        po.iter().filter(|x| !pred.contains(x)).chain(pred.iter().filter(|x| !po.contains(x))).collect();
+    assert!(ine.is_empty(), "{ine:?}");
 }
