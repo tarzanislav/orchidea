@@ -207,6 +207,7 @@ impl Riadenie {
             zaver: None,
             po_konci: None,
             po_chybe: None,
+            hudba: None,
             pozeranie: Pozeranie { co, hlas: hlas.clone(), zrus, titulky: None },
             priprav: None,
         })
@@ -311,6 +312,7 @@ impl Riadenie {
             zaver: None,
             po_konci: None,
             po_chybe: None,
+            hudba: None,
             pozeranie: Pozeranie { co: p.co, hlas: hlas.clone(), zrus, titulky: None },
             priprav: None,
         }

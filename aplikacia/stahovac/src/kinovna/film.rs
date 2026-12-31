@@ -236,6 +236,7 @@ pub(crate) fn dielo(spojka: Spojka, z: Zadanie, p: Popis, hodiny: fn() -> i64) -
         zaver: None,
         po_konci: None,
         po_chybe: None,
+        hudba: None,
         pozeranie: Pozeranie { co, hlas, zrus, titulky: Some(Arc::new(move |stopa| vybrane.titulky(stopa))) },
         priprav: Some(Priprava::nova(move |d, plati| priprav.priprav(d, plati))),
     }
