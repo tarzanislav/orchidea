@@ -105,7 +105,8 @@ impl Volby {
 /// prvom štarte sa opýtať na hlásenia chýb“ – H364: `ano` len zapne otázku na krabičke, súhlas nedáva) a **H370**
 /// `jazyk=`.
 pub fn text_nastavenia(povodny: &str, volby: &Volby) -> String {
-    let mut t: String = povodny
+    // H501: adresu relé dostane až karta pri zápise (z počítača vlastníka) – obraz na rozdávanie ju nenesie
+    let mut t: String = sklenik_karta::bez_rele_hlaseni(povodny)
         .lines()
         .filter(|r| {
             let k = r.trim().split('=').next().unwrap_or("").trim();

@@ -9,12 +9,16 @@
 //! | počítač bez zberača meraní (cudzí) | nový nevznikne – krabička si ho vytvorí sama, keď človek hlásenia zapne |
 //! | iná karta bez kľúča | nič |
 //!
+//! **H501 – hlavná cesta hlásení:** karta pre používateľa dostane aj adresu a tému vlastného relé z `KLUCE\rele.txt`
+//! ([`rele_na_kartu`]), aj do zachovaného `SKLENIK.TXT`. Bez toho súboru sa na karte nič nemení.
+//!
 //! Na počítači je kľúč v `KLUCE\krabicky` vedľa priečinka meraní, z ktorého číta zberač, a v zálohe karty – oboje
 //! chránené Windows ([`sklenik_korene::hlasenia::kluce_pc`]). Kľúč sa nikde nevypíše.
 
+use sklenik_karta::ReleHlaseni;
 use sklenik_korene::hlasenia::KlucKrabicky;
 use sklenik_korene::hlasenia::kluc::{CESTA_NA_KARTE, NAHODA_B, vymaz_text};
-use sklenik_korene::hlasenia::kluce_pc;
+use sklenik_korene::hlasenia::{kluce_pc, rele};
 use std::path::{Path, PathBuf};
 
 /// Kľúč na starej karte.
@@ -106,19 +110,40 @@ pub fn priprav(
     }
 }
 
-/// [`priprav`] pre zápis so zálohou starej karty. `aj_sklenik` – `SKLENIK.TXT` sa vráti zo zálohy, takže o režime
-/// karty rozhoduje on; inak `pouzivatel` z nového nastavenia.
+/// **H501:** relé hlásení pre kartu z `KLUCE\rele.txt` (`na_pc` – [`priecinok_na_pc`]). `Ok(None)` = súbor alebo zberač na
+/// počítači nie je – karta ostane bez zmeny.
+pub fn rele_na_kartu(
+    na_pc: Option<&Path>,
+    nahoda: impl FnOnce() -> Option<[u8; rele::NAHODA_TEMY_B]>,
+) -> Result<Option<ReleHlaseni>, String> {
+    let Some(kluce) = na_pc.and_then(rele::priecinok_klucov) else { return Ok(None) };
+    Ok(rele::nastavenie(kluce, nahoda)?.and_then(|r| ReleHlaseni::nove(r.adresa(), r.tema())))
+}
+
+/// Veta o relé do okna a výstupu (bez adresy); `pouzivatel` – karta bude mať `rezim=pouzivatel`.
+pub fn veta_rele(pouzivatel: bool, rele: &Result<Option<ReleHlaseni>, String>) -> Option<String> {
+    match rele {
+        _ if !pouzivatel => None,
+        Ok(None) => None,
+        Ok(Some(_)) => Some("hlavná cesta hlásení (relé) je na karte nastavená".into()),
+        Err(e) => Some(format!("hlavná cesta hlásení (relé) nie je nastavená – {e}")),
+    }
+}
+
+/// Bude mať karta po zápise `rezim=pouzivatel`? `aj_sklenik` – `SKLENIK.TXT` sa vráti zo zálohy, takže rozhoduje on;
+/// inak `pouzivatel` z nového nastavenia.
+pub fn bude_pouzivatel(zaloha: Option<&crate::zachovaj::Zaloha>, aj_sklenik: bool, pouzivatel: bool) -> bool {
+    let vrateny = zaloha.filter(|_| aj_sklenik).and_then(|z| z.prvy("SKLENIK.TXT"));
+    vrateny.map_or(pouzivatel, |t| sklenik_karta::rezim_pouzivatela_v_texte(&String::from_utf8_lossy(t)))
+}
+
+/// [`priprav`] pre zápis so zálohou starej karty (`pouzivatel` – [`bude_pouzivatel`]).
 pub fn pre_zapis(
     zaloha: Option<&crate::zachovaj::Zaloha>,
-    aj_sklenik: bool,
     pouzivatel: bool,
     na_pc: Option<&Path>,
     nahoda: impl FnOnce() -> Option<[u8; NAHODA_B]>,
 ) -> NaKartu {
-    let vrateny = zaloha.filter(|_| aj_sklenik).and_then(|z| z.prvy("SKLENIK.TXT"));
-    let pouzivatel = vrateny.map_or(pouzivatel, |t| {
-        sklenik_karta::NastavenieZariadenia::z_textu(&String::from_utf8_lossy(t)).0.pouzivatel
-    });
     priprav(pouzivatel, zaloha.map_or(&NaStarejKarte::Nie, |z| &z.kluc), na_pc, nahoda)
 }
 
@@ -143,6 +168,46 @@ mod skusky {
 
     fn nahoda(i: u8) -> [u8; NAHODA_B] {
         std::array::from_fn(|j| (j as u8).wrapping_mul(61).wrapping_add(i) ^ 0x2d)
+    }
+
+    /// **H501:** relé pre kartu z `rele.txt` – bez súboru nič, zlý súbor povie dôvod bez obsahu; vety majú preklad.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn h501_rele_na_kartu() {
+        let d = std::env::temp_dir().join(format!("sadic-h501-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let pc = kluce_pc::priecinok(&d.join("ZBER_MERANI")).unwrap();
+        let kluce = rele::priecinok_klucov(&pc).unwrap();
+        std::fs::create_dir_all(kluce).unwrap();
+        let nahoda = || Some([5u8; rele::NAHODA_TEMY_B]);
+        assert_eq!(rele_na_kartu(None, nahoda), Ok(None));
+        let r = rele_na_kartu(Some(&pc), nahoda);
+        assert!(r == Ok(None) && veta_rele(true, &r).is_none());
+        std::fs::write(kluce.join(rele::SUBOR_RELE), "adresa=https://rele.example.org\n").unwrap();
+        let r = rele_na_kartu(Some(&pc), nahoda);
+        let na_kartu = r.clone().unwrap().unwrap();
+        assert_eq!((na_kartu.adresa(), na_kartu.tema().len()), ("https://rele.example.org", 40));
+        // KORENE a karta majú to isté pravidlo pre adresu
+        for a in [
+            "https://a.b",
+            "https://ntfy.sh",
+            "http://a.b",
+            "https://a.b/",
+            "https://A.b",
+            "https://a.b:1",
+            "",
+        ] {
+            assert_eq!(rele::platna_adresa(a), sklenik_karta::platna_adresa_rele(a), "{a}");
+        }
+        std::fs::write(kluce.join(rele::SUBOR_RELE), "adresa=http://zla.example\n").unwrap();
+        let zle = rele_na_kartu(Some(&pc), nahoda);
+        for r in [&r, &zle] {
+            let v = veta_rele(true, r).unwrap();
+            assert!(!v.contains("example"), "{v}");
+            assert_ne!(crate::texty::preloz(crate::texty::Jazyk::En, &v), v);
+            assert!(veta_rele(false, r).is_none());
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// **H499:** kedy kľúč vznikne, ostane alebo nevznikne; na počítači je skôr ako na karte; veta kľúč neobsahuje.

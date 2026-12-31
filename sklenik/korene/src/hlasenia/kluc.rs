@@ -8,6 +8,7 @@
 //! nevetví ani neindexuje podľa hodnoty a pri zahodení sa prepíšu nulami.
 
 use super::oh2::{self, Chyba, ChybaZostavenia, Sprava, vymaz};
+use super::rele::KlucVolania;
 use super::{hex, je_pseudonym};
 use orchidea_kryptografia::rovnake;
 use orchidea_kryptografia::{Odtlacok, sha2::Sha256};
@@ -149,6 +150,24 @@ impl KlucKrabicky {
         k.map(Some).map_err(|e| e.to_string())
     }
 
+    /// Hodnota `Authorization` pre relé (kľúč krabičky pre relé) – **len na relé, nikdy inam**.
+    pub fn volanie_rele(&self) -> KlucVolania {
+        let mut k = self.kluc_rele();
+        let mut znaky = tajne_do_base64url(&k);
+        vymaz(&mut k);
+        let v = KlucVolania::zo_znakov(&znaky);
+        vymaz(&mut znaky);
+        v
+    }
+
+    /// Odtlačok kľúča krabičky pre relé (SHA-256, šestnástkovo) – netajný, relé ním krabičku spozná.
+    pub fn odtlacok_rele(&self) -> String {
+        let mut k = self.kluc_rele();
+        let o = hex(&Sha256::z(&k));
+        vymaz(&mut k);
+        o
+    }
+
     /// Text súboru s kľúčom (**tajný** – po zápise ho treba vymazať, [`vymaz_text`]).
     pub fn do_textu(&self) -> Vec<u8> {
         let mut jadro = jadro_suboru(&self.pseudonym, &self.k);
@@ -235,6 +254,28 @@ fn tajne_do_hex(k: &[u8; 32]) -> [u8; 64] {
     h
 }
 
+/// Tajných 32 bajtov na base64url bez doplnenia (43 znakov), bez vetvenia a tabuľky podľa hodnoty.
+fn tajne_do_base64url(k: &[u8; 32]) -> [u8; 43] {
+    // rozsahy abecedy A–Z, a–z, 0–9, „-“, „_“ – posuny sa pripočítajú maskou
+    let znak = |v: i32| {
+        let c = v
+            + 65
+            + (((25 - v) >> 31) & 6)
+            + (((51 - v) >> 31) & -75)
+            + (((61 - v) >> 31) & -13)
+            + (((62 - v) >> 31) & 49);
+        c as u8
+    };
+    let mut z = [0u8; 43];
+    for (d, b) in z.chunks_mut(4).zip(k.chunks(3)) {
+        let n = b.iter().enumerate().fold(0i32, |n, (i, x)| n | (i32::from(*x) << (16 - 8 * i)));
+        for (i, c) in d.iter_mut().enumerate() {
+            *c = znak((n >> (18 - 6 * i)) & 63);
+        }
+    }
+    z
+}
+
 /// Späť z 64 malých šestnástkových číslic, bez vetvenia podľa hodnoty (platnosť sa zistí až na konci).
 fn tajne_z_hex(h: &[u8]) -> Option<[u8; 32]> {
     // (hodnota, −1 = platná číslica)
@@ -283,6 +324,23 @@ mod skusky {
         }
         assert_eq!(tajne_z_hex(&[b'0'; 63]), None);
         assert_eq!(tajne_z_hex(&[b'0'; 66]), None);
+    }
+
+    /// **H501:** base64url tajných bajtov bez tabuľky = bežný zápis; `Authorization` a odtlačok pre relé sedia so vzorom
+    /// dohodnutým s relé (verejný skúšobný kľúč).
+    #[test]
+    fn h501_volanie_rele() {
+        for z in 0..=255u8 {
+            let k: [u8; 32] =
+                std::array::from_fn(|i| z.wrapping_mul(7).wrapping_add((i as u8).wrapping_mul(z | 1)));
+            assert_eq!(
+                tajne_do_base64url(&k).to_vec(),
+                orchidea_pomocky::base64::zakoduj_url(&k).into_bytes()
+            );
+        }
+        let vzor = KlucKrabicky { pseudonym: "0123456789abcdef".into(), k: VEREJNY_SKUSOBNY };
+        assert_eq!(vzor.volanie_rele().autorizacia(), "Bearer -34z_SMIqTPgV-mvxe5kLgqALXmXU68Mrpdl0xfjwAo");
+        assert_eq!(vzor.odtlacok_rele(), "697a4e67ab616b800581c5a463b6e1d98042b63ccfcc74f2047f756fe68c0a54");
     }
 
     /// **H499:** súbor kľúča tam a späť; každý zmenený, chýbajúci alebo pridaný bajt = chyba (nikdy iný kľúč).

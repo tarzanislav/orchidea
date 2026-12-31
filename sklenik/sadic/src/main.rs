@@ -978,6 +978,14 @@ mod platforma {
         // H340: obraz u používateľa („Pripraviť obraz pre používateľa“) – `rezim=pouzivatel` ostane aj po zápise
         // (SKLENIK.TXT sa prepíše z nastavenia okna) a kľúč domácnosti pre zberač sa nepridá
         crate::obraz_pouzivatela::prenes_rezim(&mut nastavenie, text_obrazu.as_deref());
+        // H501: relé hlásení z počítača vlastníka (`KLUCE\rele.txt`) – na kartu pre používateľa
+        let kluce_na_pc =
+            crate::kluc_hlaseni::priecinok_na_pc().filter(|_| u.zapisovat && orchidea && !presne);
+        let rele = crate::kluc_hlaseni::rele_na_kartu(kluce_na_pc.as_deref(), || {
+            let mut n = [0u8; sklenik_korene::hlasenia::rele::NAHODA_TEMY_B];
+            windows::nahodne(&mut n).ok().map(|()| n)
+        });
+        nastavenie.hlasenia_rele2 = rele.clone().unwrap_or_default().filter(|_| nastavenie.pouzivatel);
         // H182: obraz so zoznamom 2. oddielu (`zostav-obraz`) – zapíše sa a overí len prvý oddiel so zmazaným záznamom
         // druhého; druhý vytvorí Zapisovač cez celú kartu a súbory doň skopíruje zo súboru obrazu (CRC-32)
         let s_druhym = if orchidea {
@@ -1091,17 +1099,13 @@ mod platforma {
         let aj_sklenik = u.nastavenie.meno.is_none() && u.nastavenie.wifi.is_none();
         // H499: kľúč hlásení krabičky – zo starej karty alebo nový (karta pre používateľa); na počítači je skôr ako na
         // karte. Zápis obrazu (H390) nechá na počítači len obraz – kľúč si vytvorí krabička.
+        let stara = zaloha.as_ref().map(|z| &z.0);
+        let pouzivatel = crate::kluc_hlaseni::bude_pouzivatel(stara, aj_sklenik, nastavenie.pouzivatel);
         let kluc_hlaseni = if u.zapisovat && orchidea && !presne {
-            crate::kluc_hlaseni::pre_zapis(
-                zaloha.as_ref().map(|z| &z.0),
-                aj_sklenik,
-                nastavenie.pouzivatel,
-                crate::kluc_hlaseni::priecinok_na_pc().as_deref(),
-                || {
-                    let mut n = [0u8; sklenik_korene::hlasenia::kluc::NAHODA_B];
-                    windows::nahodne(&mut n).ok().map(|()| n)
-                },
-            )
+            crate::kluc_hlaseni::pre_zapis(stara, pouzivatel, kluce_na_pc.as_deref(), || {
+                let mut n = [0u8; sklenik_korene::hlasenia::kluc::NAHODA_B];
+                windows::nahodne(&mut n).ok().map(|()| n)
+            })
         } else {
             Default::default()
         };
@@ -1235,6 +1239,7 @@ mod platforma {
                     z,
                     aj_sklenik,
                     tokeny.is_none(),
+                    rele.as_ref().ok().and_then(Option::as_ref),
                     oddiely::teraz() as i64,
                 );
                 let _ = p.d.dokonci();
@@ -1289,6 +1294,11 @@ mod platforma {
             Ok(ocakavany.to_string())
         };
         let r = zvysok();
+        if let (Ok(_), Some(v), Ok(mut g)) =
+            (&r, crate::kluc_hlaseni::veta_rele(pouzivatel && u.zapisovat, &rele), KLUC_HLASENI.lock())
+        {
+            *g = Some(g.take().map_or(v.clone(), |k| format!("{k}\n{v}")));
+        }
         // H371: pri chybe zápisu cesta k denníku prípravy a zápisu kľúča (len na tomto PC)
         let r = match r {
             Err(Chyba(k, e)) if u.zapisovat => Err(Chyba(k, s_dennikom(e))),

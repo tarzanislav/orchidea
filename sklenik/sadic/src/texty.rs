@@ -1352,6 +1352,19 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "old card data kept: {n} files ({velkost}), to the 1st partition {prvy} – checked by fingerprint; backup on \
          the PC: {kde}",
     ),
+    // H501: vlastné relé hlásení na karte (`kluc_hlaseni`)
+    (
+        "jadro.rele_hlaseni.je",
+        "hlavní cesta hlášení (relé) je na kartě nastavena",
+        "hlavná cesta hlásení (relé) je na karte nastavená",
+        "the main report route (relay) is set on the card",
+    ),
+    (
+        "jadro.rele_hlaseni.nie_je",
+        "hlavní cesta hlášení (relé) není nastavena – {e}",
+        "hlavná cesta hlásení (relé) nie je nastavená – {e}",
+        "the main report route (relay) is not set – {e}",
+    ),
     // H499: kľúč hlásení krabičky (`kluc_hlaseni`)
     (
         "jadro.kluc_hlaseni.ostal_neulozil",

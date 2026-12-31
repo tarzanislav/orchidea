@@ -568,12 +568,14 @@ pub fn bez_odpovede_tv(z: &Zaloha, nove: &[&str]) -> Vec<(String, Vec<u8>)> {
 
 /// **Krok 4:** `SKLENIK.TXT` (ak `aj_sklenik` – v okne nie je nové meno ani Wi-Fi), `API-TOKENY.TXT` (ak
 /// `aj_tokeny` – nezapisujú sa nové z PC) a **H357** `POLOHA.TXT` (obec kľúča u používateľa – vždy) zo zálohy do koreňa 1. oddielu karty (KORENE `zapis_do_korena` – disk po
-/// sektoroch, kontrola čítaním). Vráti mená vrátených súborov.
+/// sektoroch, kontrola čítaním). `rele` – vlastné relé hlásení do `SKLENIK.TXT` karty pre používateľa (H501). Vráti mená
+/// vrátených súborov.
 pub fn vrat_prvy<D: Read + Write + Seek>(
     disk: &mut D,
     z: &Zaloha,
     aj_sklenik: bool,
     aj_tokeny: bool,
+    rele: Option<&sklenik_karta::ReleHlaseni>,
     unix_s: i64,
 ) -> Result<Vec<&'static str>, String> {
     let zaklad = oddiel::citaj_sektor(disk, 0)
@@ -591,6 +593,12 @@ pub fn vrat_prvy<D: Read + Write + Seek>(
                 _ => true,
             };
         if let (true, Some(b)) = (chce, z.prvy(meno)) {
+            // H501: do zachovaného SKLENIK.TXT karty pre používateľa patrí terajšie relé hlásení z počítača
+            let text = String::from_utf8_lossy(b);
+            let s_rele = rele
+                .filter(|_| meno == "SKLENIK.TXT" && sklenik_karta::rezim_pouzivatela_v_texte(&text))
+                .map(|r| r.do_textu(&text));
+            let b = s_rele.as_deref().map_or(b, str::as_bytes);
             oddiel::zapis_do_korena(disk, zaklad, meno, Some(b), unix_s)
                 .map_err(|e| format!("{meno}: {e}"))?;
             v.push(meno);
@@ -850,7 +858,7 @@ mod skusky {
             assert_eq!(z2.zaciatok, if zalozne { 2_105_344 } else { 8_396_800 });
             // 4. 1. oddiel: SKLENIK.TXT a API-TOKENY.TXT zo starej karty
             assert_eq!(
-                vrat_prvy(&mut f, &zal, true, true, UNIX as i64).unwrap(),
+                vrat_prvy(&mut f, &zal, true, true, None, UNIX as i64).unwrap(),
                 ["SKLENIK.TXT", "API-TOKENY.TXT"]
             );
             assert!(
@@ -964,8 +972,9 @@ mod skusky {
         let zal = nacitaj(&zal.priecinok).unwrap();
         assert!(matches!(&zal.kluc, NaStarejKarte::Je(k) if k.rovnaky(&kluc)));
         let na_pc = k.join("KLUCE");
-        let kluc_na_kartu =
-            crate::kluc_hlaseni::pre_zapis(Some(&zal), true, false, Some(&na_pc), || unreachable!());
+        let kluc_na_kartu = crate::kluc_hlaseni::pre_zapis(Some(&zal), true, Some(&na_pc), || unreachable!());
+        assert!(crate::kluc_hlaseni::bude_pouzivatel(Some(&zal), true, false));
+        assert!(!crate::kluc_hlaseni::bude_pouzivatel(Some(&zal), false, false));
         assert!(kluce_pc::nacitaj(&na_pc, kluc.pseudonym()).unwrap().unwrap().rovnaky(&kluc));
         // 2. nový obraz u používateľa (súhlas nie – predvolené) cez celý kľúč
         let novy =
@@ -987,15 +996,26 @@ mod skusky {
         assert_eq!(v.chyba(), None);
         assert_eq!((v.zachovane, v.dalsie), (Some(Ok(DRUHE.len() + 1)), Some(Ok(1))));
         // 3. 1. oddiel: nové tokeny z okna → API-TOKENY.TXT sa nevráti, obec áno
-        assert_eq!(vrat_prvy(&mut f, &zal, true, false, UNIX as i64).unwrap(), ["SKLENIK.TXT", "POLOHA.TXT"]);
+        assert_eq!(
+            vrat_prvy(&mut f, &zal, true, false, None, UNIX as i64).unwrap(),
+            ["SKLENIK.TXT", "POLOHA.TXT"]
+        );
         // bez nových tokenov všetko
         assert_eq!(
-            vrat_prvy(&mut f, &zal, true, true, UNIX as i64).unwrap(),
+            vrat_prvy(&mut f, &zal, true, true, None, UNIX as i64).unwrap(),
             ["SKLENIK.TXT", "API-TOKENY.TXT", "POLOHA.TXT"]
         );
         let sk = zk::subor_prveho(&mut f, "SKLENIK.TXT").unwrap();
         let (n, _) = sklenik_karta::NastavenieZariadenia::z_textu(&String::from_utf8_lossy(&sk));
         assert!(n.pouzivatel, "rezim=pouzivatel ostal");
+        // H501: relé z počítača sa doplní do zachovaného SKLENIK.TXT, ostatné ostane
+        let r = sklenik_karta::ReleHlaseni::nove("https://rele.example.org", "skusobna_tema-0123456789ABCD")
+            .unwrap();
+        vrat_prvy(&mut f, &zal, true, false, Some(&r), UNIX as i64).unwrap();
+        let s_rele = zk::subor_prveho(&mut f, "SKLENIK.TXT").unwrap();
+        assert!(s_rele.starts_with(sk.trim_ascii_end()));
+        let (m, _) = sklenik_karta::NastavenieZariadenia::z_textu(&String::from_utf8_lossy(&s_rele));
+        assert_eq!(m, sklenik_karta::NastavenieZariadenia { hlasenia_rele2: Some(r), ..n.clone() });
         assert_eq!(n.hlasenia_von, Some(true), "súhlas s hláseniami ostal");
         assert_eq!(zk::subor_prveho(&mut f, "API-TOKENY.TXT").unwrap(), tokeny);
         assert_eq!(zk::subor_prveho(&mut f, "POLOHA.TXT").unwrap(), poloha);
@@ -1117,7 +1137,7 @@ mod skusky {
         assert_eq!(citaj(&mut f, "ORCHIDEA/NASTAVENIA/DOMOV/nastavenia-1"), slot(3, "# x\njazyk=cs\n"));
         assert_eq!(citaj(&mut f, "ORCHIDEA/NASTAVENIA/DOMOV/pocasie-1"), druhe[2].1, "ostatné bajt po bajte");
         // SKLENIK.TXT: `hlasenia_von=ano` ostane – znamená len „pri prvom štarte sa opýtať“
-        vrat_prvy(&mut f, &zal, true, true, UNIX as i64).unwrap();
+        vrat_prvy(&mut f, &zal, true, true, None, UNIX as i64).unwrap();
         let sk = zk::subor_prveho(&mut f, "SKLENIK.TXT").unwrap();
         let (n, _) = sklenik_karta::NastavenieZariadenia::z_textu(&String::from_utf8_lossy(&sk));
         assert_eq!(n.hlasenia_von, Some(true));

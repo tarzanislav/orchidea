@@ -16,6 +16,7 @@
 //! - [`oh2`] – **terajší tvar OH2** (H499): každá krabička má vlastné spoločné tajomstvo s počítačom vlastníka;
 //! - [`kluc`] – kľúč krabičky a jeho súbor na 2. oddiele karty;
 //! - [`kluce_pc`] – chránené kľúče krabičiek na počítači vlastníka (`KLUCE/krabicky/`);
+//! - [`rele`] – hlavná cesta cez vlastné relé (H501), [`surove`] – uloženie správ a ochrana pred zahltením;
 //! - [`pc`] – čítanie prijatých správ na počítači vlastníka;
 //! - [`oh1`] – staré hlásenia OH1: **len čítanie** na počítači, krabička ich už neposiela.
 //!
@@ -29,14 +30,17 @@ pub mod kluce_pc;
 pub mod oh1;
 pub mod oh2;
 pub mod pc;
+pub mod rele;
+pub mod surove;
 
 pub use kluc::KlucKrabicky;
 pub use oh2::{NAJVIAC_SPRAVA_B, NAJVIAC_TEXT_B};
+pub use surove::Ulozene;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::Path;
 
 /// Verejné relé (bez účtu a tokenu).
 pub const RELE: &str = "https://ntfy.sh";
@@ -59,9 +63,11 @@ pub const CITATELNE: &str = "HLASENIA_";
 pub const SPRACOVANE: &str = "_spracovane.txt";
 /// Na serveri: posledná prijatá správa relé (`since=`), v `_externe/` (nesynchronizuje sa).
 pub const POSLEDNA: &str = "_posledna.txt";
+/// Na počítači: posledná prijatá správa z relé, v `_externe/` (nesynchronizuje sa).
+const POSLEDNA_RELE: &str = "_posledna-rele.txt";
 /// Priečinok kľúčov vedľa priečinka meraní na PC (`…\RPI\KLUCE` pri `…\RPI\ZBER_MERANI`).
 pub const PRIECINOK_KLUCOV: &str = "KLUCE";
-/// Server uloží najviac toľko správ za deň (UTC) – ochrana karty pred smetím na verejnej téme.
+/// Kým server nemá zoznam známych krabičiek ([`surove::SUBOR_ZNAMYCH`]), uloží najviac toľko správ za deň (UTC).
 pub const SERVER_NAJVIAC_DEN: usize = 200;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -556,75 +562,22 @@ pub fn z_riadku_suroveho(r: &str) -> Option<Prijata> {
     platne_id(id).then(|| Prijata { id: id.to_string(), cas, sprava: sprava.to_string() })
 }
 
-fn cesta_v(koren: &Path, rel: &str) -> PathBuf {
-    rel.split('/').fold(koren.to_path_buf(), |p, k| p.join(k))
-}
-
-/// Výsledok uloženia na serveri.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Ulozene {
-    pub nove: usize,
-    pub duplicitne: usize,
-    /// nemajú tvar správy hlásení (smeti na verejnej téme) – neuložia sa
-    pub smeti: usize,
-    /// nad denným limitom [`SERVER_NAJVIAC_DEN`] – neuložia sa
-    pub nad_limit: usize,
-}
-
-/// Koľko správ dňa `d` (UTC) je už uložených (všetky pseudonymy) a ich id.
-fn ulozene_dna(koren: &Path, d: &str) -> (usize, std::collections::BTreeSet<String>) {
-    let mut n = 0;
-    let mut ids = std::collections::BTreeSet::new();
-    let mesiac = koren.join(EXTERNE).join(&d[..7]);
-    for e in fs::read_dir(&mesiac).into_iter().flatten().flatten() {
-        let Ok(t) = fs::read_to_string(e.path().join(format!("{SUROVE}{d}.txt"))) else { continue };
-        for r in t.lines() {
-            if let Some(p) = z_riadku_suroveho(r) {
-                n += 1;
-                ids.insert(p.id);
-            }
-        }
-    }
-    (n, ids)
-}
-
-/// **Server zberača:** uloží prijaté správy **zašifrované** (nič nedešifruje) do
-/// `MERANIA/_externe/RRRR-MM/<pseudonym>/SIFRA_RRRR-MM-DD.txt` (len pripisuje, nič nemaže). Správy bez tvaru
-/// hlásení sa zahodia; najviac [`SERVER_NAJVIAC_DEN`] za deň; rovnaké id sa neuloží dvakrát.
+/// **Server zberača:** uloží správy zo záložnej cesty **zašifrované** (nič nedešifruje) do
+/// `MERANIA/_externe/RRRR-MM/<pseudonym>/SIFRA_RRRR-MM-DD.txt` so stropmi proti zahlteniu ([`surove`]).
 pub fn uloz_na_serveri(koren: &Path, prijate: &[Prijata]) -> io::Result<Ulozene> {
-    let mut u = Ulozene::default();
-    let mut dni: BTreeMap<String, (usize, std::collections::BTreeSet<String>)> = BTreeMap::new();
-    for p in prijate {
-        let Some((pseudonym, _)) = tvar_spravy(&p.sprava) else {
-            u.smeti += 1;
-            continue;
-        };
-        let d = datum(p.cas);
-        let (n, ids) = dni.entry(d.clone()).or_insert_with(|| ulozene_dna(koren, &d));
-        if ids.contains(&p.id) {
-            u.duplicitne += 1;
-            continue;
-        }
-        if *n >= SERVER_NAJVIAC_DEN {
-            u.nad_limit += 1;
-            continue;
-        }
-        let cesta = cesta_v(koren, &cesta_surovych(p.cas, pseudonym));
-        if let Some(d) = cesta.parent() {
-            fs::create_dir_all(d)?;
-        }
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(&cesta)?;
-        f.write_all(riadok_surovy(p).as_bytes())?;
-        f.sync_all()?;
-        *n += 1;
-        ids.insert(p.id.clone());
-        u.nove += 1;
-    }
-    Ok(u)
+    surove::uloz(koren, prijate, surove::Cesta::Zaloha, &surove::znami(koren))
 }
 
-fn posledne_vsetky(koren: &Path) -> BTreeMap<String, String> {
-    fs::read_to_string(koren.join(EXTERNE).join(POSLEDNA))
+/// Súbor posledných id cesty – relé a záložná cesta majú každé svoj.
+fn subor_poslednych(cesta: surove::Cesta) -> &'static str {
+    match cesta {
+        surove::Cesta::Zaloha => POSLEDNA,
+        surove::Cesta::Rele => POSLEDNA_RELE,
+    }
+}
+
+fn posledne_vsetky(koren: &Path, cesta: surove::Cesta) -> BTreeMap<String, String> {
+    fs::read_to_string(koren.join(EXTERNE).join(subor_poslednych(cesta)))
         .unwrap_or_default()
         .lines()
         .filter_map(|r| {
@@ -634,17 +587,17 @@ fn posledne_vsetky(koren: &Path) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Posledné prijaté id témy (server – `since=`).
-pub fn posledne_id(koren: &Path, tema: &str) -> Option<String> {
-    posledne_vsetky(koren).remove(tema)
+/// Posledné prijaté id témy (`since=`).
+pub fn posledne_id(koren: &Path, cesta: surove::Cesta, tema: &str) -> Option<String> {
+    posledne_vsetky(koren, cesta).remove(tema)
 }
 
 /// Zapíše posledné prijaté id témy (prepíše malý súbor stavu servera – nie meranie; nesynchronizuje sa).
-pub fn uloz_posledne_id(koren: &Path, tema: &str, id: &str) -> io::Result<()> {
+pub fn uloz_posledne_id(koren: &Path, cesta: surove::Cesta, tema: &str, id: &str) -> io::Result<()> {
     if !platne_id(id) || !platna_tema(tema) {
         return Ok(());
     }
-    let mut v = posledne_vsetky(koren);
+    let mut v = posledne_vsetky(koren, cesta);
     v.insert(tema.to_string(), id.to_string());
     let d = koren.join(EXTERNE);
     fs::create_dir_all(&d)?;
@@ -652,7 +605,7 @@ pub fn uloz_posledne_id(koren: &Path, tema: &str, id: &str) -> io::Result<()> {
     for (k, i) in &v {
         t.push_str(&format!("{k} {i}\n"));
     }
-    fs::write(d.join(POSLEDNA), t)
+    fs::write(d.join(subor_poslednych(cesta)), t)
 }
 
 /// Súbor tém v koreni priečinka meraní (PC ho tam položí, synchronizácia ho prenesie na server): riadky
@@ -694,6 +647,11 @@ pub fn cas_utc(cas: u64) -> String {
 #[cfg(test)]
 mod skusky {
     use super::*;
+    use std::path::PathBuf;
+
+    fn cesta_v(koren: &Path, rel: &str) -> PathBuf {
+        rel.split('/').fold(koren.to_path_buf(), |p, k| p.join(k))
+    }
 
     const P: &str = "0123456789abcdef";
 
@@ -919,13 +877,13 @@ mod skusky {
         // ďalší deň má vlastný limit
         assert_eq!(uloz_na_serveri(&k, &[p("c1", cas + 86_400, s(8))]).unwrap().nove, 1);
         // posledné id (pre každú tému)
-        assert_eq!(posledne_id(&k, TEMA), None);
-        uloz_posledne_id(&k, TEMA, "c1").unwrap();
+        assert_eq!(posledne_id(&k, surove::Cesta::Zaloha, TEMA), None);
+        uloz_posledne_id(&k, surove::Cesta::Zaloha, TEMA, "c1").unwrap();
         let ina = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        uloz_posledne_id(&k, ina, "d2").unwrap();
-        uloz_posledne_id(&k, TEMA, "c2").unwrap();
-        assert_eq!(posledne_id(&k, TEMA).as_deref(), Some("c2"));
-        assert_eq!(posledne_id(&k, ina).as_deref(), Some("d2"));
+        uloz_posledne_id(&k, surove::Cesta::Zaloha, ina, "d2").unwrap();
+        uloz_posledne_id(&k, surove::Cesta::Zaloha, TEMA, "c2").unwrap();
+        assert_eq!(posledne_id(&k, surove::Cesta::Zaloha, TEMA).as_deref(), Some("c2"));
+        assert_eq!(posledne_id(&k, surove::Cesta::Zaloha, ina).as_deref(), Some("d2"));
         // témy servera
         assert_eq!(temy(None), vec![(RELE.to_string(), TEMA.to_string())]);
         let t =

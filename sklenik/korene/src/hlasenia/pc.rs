@@ -1,5 +1,7 @@
 //! Čítanie hlásení na počítači vlastníka: surové súbory `SIFRA_…` → čitateľné `HLASENIA_…` vedľa nich.
 //!
+//! - Správy prichádzajú dvoma cestami (H501): `SIFRA_…` zo záložnej cez server, `RELE_…` z relé. Tá istá správa z oboch
+//!   je jedna; poradie čísel sa sleduje pre každú cestu zvlášť (jedna cesta smie druhú predbehnúť).
 //! - **OH2** (H499): kľúč podľa pseudonymu krabičky. Keď kľúč na počítači ešte nie je, surová správa ostane a prečíta
 //!   sa po jeho prevzatí. Rovnaká značka = tá istá správa poslaná znova – ticho sa vynechá. Nižšie číslo s inou
 //!   značkou sa uloží s poznámkou. Zlá značka = zahodiť a počítať.
@@ -8,15 +10,14 @@
 //! Nič sa nemaže, len pripisuje. Kde čítanie skončilo, je v [`SPRACOVANE`] (pre každý tvar zvlášť).
 
 use super::kluc::KlucKrabicky;
-use super::{
-    CITATELNE, EXTERNE, Prijata, SPRACOVANE, SUROVE, cas_utc, je_pseudonym, oh1, oh2, z_riadku_suroveho,
-};
+use super::surove::Cesta;
+use super::{CITATELNE, EXTERNE, Prijata, SPRACOVANE, cas_utc, je_pseudonym, oh1, oh2, z_riadku_suroveho};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-/// Prijaté správy OH2 krabičky – `_externe/_prijate_<pseudonym>.txt`, riadok `<počítadlo> <značka>` (len na počítači,
+/// Prijaté správy OH2 krabičky – `_externe/_prijate_<pseudonym>.txt`, riadok `<počítadlo> <značka> <cesta>` (len na počítači,
 /// nesynchronizuje sa).
 const PRIJATE: &str = "_prijate_";
 /// V [`SPRACOVANE`] majú správy OH2 pred menom súboru túto značku (samotné meno = staré OH1).
@@ -59,10 +60,14 @@ pub struct VysledokPc {
 #[derive(Default)]
 struct PrijateKrabicky {
     znacky: BTreeSet<String>,
-    najvyssie: u64,
+    /// najvyššie číslo z každej cesty
+    najvyssie: BTreeMap<Cesta, u64>,
     /// riadky na pripísanie
     nove: String,
 }
+
+/// Slovo cesty v súbore prijatých.
+const SLOVO_RELE: &str = "rele";
 
 enum Zaradenie {
     Nova,
@@ -74,25 +79,31 @@ impl PrijateKrabicky {
     fn nacitaj(ext: &Path, pseudonym: &str) -> PrijateKrabicky {
         let mut v = PrijateKrabicky::default();
         for r in fs::read_to_string(cesta_prijatych(ext, pseudonym)).unwrap_or_default().lines() {
-            if let Some((p, z)) = r.split_once(' ')
-                && let Ok(p) = p.parse::<u64>()
-            {
-                v.najvyssie = v.najvyssie.max(p);
+            let mut c = r.split(' ');
+            if let (Some(Ok(p)), Some(z)) = (c.next().map(str::parse::<u64>), c.next()) {
+                let cesta = if c.next() == Some(SLOVO_RELE) { Cesta::Rele } else { Cesta::Zaloha };
+                v.zdvihni(cesta, p);
                 v.znacky.insert(z.to_string());
             }
         }
         v
     }
 
-    fn zarad(&mut self, s: &oh2::Sprava) -> Zaradenie {
+    fn zdvihni(&mut self, cesta: Cesta, cislo: u64) {
+        let n = self.najvyssie.entry(cesta).or_default();
+        *n = cislo.max(*n);
+    }
+
+    fn zarad(&mut self, s: &oh2::Sprava, cesta: Cesta) -> Zaradenie {
         let z = super::hex(&s.znacka);
         if self.znacky.contains(&z) {
             return Zaradenie::Opakovana;
         }
-        let nizsie = !self.znacky.is_empty() && s.pocitadlo <= self.najvyssie;
-        self.nove.push_str(&format!("{} {z}\n", s.pocitadlo));
+        let nizsie = self.najvyssie.get(&cesta).is_some_and(|n| s.pocitadlo <= *n);
+        let slovo = if cesta == Cesta::Rele { SLOVO_RELE } else { "zaloha" };
+        self.nove.push_str(&format!("{} {z} {slovo}\n", s.pocitadlo));
         self.znacky.insert(z);
-        self.najvyssie = self.najvyssie.max(s.pocitadlo);
+        self.zdvihni(cesta, s.pocitadlo);
         if nizsie { Zaradenie::NizsieCislo } else { Zaradenie::Nova }
     }
 
@@ -142,14 +153,20 @@ fn podpriecinky(d: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// Mená surových súborov priečinka v poradí dní.
+/// Cesta a deň z mena surového súboru.
+fn cesta_a_den(meno: &str) -> Option<(Cesta, &str)> {
+    let den = meno.strip_suffix(".txt")?;
+    [Cesta::Zaloha, Cesta::Rele].into_iter().find_map(|c| Some((c, den.strip_prefix(c.predpona())?)))
+}
+
+/// Mená surových súborov priečinka (každá cesta v poradí dní).
 fn surove_subory(d: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(d)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with(SUROVE) && n.ends_with(".txt"))
+        .filter(|n| cesta_a_den(n).is_some())
         .collect();
     v.sort();
     v
@@ -234,7 +251,7 @@ impl Citanie<'_> {
         &mut self,
         k: &KlucKrabicky,
         prijate: &mut PrijateKrabicky,
-        den: &str,
+        (cesta, den): (Cesta, &str),
         b: &[u8],
     ) -> io::Result<()> {
         let mut citatelne = String::new();
@@ -250,7 +267,7 @@ impl Citanie<'_> {
                 self.v.smeti += 1;
                 continue;
             };
-            let poznamka = match prijate.zarad(&s) {
+            let poznamka = match prijate.zarad(&s, cesta) {
                 Zaradenie::Opakovana => {
                     self.v.opakovane += 1;
                     continue;
@@ -292,7 +309,7 @@ fn citaj_krabicku(ext: &Path, d: &Path, kluce: &Kluce<'_>, v: &mut VysledokPc) -
     let mut kluc: Option<Option<(KlucKrabicky, PrijateKrabicky)>> = None;
     for meno in surove_subory(d) {
         let cesta = d.join(&meno);
-        let den = meno.trim_start_matches(SUROVE).trim_end_matches(".txt").to_string();
+        let Some((druh, den)) = cesta_a_den(&meno) else { continue };
         let mut c = Citanie { ext, d, pseudonym, v: &mut *v };
         // staré OH1
         let od = spracovane.get(&meno).copied().unwrap_or(0);
@@ -302,7 +319,7 @@ fn citaj_krabicku(ext: &Path, d: &Path, kluce: &Kluce<'_>, v: &mut VysledokPc) -
         match &kluce.stary {
             _ if b.is_empty() => {}
             Some(t) => {
-                c.stare(t, &den, &b)?;
+                c.stare(t, den, &b)?;
                 spracovane.insert(meno.clone(), od + b.len() as u64);
             }
             None if ma_stare() => c.v.stare_cakaju = true,
@@ -327,7 +344,7 @@ fn citaj_krabicku(ext: &Path, d: &Path, kluce: &Kluce<'_>, v: &mut VysledokPc) -
         });
         if let Some((k, prijate)) = k {
             let b = cele_riadky(&cesta, od, u64::MAX)?;
-            c.nove(k, prijate, &den, &b)?;
+            c.nove(k, prijate, (druh, den), &b)?;
             spracovane.insert(meno2, od + b.len() as u64);
         } else if prva_oh2(&prvy) == Some(0) {
             c.v.bez_kluca.insert(pseudonym.to_string());
@@ -481,8 +498,20 @@ mod skusky {
         );
         assert!(!d.join("HLASENIA_2026-12-23.txt").exists(), "len zopakovaná správa – nič čitateľné");
         assert_eq!(citaj(&znamy), VysledokPc::default());
+        // H501: tá istá správa z relé je opakovaná; relé smie záložnú cestu predbehnúť bez poznámky
+        let cez_rele = |v: &[Prijata]| {
+            super::super::surove::uloz(&k, v, Cesta::Rele, &BTreeSet::from([p.clone()])).unwrap();
+            citaj(&znamy)
+        };
+        let r = cez_rele(&[prijata("b1", &s(12, TEXT)), prijata("r2", &s(20, TEXT))]);
+        assert_eq!((pocty(&r), r.nizsie.len()), ((1, 0, 0, 1), 0), "{r:?}");
+        uloz_na_serveri(&k, &[prijata("b8", &s(15, TEXT)), prijata("b9", &s(20, TEXT))]).unwrap();
+        let r = citaj(&znamy);
+        assert_eq!((pocty(&r), r.nizsie.len()), ((1, 0, 0, 1), 0), "{r:?}");
+        let r = cez_rele(&[prijata("r3", &s(14, TEXT))]);
+        assert_eq!((r.nove, r.nizsie.len()), (1, 1), "na tej istej ceste nižšie číslo poznámku má");
         // surové ostali celé
-        assert_eq!(fs::read_to_string(d.join("SIFRA_2026-12-22.txt")).unwrap().lines().count(), 6);
+        assert_eq!(fs::read_to_string(d.join("SIFRA_2026-12-22.txt")).unwrap().lines().count(), 8);
         let _ = fs::remove_dir_all(&k);
     }
 }
