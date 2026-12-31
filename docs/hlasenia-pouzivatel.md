@@ -222,7 +222,7 @@ bieleho zoznamu a v medziach, len novšie ako uložené** – aj keď stav nenes
    hlasenia_suhrn_dni=3
    hlasenia_kriticke_najviac_den=6
    ```
-2. `orchidea-zberac --kanal-nastavenia <cesta k kanal-pouzivatel-tajny.txt> nastavenia.txt <výstupný priečinok> [stabilny|skuska]`
+2. `orchidea-zberac --kanal-nastavenia <priečinok KLUCE> nastavenia.txt <výstupný priečinok> [stabilny|skuska]`
    – keď vo výstupe už je `stav-pouzivatel.txt` (z `--kanal-vydanie`), balík ostane a nahradia sa len nastavenia;
    inak vznikne stav len s nastaveniami. Nástroj overí medze a podpis (verejným kľúčom v programe).
 3. Do vydania `pouzivatel-stabilne` (alebo `pouzivatel-skuska`) nahraj `stav-pouzivatel.txt` a

@@ -2989,7 +2989,9 @@ mod skusky {
         let stav = citaj_stav(&koren).unwrap();
         assert!(stav.zlyhane.iter().any(|z| z == "bbb2222"));
         // posudok kanála s verziami zo stavu karty: zlyhaná sa ani nesťahuje
-        let (t, v) = sklenik_korene::kanal::par_klucov(&[9; 40]);
+        use sklenik_korene::kanal::{Krabicka, TajneKluce, VerejneKluce};
+        let t = TajneKluce::z_nahody(&[9; orchidea_kryptografia::dvojpodpis::NAHODA_KLUCOV_B]);
+        let (p384, slhdsa) = t.verejne();
         let b = Balik {
             druh: "klic".into(),
             arch: arch().into(),
@@ -2998,15 +3000,12 @@ mod skusky {
             subory: vec![balik::Subor { cesta: "init".into(), velkost: 1, odtlacok: balik::odtlacok(b"K") }],
         };
         let text = sklenik_korene::kanal::stav_z_popisu(&b);
-        let p = sklenik_korene::kanal::podpis(&t, text.as_bytes()).unwrap();
+        let p = sklenik_korene::kanal::podpis(&t, text.as_bytes(), &[0; 16]).unwrap();
         let r = sklenik_korene::kanal::posud(
             text.as_bytes(),
             Some(&p),
-            &v,
-            arch(),
-            "aaa1111",
-            1000,
-            &stav.zlyhane,
+            &VerejneKluce { p384: &p384, slhdsa: &slhdsa },
+            &Krabicka { arch: arch(), verzia: "aaa1111", cas: 1000, najvyssi_cas: 0, zlyhane: &stav.zlyhane },
         );
         assert!(matches!(r, sklenik_korene::kanal::Posudok::Nic(_)), "{r:?}");
         let _ = fs::remove_dir_all(&koren);

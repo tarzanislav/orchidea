@@ -1,10 +1,10 @@
-//! Dohoda o kľúči ECDH na krivke **P-384** (secp384r1, skupina 0x0018 v TLS) v konštantnom čase.
+//! Dohoda o kľúči ECDH a podpis ECDSA na krivke **P-384** (secp384r1, skupina 0x0018 v TLS) v konštantnom čase.
 //!
 //! Podľa **FIPS 186-5** (A.2.1 tvorba páru kľúčov s dodatočnými náhodnými bitmi), **NIST SP 800-186** (3.2.1.4
 //! parametre P-384 – reťazce zdieľa modul [`crate::ec`]), **SEC 1 v2** (2.3.3 bod na bajty, 3.2.2.1 kontrola
 //! verejného kľúča, 3.3.1 primitívum ECDH), **NIST SP 800-56A rev3** (5.6.2.3.4 čiastočná kontrola verejného kľúča,
 //! 5.7.1.2 primitívum ECC CDH), **RFC 8446** (4.2.8.2 tvar kľúča, 7.4.2 spoločné tajomstvo = súradnica x) a **RFC
-//! 8422** (5.10 ECDHE v TLS 1.2 – tiež len súradnica x).
+//! 8422** (5.10 ECDHE v TLS 1.2 – tiež len súradnica x). Podpis: **FIPS 186-5** (6.4.1) a **RFC 6979** (3.2).
 //!
 //! Postup je rovnaký ako v module [`crate::p256`] (preskúmaný vzor), len prvok telesa má šesť slov:
 //!
@@ -38,25 +38,34 @@ const N: [u64; L] = z_hex(ec::P384.n);
 /// −p⁻¹ mod 2⁶⁴ pre redukciu CIOS. Najnižšie slovo p je 2³² − 1 (nie 2⁶⁴ − 1 ako pri P-256), preto to nie je 1:
 /// p⁻¹ mod 2⁶⁴ Newtonovou iteráciou x ← x·(2 − p₀·x) (každý krok zdvojnásobí počet správnych bitov: 1 → 64 za
 /// 6 krokov), potom opačné číslo. Vyjde 2³² + 1, lebo (2³² − 1)(2³² + 1) = 2⁶⁴ − 1 ≡ −1 (overuje skúška).
-const P_INV: u64 = {
+const P_INV: u64 = minus_inverzia(P[0]);
+/// −n⁻¹ mod 2⁶⁴ (podpis – počítanie modulo rád)
+const N_INV: u64 = minus_inverzia(N[0]);
+/// R² mod p = 2⁷⁶⁸ mod p (prevod do Montgomeryho tvaru) – 768 zdvojnásobení jednotky
+const R2: Prvok = r2(&P);
+/// R² mod n
+const R2_N: [u64; L] = r2(&N);
+
+const fn minus_inverzia(m0: u64) -> u64 {
     let mut x: u64 = 1;
     let mut i = 0;
     while i < 6 {
-        x = x.wrapping_mul(2u64.wrapping_sub(P[0].wrapping_mul(x)));
+        x = x.wrapping_mul(2u64.wrapping_sub(m0.wrapping_mul(x)));
         i += 1;
     }
     x.wrapping_neg()
-};
-/// R² mod p = 2⁷⁶⁸ mod p (prevod do Montgomeryho tvaru) – 768 zdvojnásobení jednotky
-const R2: Prvok = {
+}
+
+const fn r2(m: &[u64; L]) -> [u64; L] {
     let mut x = [1, 0, 0, 0, 0, 0];
     let mut i = 0;
     while i < 768 {
-        x = pricitaj(&x, &x);
+        x = pricitaj_mod(&x, &x, m);
         i += 1;
     }
     x
-};
+}
+
 const JEDNA: Prvok = do_tvaru(&[1, 0, 0, 0, 0, 0]);
 const B: Prvok = do_tvaru(&z_hex(ec::P384.b));
 const G: Bod = Bod { x: do_tvaru(&z_hex(ec::P384.gx)), y: do_tvaru(&z_hex(ec::P384.gy)), z: JEDNA };
@@ -135,17 +144,22 @@ const fn odcitaj_slova(a: &[u64; L], b: &[u64; L]) -> ([u64; L], u64) {
     (r, v)
 }
 
-/// Hodnota prenos·2³⁸⁴ + x, ktorá je < 2p → hodnota mod p: odčíta p maskou, ak hodnota ≥ p.
-const fn zmensi(x: &[u64; L], prenos: u64) -> Prvok {
-    let (d, vypozicka) = odcitaj_slova(x, &P);
-    // rozdiel platí, ak hodnota prekročila 2³⁸⁴ (> p) alebo odčítanie p nepotrebovalo výpožičku
+/// Hodnota prenos·2³⁸⁴ + x, ktorá je < 2m → hodnota mod m: odčíta m maskou, ak hodnota ≥ m.
+const fn zmensi(x: &[u64; L], prenos: u64, m: &[u64; L]) -> [u64; L] {
+    let (d, vypozicka) = odcitaj_slova(x, m);
+    // rozdiel platí, ak hodnota prekročila 2³⁸⁴ (> m) alebo odčítanie m nepotrebovalo výpožičku
     vyber(maska(prenos | (vypozicka ^ 1)), &d, x)
+}
+
+/// (a + b) mod m pre a, b < m
+const fn pricitaj_mod(a: &[u64; L], b: &[u64; L], m: &[u64; L]) -> [u64; L] {
+    let (s, c) = scitaj_slova(a, b);
+    zmensi(&s, c, m)
 }
 
 /// (a + b) mod p
 const fn pricitaj(a: &Prvok, b: &Prvok) -> Prvok {
-    let (s, c) = scitaj_slova(a, b);
-    zmensi(&s, c)
+    pricitaj_mod(a, b, &P)
 }
 
 /// (a − b) mod p – pri výpožičke pripočíta p (maskou).
@@ -161,10 +175,16 @@ const fn odcitaj(a: &Prvok, b: &Prvok) -> Prvok {
     scitaj_slova(&d, &pm).0
 }
 
-/// Montgomeryho súčin a·b·R⁻¹ mod p – postup CIOS (Koç, Acar, Kaliski: *Analyzing and comparing Montgomery
-/// multiplication algorithms*, IEEE Micro 1996). Násobok redukcie m = t₀·(−p⁻¹) mod 2⁶⁴ ([`P_INV`]) vynuluje
-/// najnižšie slovo t + m·p. Pre a, b < p je medzivýsledok < 2p a jedno podmienené odčítanie stačí.
+/// Montgomeryho súčin a·b·R⁻¹ mod p.
 const fn nasob(a: &Prvok, b: &Prvok) -> Prvok {
+    nasob_mod(a, b, &P, P_INV)
+}
+
+/// Montgomeryho súčin a·b·R⁻¹ modulo `modul` (p alebo n) – postup CIOS (Koç, Acar, Kaliski: *Analyzing and comparing
+/// Montgomery multiplication algorithms*, IEEE Micro 1996). Násobok redukcie m = t₀·(−p⁻¹) mod 2⁶⁴ (`inv`: [`P_INV`],
+/// [`N_INV`]) vynuluje najnižšie slovo t + m·p. Pre a, b < p je medzivýsledok < 2p a jedno podmienené odčítanie stačí.
+#[inline(always)]
+const fn nasob_mod(a: &[u64; L], b: &[u64; L], modul: &[u64; L], inv: u64) -> [u64; L] {
     let mut t = [0u64; L + 2];
     let mut i = 0;
     while i < L {
@@ -181,12 +201,12 @@ const fn nasob(a: &Prvok, b: &Prvok) -> Prvok {
         t[L] = v as u64;
         t[L + 1] = (v >> 64) as u64;
         // t = (t + m·p) / 2⁶⁴, m = t₀·(−p⁻¹) mod 2⁶⁴
-        let m = t[0].wrapping_mul(P_INV) as u128;
-        let v = t[0] as u128 + m * (P[0] as u128);
+        let m = t[0].wrapping_mul(inv) as u128;
+        let v = t[0] as u128 + m * (modul[0] as u128);
         let mut c = (v >> 64) as u64;
         let mut j = 1;
         while j < L {
-            let v = t[j] as u128 + m * (P[j] as u128) + c as u128;
+            let v = t[j] as u128 + m * (modul[j] as u128) + c as u128;
             t[j - 1] = v as u64;
             c = (v >> 64) as u64;
             j += 1;
@@ -196,7 +216,7 @@ const fn nasob(a: &Prvok, b: &Prvok) -> Prvok {
         t[L] = t[L + 1] + (v >> 64) as u64;
         i += 1;
     }
-    zmensi(&[t[0], t[1], t[2], t[3], t[4], t[5]], t[L])
+    zmensi(&[t[0], t[1], t[2], t[3], t[4], t[5]], t[L], modul)
 }
 
 /// Bežné číslo (< p) → Montgomeryho tvar.
@@ -212,14 +232,19 @@ const fn z_tvaru(a: &Prvok) -> [u64; L] {
 /// a⁻¹ = a^(p−2) (malá Fermatova veta). Exponent je verejná konštanta – poradie operácií nezávisí od a. Inverzia
 /// nuly je nula.
 fn inverzia(a: &Prvok) -> Prvok {
-    // najnižšie slovo p je 2³² − 1 ≥ 2 – odčítanie bez výpožičky
-    let e = [P[0] - 2, P[1], P[2], P[3], P[4], P[5]];
-    let mut r = JEDNA;
+    inverzia_mod(a, &JEDNA, &P, P_INV)
+}
+
+/// a^(m−2) v Montgomeryho tvare modulo prvočíslo m (p alebo n – verejný exponent); `jedna` = R mod m.
+fn inverzia_mod(a: &[u64; L], jedna: &[u64; L], m: &[u64; L], inv: u64) -> [u64; L] {
+    // najnižšie slovo p aj n je ≥ 2 – odčítanie bez výpožičky
+    let e = [m[0] - 2, m[1], m[2], m[3], m[4], m[5]];
+    let mut r = *jedna;
     for i in (0..384).rev() {
-        r = nasob(&r, &r);
+        r = nasob_mod(&r, &r, m, inv);
         // vetvenie podľa bitu verejného exponentu, nie podľa a
         if (e[i / 64] >> (i % 64)) & 1 == 1 {
-            r = nasob(&r, a);
+            r = nasob_mod(&r, a, m, inv);
         }
     }
     r
@@ -430,6 +455,67 @@ pub fn spolocne_tajomstvo(tajny: &[u8; 48], verejny: &[u8]) -> Option<[u8; 48]> 
     }
     let zi = inverzia(&v.z);
     Some(bajty_zo_slov(&z_tvaru(&nasob(&v.x, &zi))))
+}
+
+/// **Podpis ECDSA na P-384 so SHA-384** (FIPS 186-5, 6.4.1) s **deterministickým k podľa RFC 6979** (3.2,
+/// HMAC-SHA-384). `odtlacok` = SHA-384 správy. Vráti r ‖ s (po 48 bajtoch, veľký endian); `None` pre neplatný tajný
+/// kľúč (0 alebo ≥ n) a keď hotový podpis neprejde vlastným overením.
+///
+/// Všetko s tajným kľúčom a číslom k je v **konštantnom čase**: bod k·G ([`nasobok`]) aj počítanie modulo n
+/// (Montgomeryho súčin, podmienené odčítanie maskou, inverzia umocnením na verejné n − 2). Vetví sa len podľa toho,
+/// či kandidát k patrí do 1 … n − 1 (RFC 6979 3.2 h; iný kandidát sa zahodí a nič o použitom k neprezradí)
+/// a podľa r, s, ktoré sú verejné. Podpis sa pred vydaním overí nezávislou cestou [`crate::ec::over`] – chyba
+/// výpočtu sa nedostane von.
+pub fn podpis_ecdsa(tajny: &[u8; 48], odtlacok: &[u8; 48]) -> Option<[u8; 96]> {
+    use crate::hmac::Hmac;
+    use crate::sha2::Sha384;
+    let n = |a: &[u64; L], b: &[u64; L]| nasob_mod(a, b, &N, N_INV);
+    let platny = |x: &[u64; L]| je_nula(x) == 0 && odcitaj_slova(x, &N).1 == 1;
+    let d = slova_z_bajtov(tajny);
+    if !platny(&d) {
+        return None;
+    }
+    // e = H(m) mod n: odtlačok má 384 bitov a n > 2³⁸³, stačí jedno odčítanie
+    let e = zmensi(&slova_z_bajtov(odtlacok), 0, &N);
+    // bits2octets(h1) = to isté číslo na 48 bajtov (qlen = hlen = 384, RFC 6979 2.3.4)
+    let h1 = bajty_zo_slov(&e);
+    let hmac = |k: &[u8], casti: &[&[u8]]| {
+        let mut h = Hmac::<Sha384>::novy(k);
+        for c in casti {
+            h.pridaj(c);
+        }
+        h.hotovo()
+    };
+    // RFC 6979 3.2 b–g
+    let mut v = vec![1u8; 48];
+    let mut k = hmac(&[0; 48], &[&v, &[0], tajny, &h1]);
+    v = hmac(&k, &[&v]);
+    k = hmac(&k, &[&v, &[1], tajny, &h1]);
+    v = hmac(&k, &[&v]);
+    loop {
+        // h: tlen = qlen = 384 → jedno V; bits2int bez posunu
+        v = hmac(&k, &[&v]);
+        let kk = slova_z_bajtov(&v);
+        if platny(&kk) {
+            let (x, _) = afinne(&nasobok(&bajty_zo_slov(&kk), &G));
+            // r = x(k·G) mod n: x < p < 2n
+            let r = zmensi(&x, 0, &N);
+            // s = k⁻¹ (e + r·d) mod n – činitele v Montgomeryho tvare
+            let jedna = n(&[1, 0, 0, 0, 0, 0], &R2_N);
+            let ki = inverzia_mod(&n(&kk, &R2_N), &jedna, &N, N_INV);
+            let rd = n(&n(&r, &R2_N), &d);
+            let s = n(&ki, &pricitaj_mod(&e, &rd, &N));
+            if je_nula(&r) == 0 && je_nula(&s) == 0 {
+                let mut von = [0u8; 96];
+                von[..48].copy_from_slice(&bajty_zo_slov(&r));
+                von[48..].copy_from_slice(&bajty_zo_slov(&s));
+                let q = verejny_kluc(tajny);
+                return ec::over(ec::Krivka::P384, &q, odtlacok, &von[..48], &von[48..]).ok().map(|()| von);
+            }
+        }
+        k = hmac(&k, &[&v, &[0]]);
+        v = hmac(&k, &[&v]);
+    }
 }
 
 #[cfg(test)]
@@ -880,5 +966,90 @@ mod skusky {
         let us = start.elapsed().as_micros() / kol as u128;
         assert_ne!(s, [0; 48]);
         println!("P-384: tajny_kluc + verejny_kluc + spolocne_tajomstvo = {us} µs (priemer {kol} kôl)");
+    }
+
+    /// Konštanty a počítanie modulo n proti nezávislému modulu `velke`.
+    #[test]
+    fn modulo_n_proti_velke() {
+        let m = Modul::novy(&N).unwrap();
+        assert_eq!(N[0].wrapping_mul(N_INV), u64::MAX, "n₀·N_INV ≡ −1 (mod 2⁶⁴)");
+        let mut hodnoty: Vec<[u64; L]> = (0..24).map(|i| slova_z_bajtov(&bajty::<48>("mod n", i))).collect();
+        hodnoty.retain(|x| odcitaj_slova(x, &N).1 == 1);
+        hodnoty.extend([
+            [1, 0, 0, 0, 0, 0],
+            [N[0] - 1, N[1], N[2], N[3], N[4], N[5]],
+            [0, 0, 0, 0, 0, 1 << 63],
+        ]);
+        let jedna = nasob_mod(&[1, 0, 0, 0, 0, 0], &R2_N, &N, N_INV);
+        assert_eq!(jedna.to_vec(), m.jedna());
+        for (i, a) in hodnoty.iter().enumerate() {
+            let b = &hodnoty[(i * 5 + 2) % hodnoty.len()];
+            let (am, bm) = (nasob_mod(a, &R2_N, &N, N_INV), nasob_mod(b, &R2_N, &N, N_INV));
+            assert_eq!(am.to_vec(), m.do_tvaru(a), "tvar {i}");
+            assert_eq!(nasob_mod(&am, &bm, &N, N_INV).to_vec(), m.nasob(&am, &bm), "súčin {i}");
+            assert_eq!(pricitaj_mod(&am, &bm, &N).to_vec(), m.pricitaj(&am, &bm), "súčet {i}");
+            assert_eq!(
+                inverzia_mod(&am, &jedna, &N, N_INV).to_vec(),
+                m.inverzia_prvocislo(&am),
+                "inverzia {i}"
+            );
+        }
+    }
+
+    /// Podpis ECDSA P-384/SHA-384 s deterministickým k – vektor **RFC 6979 A.2.6** (správy „sample“ a „test“);
+    /// overuje nezávislá cesta [`crate::ec::over`].
+    #[test]
+    fn h500_podpis_rfc6979() {
+        use crate::sha2::Sha384;
+        let x: [u8; 48] = hx(
+            "6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d896d5724e4c70a825f872c9ea60d2edf5",
+        )
+        .try_into()
+        .unwrap();
+        let q = verejny_kluc(&x);
+        assert_eq!(
+            q[1..].to_vec(),
+            hx(
+                "ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc13\
+                8015d9b72d7d57244ea8ef9ac0c621896708a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720"
+            ),
+            "Ux ‖ Uy z RFC 6979 A.2.6"
+        );
+        for (sprava, r, s) in [
+            (
+                "sample",
+                "94edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe46",
+                "99ef4aeb15f178cea1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e7b82c71a38628ac8",
+            ),
+            (
+                "test",
+                "8203b63d3c853e8d77227fb377bcf7b7b772e97892a80f36ab775d509d7a5feb0542a7f0812998da8f1dd3ca3cf023db",
+                "ddd0760448d42d8a43af45af836fce4de8be06b485e9b61b827c2f13173923e06a739f040649a667bf3b828246baa5a5",
+            ),
+        ] {
+            let h: [u8; 48] = Sha384::z(sprava.as_bytes()).try_into().unwrap();
+            let p = podpis_ecdsa(&x, &h).unwrap();
+            assert_eq!(p[..48].to_vec(), hx(r), "r ({sprava})");
+            assert_eq!(p[48..].to_vec(), hx(s), "s ({sprava})");
+            assert!(ec::over(ec::Krivka::P384, &q, &h, &p[..48], &p[48..]).is_ok());
+            let mut zly = h;
+            zly[47] ^= 1;
+            assert!(ec::over(ec::Krivka::P384, &q, &zly, &p[..48], &p[48..]).is_err());
+        }
+        assert!(podpis_ecdsa(&[0; 48], &[1; 48]).is_none(), "nulový kľúč");
+        assert!(podpis_ecdsa(&[0xff; 48], &[1; 48]).is_none(), "kľúč ≥ n");
+        let n: [u8; 48] = z_cisla(&N).try_into().unwrap();
+        assert!(podpis_ecdsa(&n, &[1; 48]).is_none(), "kľúč = n");
+        // hraničné kľúče a odtlačky: d = 1, d = n − 1, odtlačok 0, n, samé jednotky
+        let mut n1 = n;
+        n1[47] -= 1;
+        let mut jedna = [0u8; 48];
+        jedna[47] = 1;
+        for d in [jedna, n1, tajny_kluc(&bajty::<56>("podpis", 0)), tajny_kluc(&bajty::<56>("podpis", 1))] {
+            for h in [[0; 48], n, [0xff; 48], bajty::<48>("sprava", 2)] {
+                let p = podpis_ecdsa(&d, &h).unwrap();
+                assert!(ec::over(ec::Krivka::P384, &verejny_kluc(&d), &h, &p[..48], &p[48..]).is_ok());
+            }
+        }
     }
 }
