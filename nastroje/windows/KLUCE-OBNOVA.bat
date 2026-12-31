@@ -25,7 +25,8 @@ if /i "%~x1"==".txt" set "ZALOHA=%~f1"
 for %%z in ("%KLUCE%\..\ZBER_MERANI\orchidea-zberac.exe" "%KLUCE%\orchidea-zberac.exe" "%KLUCE%\..\orchidea-zberac.exe") do if not defined ZBERAC if exist "%%~z" set "ZBERAC=%%~fz"
 if not defined ZBERAC goto nieje
 if not exist "%ZBERAC%" goto nieje
-findstr /m /c:"--kluce-obnova <" "%ZBERAC%" >nul 2>&1
+rem findstr v programe (.exe) text nenajde, ked je "riadok" dlhsi ako 8191 bajtov - preto PowerShell
+powershell -NoProfile -NonInteractive -Command "if ([IO.File]::ReadAllText($env:ZBERAC, [Text.Encoding]::GetEncoding(28591)).Contains('--kluce-obnova <')) { exit 0 } else { exit 1 }" >nul 2>&1
 if errorlevel 1 goto stary
 if defined ZALOHA goto obnov
 

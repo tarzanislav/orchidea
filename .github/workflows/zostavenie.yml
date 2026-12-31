@@ -642,9 +642,16 @@ jobs:
             $h = (Get-FileHash $tajne).Hash
             if ($i -eq 1) { $prvy = $h } elseif ($h -ne $prvy) { throw 'druhé spustenie zmenilo tajné kľúče' }
           }
-          # KLUCE-OBNOVA.bat pýta heslo (tu nejde), ale podľa tohto textu spozná, že program obnovu vie
-          cmd /c 'findstr /m /c:"--kluce-obnova <" target\release\orchidea-zberac.exe' | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'KLUCE-OBNOVA.bat by program považoval za starý' }
+          # záloha a obnova sa pýtajú na disk a heslo (tu nejde); bez disku skončia, ale musia spoznať, že ich program vie
+          foreach ($m in 'KLUCE-ZALOHA', 'KLUCE-OBNOVA') {
+            Copy-Item "nastroje/windows/$m.bat" $kluce
+            $von = Join-Path $rpi "$m.txt"
+            cmd /c "`"`"$(Join-Path $kluce "$m.bat")`" < nul > `"$von`" 2>&1`""
+            $t = [IO.File]::ReadAllText($von)
+            Write-Host $t
+            if (-not $t.Contains('disk nie je pripojen')) { throw "$m.bat neprišiel po otázku na disk" }
+          }
+          $global:LASTEXITCODE = 0
           $v = Get-Content -Encoding utf8 (Join-Path $kluce 'VEREJNE-KLUCE.TXT')
           if (-not ($v -match '^p384=04[0-9a-f]{192}$') -or -not ($v -match '^slhdsa=[0-9a-f]{64}$')) { throw 'VEREJNE-KLUCE.TXT nemá oba verejné kľúče' }
           # podpis balíka kľúčmi z chráneného súboru
