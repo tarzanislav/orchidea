@@ -97,7 +97,7 @@ pub struct UpravaFilmu {
 }
 
 /// Váhy kanálov podľa BS.1770: basový sa nepočíta, obvodové po bokoch majú 1,41.
-fn vahy(r: RozlozenieKanalov) -> Vec<f64> {
+pub(crate) fn vahy(r: RozlozenieKanalov) -> Vec<f64> {
     type K = RozlozenieKanalov;
     let bocne = K::BOCNY_LAVY | K::BOCNY_PRAVY;
     // jediný pár obvodových stojí po bokoch, aj keď sa volá zadný; pri 7.1 sú zadné naozaj vzadu
@@ -110,7 +110,7 @@ fn vahy(r: RozlozenieKanalov) -> Vec<f64> {
     (0..32).map(|b| 1u32 << b).filter(|b| r.0 & b != 0).map(vaha).collect()
 }
 
-fn nasobok(db: f64) -> f32 {
+pub(crate) fn nasobok(db: f64) -> f32 {
     matematika::mocnina(10.0, db / 20.0) as f32
 }
 

@@ -5,10 +5,11 @@
 //! - [`priecinky`] – čo v nich je, [`citanie`] – značky jedného súboru, [`index`] – uložené výsledky,
 //! - [`albumy`] – zoskupenie do albumov, [`kniznica`] – hotová knižnica na prezeranie, radenie a hľadanie,
 //! - [`rad`] – čo hrá a čo príde potom, [`moje`] – obľúbené, naposledy hrané, zoznamy a vlastné rádiá,
-//! - [`obaly`] – zmenšené obaly na disku, [`text`] – abeceda a porovnávanie bez diakritiky.
+//! - [`obaly`] – zmenšené obaly na disku, [`text`] – abeceda a porovnávanie bez diakritiky,
+//! - [`sledovanie`] – vo Windows povie, že do priečinka niečo pribudlo.
 //!
 //! Kým človek kartu neotvorí, nebeží nič. Potom sa priečinky skontrolujú najviac raz za [`KONTROLA_ZNOVA`], a to len
-//! keď je karta otvorená. **Súbory človeka sa len čítajú.** Do denníka, hlásení ani chybových viet nejdú názvy
+//! keď je karta otvorená; nové súbory vo Windows hneď. **Súbory človeka sa len čítajú.** Do denníka, hlásení ani chybových viet nejdú názvy
 //! skladieb, mená ani cesty.
 
 pub mod albumy;
@@ -20,11 +21,13 @@ pub mod obaly;
 pub mod priecinky;
 pub mod rad;
 pub mod radio;
+mod sledovanie;
 pub mod text;
 mod vlakno;
 
 use kniznica::Kniznica;
 use obaly::{Obaly, Tvar, ZiadostObalu};
+use sledovanie::Sledovac;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -82,6 +85,8 @@ pub struct Hudba {
     vlakno: Option<JoinHandle<()>>,
     obaly: Option<Obaly>,
     kontrola: Option<Instant>,
+    /// `Some(None)` = systém sledovať nevie
+    sledovac: Option<Option<Sledovac>>,
 }
 
 impl std::fmt::Debug for Hudba {
@@ -102,6 +107,7 @@ impl Hudba {
             vlakno: None,
             obaly: None,
             kontrola: None,
+            sledovac: None,
         }
     }
 
@@ -115,6 +121,26 @@ impl Hudba {
         let skontrolovat = self.kontrola.is_none_or(|k| prezera && k.elapsed() >= KONTROLA_ZNOVA);
         if skontrolovat && !self.korene.is_empty() {
             self.skontroluj();
+        }
+        if prezera {
+            self.sleduj();
+        }
+    }
+
+    /// Karta je otvorená: nech sa nové súbory ukážu hneď.
+    fn sleduj(&mut self) {
+        let Some(posli) = self.posli.clone().filter(|_| !self.korene.is_empty() || self.sledovac.is_some())
+        else {
+            return;
+        };
+        let kolo = self.kolo.clone();
+        let s = self.sledovac.get_or_insert_with(|| {
+            Sledovac::novy(move || {
+                let _ = posli.send(Povel::Skontroluj(kolo.load(Ordering::SeqCst)));
+            })
+        });
+        if let Some(s) = s {
+            s.drz(&self.korene);
         }
     }
 
@@ -217,8 +243,8 @@ impl Hudba {
     pub fn ukonci(&mut self, najdlhsie: Duration) {
         let dokedy = Instant::now() + najdlhsie;
         self.kolo.fetch_add(1, Ordering::SeqCst);
-        // zavretý kanál vlákno ukončí
-        self.posli = None;
+        // zavretý kanál vlákno ukončí; jeden koniec drží aj sledovanie priečinkov
+        (self.posli, self.sledovac) = (None, None);
         if let Some(mut o) = self.obaly.take() {
             o.ukonci(dokedy);
         }

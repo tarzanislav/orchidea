@@ -102,6 +102,11 @@ pub trait UpravaZvuku: Send + std::fmt::Debug {
     /// ReplayGain súboru (značky ID3 TXXX, Vorbis, iTunes, Matroska – [`crate::znacky::Znacky::replaygain`]) pri
     /// zapnutí úpravy; `None` = súbor ich nemá (živý prúd, rádio). Predvolene nič.
     fn replaygain(&mut self, _rg: Option<&crate::znacky::ReplayGain>) {}
+    /// O koľko rámcov je výstup úpravy za vstupom. Kto hrá skladby bez medzery, podľa toho vie, kde presne sa začína
+    /// ďalšia, a zvyšok na konci si vezme cez [`crate::prehravanie::Prehravanie::zvysok_upravy`].
+    fn oneskorenie_ramcov(&self) -> usize {
+        0
+    }
 }
 
 /// Celé vzorky bloku na plávajúce (±1,0) – pred [`UpravaZvuku`]; plávajúce ostanú.

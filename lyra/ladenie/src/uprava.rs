@@ -113,6 +113,11 @@ impl UpravaLyry {
         self.vyrovnanie.as_ref().map(Vyrovnanie::zisk_db)
     }
 
+    /// O koľko rámcov je výstup za vstupom (preladenie tempo nemení): predstih fronty a obmedzovač.
+    pub fn oneskorenie(fs: u32) -> usize {
+        (u64::from(fs) * u64::from(PREDSTIH_MS) / 1000) as usize + Obmedzovac::oneskorenie_pri(f64::from(fs))
+    }
+
     /// Vzoriek (všetky kanály) v pevnom predstihu.
     fn predstih(&self) -> usize {
         (u64::from(self.fs) * u64::from(PREDSTIH_MS) / 1000) as usize * self.kanaly

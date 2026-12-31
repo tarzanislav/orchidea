@@ -70,6 +70,9 @@ viet. Jazyky idú v poradí z Nastavení. Čo si človek vyberie príkazom `stop
   odkazy tvaru `{"druh":"rad","krok":"dohrala"}`, ktoré si prehrávač po konci pustí. Čo z nich naozaj hrá, povie motor
   v `Dielo::co` a to vidí aj stránka. Prázdny text chyby znamená, že rad sa skončil: stav je `skoncene`, nie `chyba`.
   Časovač `po_dieli` rad zastaví po tejto skladbe.
+- **Hudba bez medzery** (H494): prehrávač si ďalšiu skladbu radu pripraví pred koncom hrajúcej. Pre stránku sa nič nemení:
+  dostane udalosť, v ktorej je naraz nový `co`, `nazov`, `podnazov`, `trvanie_ms` a `poloha_ms`, presne vtedy, keď skladba
+  zaznie; `nacitava` medzi nimi nepríde. Medzi skladbami s rôznou frekvenciou môže byť krátke ticho.
 - **Jedno spojenie na účet IPTV:** pred stanicou, reláciou alebo filmom z IPTV pozastaví motor sťahovanie z toho istého
   účtu a po `zastavit` ho obnoví. Robí to front (A); prehrávač si vypýta zdroj a počká na odpoveď.
 
@@ -166,6 +169,22 @@ Keď sa zmení predvolený výstup (slúchadlá), prúd vráti chybu `ZmenaVystu
 
 Mimo Windows je balík prázdny, motor LÝRY sa preto na Linuxe skúša s náhradným výstupom, ktorý len počíta rámce.
 
+**Hudba z karty LÝRA** (`Nastavenie.hudba`, typ `prehravac::nadvazanie::Hudba`; opis `docs/lyra-windows.md`):
+
+| Kde | Čo |
+|---|---|
+| `Hudba.ovladanie` | `lyra_ladenie::hudba::OvladanieHudby`: jedno pre celý program; nesie voľby, odhad hlasitosti, tón A a stĺpce vizualizéra |
+| `Hudba.cislo`, `Stav.dielo` | číslo hrajúcej skladby, vždy vyššie než predošlé; zmena znamená, že práve zaznela ďalšia |
+| `Stav.ziadost_dalsej` | každé nové číslo = slučka chce vedieť, čo má hrať potom; posiela ju, len keď je `Hudba.nadvazuje` |
+| `Prikaz::Dalsia(Option<Nasledujuca>)` | odpoveď. `zdroj` sa otvára z vlákna zvuku, súbor preto treba raz otvoriť vopred; `plati` musí byť rýchle |
+| `Prikaz::DalsiaZnova` | rad sa zmenil: čo platí, ostane, inak si slučka vypýta inú |
+| `Prikaz::BezDalsej` | po tejto skladbe skončiť |
+| `Prikaz::ZvukHudby` | vyrovnanie a 432 Hz počas hrania |
+| `odhad::s_odhadom` | zdroj, ktorý pri prvom otvorení odhadne hlasitosť skladby bez značky ReplayGain |
+
+Hudba ide do výstupu v 32 bitoch, aby skladby so 16 a 24 bitmi mohli nadväzovať. Vo výhradnom režime sa nový výstup pred
+koncom starého otvoriť nedá; skladba s inou frekvenciou potom začne bežnou cestou.
+
 ## 6. Prehrávač v kóde – ako ho pripojiť (A)
 
 Hotové typy v `orchidea-prehravanie` (všetko beží na vlastnom vlákne, volania nečakajú):
@@ -174,7 +193,7 @@ Hotové typy v `orchidea-prehravanie` (všetko beží na vlastnom vlákne, volan
 let plocha = Arc::new(Plocha::nova(&grafika, hwnd, Sposob::Kompozicia, (1280, 720))?); // vlákno okna
 plocha.nastav_oblast(Some(cele_okno))?;   // znova pri každej zmene okna; tvar obrazu si dopočíta sama
 plocha.ukaz(true)?;
-let p = Prehravac::spusti(Nastavenie { zdroj, od_ns, povod, hlasitost, vystup, rezim, volby, titulky, grafika, plocha, karta, na_hdr, orezat }, |stav| …)?;
+let p = Prehravac::spusti(Nastavenie { zdroj, od_ns, povod, hlasitost, vystup, rezim, volby, titulky, grafika, plocha, karta, na_hdr, orezat, hudba }, |stav| …)?;
 p.prikaz(Prikaz::Pozastav(true));
 ```
 
@@ -213,7 +232,7 @@ p.prikaz(Prikaz::Pozastav(true));
 - **Vyrovnanie hlasitosti** (`lyra/ladenie/src/film.rs`): hlasitosť podľa ITU-R BS.1770 za posledné 3 sekundy sa vedie
   k −18 LUFS, najviac o 12 dB hore a 15 dB dole. Zosilňuje sa pomaly, náhly výbuch sa stíši do pol sekundy, tiché
   pozadie sa nezosilňuje. Kým nie je zapnuté, zvuk úpravou vôbec nejde; zapnuté stojí pod 1 % jedného jadra
-  (zmerané 0,4 % stereo, 0,9 % 5.1). Hudba bez obrazu sa nevyrovnáva.
+  (zmerané 0,4 % stereo, 0,9 % 5.1). Hudba bez obrazu sa ním nevyrovnáva, karta LÝRA má vlastné (`ly_zvuk`).
 - **Orezanie čiernych pruhov** (`src/pruhy.rs`): karta dva razy za sekundu nájde najjasnejší bod každého riadka
   a stĺpca. Pruhy na oboch stranách, ktoré šesť sekúnd stoja, sa odrežú; keď sa v nich niečo objaví (scéna cez celú
   obrazovku, titulky), vráti sa celý obraz hneď a ďalší pokus sa robí až po dlhšom čase. Väčší obraz z toho je na

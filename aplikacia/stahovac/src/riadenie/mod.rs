@@ -125,6 +125,12 @@ pub enum ZiadostOkna {
     VyberHudbu(PathBuf),
     /// pustiť v prehrávači tento odkaz (rad skladieb začal hrať)
     Prehraj(String),
+    /// po hrajúcej skladbe má hrať niečo iné, než mohol mať prehrávač pripravené
+    ZmenaRadu,
+    /// hudba hneď takto: vyrovnať hlasitosť, ladiť na 432 Hz
+    ZvukHudby(bool, bool),
+    /// stránka chce stĺpce vizualizéra, alebo už nie
+    Vizualizer(bool),
     /// H486: text do schránky (Ctrl+C v poli, Kopírovať názov) – nikdy heslo ani adresa prúdu
     Kopiruj(String),
 }

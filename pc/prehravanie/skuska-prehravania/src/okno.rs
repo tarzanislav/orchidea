@@ -128,6 +128,7 @@ impl Program {
             na_hdr: self.na_hdr,
             vystup: None,
             orezat: self.orezat,
+            hudba: None,
         };
         let (o, stav) = (okno.clone(), self.stav.clone());
         let prehravac = Prehravac::spusti(n, move |s| {

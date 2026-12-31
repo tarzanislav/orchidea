@@ -37,6 +37,12 @@ pub trait ZdrojBajtov: std::fmt::Debug {
         None
     }
 
+    /// Najväčšia dávka čítania dopredu, ak má byť menšia než zvyčajná: kto v súbore len skáče po krátkych miestach,
+    /// nemá čítať celý.
+    fn davka(&self) -> Option<usize> {
+        None
+    }
+
     /// Prečíta presne `ciel.len()` bajtov od `pozicia`, inak chyba (skrátený súbor).
     fn citaj_presne(&self, pozicia: u64, ciel: &mut [u8]) -> Vysledok<()> {
         let mut hotovo = 0;
@@ -89,6 +95,9 @@ impl<Z: ZdrojBajtov + ?Sized> ZdrojBajtov for std::sync::Arc<Z> {
     }
     fn najviac_v_okne(&self) -> Option<u64> {
         (**self).najviac_v_okne()
+    }
+    fn davka(&self) -> Option<usize> {
+        (**self).davka()
     }
 }
 
@@ -182,7 +191,8 @@ impl<Z: ZdrojBajtov> Citac<Z> {
     pub const PREDVOLENA_DAVKA: usize = 4 << 20;
 
     pub fn novy(zdroj: Z, davka: usize) -> Citac<Z> {
-        Citac { zdroj, okno: Vec::new(), zaciatok: 0, davka: davka.max(4096), citani: 0, precitanych: 0 }
+        let davka = zdroj.davka().map_or(davka, |d| d.min(davka)).max(4096);
+        Citac { zdroj, okno: Vec::new(), zaciatok: 0, davka, citani: 0, precitanych: 0 }
     }
 
     pub fn dlzka(&self) -> u64 {

@@ -4,10 +4,14 @@
 
 use super::prikazy::{Casovac, Druh, Kde, Pomer, Prikaz};
 use super::stav::{Ohlasene, Vypnut, Zvyky, obj};
+pub use hudba::Pripravena;
+use hudba::{Vizualizer, Vopred};
+use lyra_ladenie::hudba::{OvladanieHudby, ZvukHudby};
 use orchidea_media::json::{self, Json};
 use orchidea_media::limity::Limity;
 use orchidea_media::{kontajner, zdroj::SuborovyZdroj};
 use orchidea_prehravanie::citanie::Dopredu;
+use orchidea_prehravanie::prehravac::nadvazanie::Hudba;
 use orchidea_prehravanie::prehravac::titulky::popis;
 use orchidea_prehravanie::prehravac::{
     Faza, Hlasitost, NejdeOtvorit, Povod, Prikaz as Povel, Stav, TitulkyKZvuku,
@@ -22,6 +26,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[path = "hudba.rs"]
+mod hudba;
 
 /// Pri rýchlom prepínaní staníc alebo dielov sa otvorí až to, na čom človek chvíľu ostane; server tak dostane jednu
 /// požiadavku.
@@ -50,6 +57,8 @@ pub struct Zadanie {
     pub orezat: bool,
     pub titulky: TitulkyKZvuku,
     pub na_hdr: bool,
+    /// hudba alebo rádio z karty LÝRA
+    pub hudba: Option<Hudba>,
 }
 
 /// Bežiaci prehrávač; keď zanikne, prehrávanie skončí.
@@ -92,6 +101,13 @@ enum Uloha {
     Prikaz(Prikaz),
     /// slučka diela s týmto poradím ohlásila stav
     Faza(u64, Faza),
+    /// slučka chce vedieť, čo má hrať po skladbe; a skladba, ktorej súbor je už otvorený (`None` = nedá sa)
+    TrebaDalsiu(u64),
+    Pripravena(u64, Option<Box<Vopred>>),
+    /// pripravená skladba s týmto číslom zaznela
+    Zaznela(u64, u64),
+    ZmenaRadu,
+    ZvukHudby(ZvukHudby),
     Koniec(Sender<()>),
 }
 
@@ -102,6 +118,8 @@ struct Spolocne {
     poradie: AtomicU64,
     /// dielo, ktorého otváranie môže práve čakať na server
     pozeranie: Mutex<Option<Arc<Pozeranie>>>,
+    ovladanie: Arc<OvladanieHudby>,
+    vizualizer: Vizualizer,
     udalost: Box<dyn Fn(String) + Send + Sync>,
 }
 
@@ -119,6 +137,7 @@ impl Spolocne {
         let j = {
             let mut o = zamok(&self.ohlasene);
             f(&mut o);
+            self.hra_hudba(&o);
             o.json()
         };
         (self.udalost)(obj(vec![("prehravac", j)]).zapis());
@@ -156,6 +175,8 @@ impl Riadic {
             ohlasene: Mutex::new(Ohlasene { zvyky, ..Ohlasene::default() }),
             poradie: AtomicU64::new(0),
             pozeranie: Mutex::default(),
+            ovladanie: Arc::default(),
+            vizualizer: Vizualizer::default(),
             udalost: Box::new(udalost),
         });
         let v = Vlakno {
@@ -167,6 +188,7 @@ impl Riadic {
             pamat,
             neulozene: false,
             pustene: None,
+            cislo: 0,
         };
         thread::spawn(move || v.bez(&prijmi));
         Self { system, posli, spolocne }
@@ -239,8 +261,24 @@ impl Riadic {
         }
     }
 
+    /// V rade skladieb má po hrajúcej hrať niečo iné ako doteraz.
+    pub fn zmena_radu(&self) {
+        let _ = self.posli.send(Uloha::ZmenaRadu);
+    }
+
+    /// Vyrovnanie hlasitosti a ladenie hudby; platí hneď aj pre ďalšie skladby.
+    pub fn zvuk_hudby(&self, vyrovnat: bool, ladenie: bool) {
+        let _ = self.posli.send(Uloha::ZvukHudby(ZvukHudby { vyrovnat, ladenie }));
+    }
+
+    /// Stránka chce stĺpce vizualizéra (udalosť `vizualizer`), alebo už nie.
+    pub fn vizualizer(&self, ano: bool) {
+        Vizualizer::chce(&self.spolocne, ano);
+    }
+
     /// Ukončí prehrávanie a uloží miesto; volať pri zatvorení okna.
     pub fn ukonci(&self) {
+        self.spolocne.vizualizer.ukonci();
         self.spolocne.dalsie();
         let (tx, rx) = channel();
         if self.posli.send(Uloha::Koniec(tx)).is_ok() {
@@ -257,6 +295,9 @@ struct Film {
     /// čo pustiť po konci a po chybe bez pričinenia stránky
     po_konci: Option<String>,
     po_chybe: Option<String>,
+    /// odkaz na skladbu, ktorá príde po tejto, a skladby, ktoré už slučka má
+    potom: Option<String>,
+    pripravene: Vec<Vopred>,
     faza: Faza,
     /// aspoň raz už bolo niečo vidno alebo počuť
     hralo: bool,
@@ -275,6 +316,8 @@ struct Vlakno {
     neulozene: bool,
     /// kedy sa naposledy púšťalo
     pustene: Option<Instant>,
+    /// posledné číslo skladby pre slučku
+    cislo: u64,
 }
 
 impl Vlakno {
@@ -318,6 +361,11 @@ impl Vlakno {
                 }
                 Ok(Uloha::Prikaz(p)) => self.vykonaj(p),
                 Ok(Uloha::Faza(poradie, faza)) => self.zmena(poradie, faza),
+                Ok(Uloha::TrebaDalsiu(poradie)) => self.priprav_dalsiu(poradie),
+                Ok(Uloha::Pripravena(poradie, v)) => self.odovzdaj_dalsiu(poradie, v),
+                Ok(Uloha::Zaznela(poradie, cislo)) => self.zaznela(poradie, cislo),
+                Ok(Uloha::ZmenaRadu) => self.povel(Povel::DalsiaZnova),
+                Ok(Uloha::ZvukHudby(z)) => self.povel(Povel::ZvukHudby(z)),
                 Err(RecvTimeoutError::Timeout) => {
                     self.uloz();
                     self.casovac();
@@ -397,7 +445,19 @@ impl Vlakno {
         let pozeranie = Arc::new(d.pozeranie);
         *zamok(&self.spolocne.pozeranie) = Some(pozeranie.clone());
         let titulky = titulky_same(d.jazyky.clone(), d.titulky);
+        let subor = match &d.zdroj {
+            Zdroj::Subor(cesta) => Some((cesta.clone(), hudba::PRED_ZACIATKOM)),
+            _ => None,
+        };
         let (zdroj, povod) = zdroj(d.zdroj, d.jazyky);
+        let (hudba, zdroj) = match &d.hudba {
+            Some(h) => {
+                let (h, z) = self.hudba(h, zdroj, subor);
+                (Some(h), z)
+            }
+            None => (None, zdroj),
+        };
+        let (potom, ton_a) = d.hudba.map_or((None, None), |h| (h.potom, Some(h.ton_a)));
         self.spolocne.zmen(|o| {
             if let Some(co) = skutocne {
                 o.nove(co);
@@ -412,8 +472,26 @@ impl Vlakno {
             if !s.plati(poradie) {
                 return;
             }
-            let faza = stav.faza.clone();
-            s.zmen(|o| o.prijmi(stav));
+            let (faza, dielo, ziadost, ton) =
+                (stav.faza.clone(), stav.dielo, stav.ziadost_dalsej, stav.ton_a);
+            let mut predtym = (0, 0, None);
+            // názov, dĺžka aj poloha ďalšej skladby idú stránke v jednej udalosti
+            s.zmen(|o| {
+                predtym = (o.stav.dielo, o.stav.ziadost_dalsej, o.stav.ton_a);
+                if dielo > predtym.0 {
+                    o.zaznela(dielo);
+                }
+                o.prijmi(stav);
+            });
+            if predtym.0 > 0 && dielo > predtym.0 {
+                let _ = posli.send(Uloha::Zaznela(poradie, dielo));
+            }
+            if ziadost > predtym.1 {
+                let _ = posli.send(Uloha::TrebaDalsiu(poradie));
+            }
+            if let Some(h) = ton_a.as_ref().filter(|_| ton != predtym.2) {
+                h.povedz(ton);
+            }
             let _ = posli.send(Uloha::Faza(poradie, faza));
         };
         let od_ms = od_ms.map_or(d.od_ms, |m| m.saturating_add(pred)).min(i64::MAX as u64 / 1_000_000) as i64;
@@ -421,7 +499,8 @@ impl Vlakno {
         self.system.tvar(Tvar::Povodny);
         let Zvyky { vystup, orezat, .. } = zamok(&self.spolocne.ohlasene).zvyky.clone();
         let hlasitost = self.hlasitost();
-        let z = Zadanie { zdroj, povod, od_ns, hlasitost, vystup, orezat, titulky, na_hdr: d.na_hdr };
+        let na_hdr = d.na_hdr;
+        let z = Zadanie { zdroj, povod, od_ns, hlasitost, vystup, orezat, titulky, na_hdr, hudba };
         match self.system.pusti(z, Box::new(hlas)) {
             Ok(hra) => {
                 self.film = Some(Film {
@@ -430,6 +509,8 @@ impl Vlakno {
                     poradie,
                     po_konci: d.po_konci,
                     po_chybe: d.po_chybe,
+                    potom,
+                    pripravene: Vec::new(),
                     faza: Faza::Nacitava,
                     hralo: false,
                     posunute: false,
@@ -525,6 +606,7 @@ impl Vlakno {
                     Casovac::PoDieli => Vypnut::PoDieli,
                 });
                 self.spolocne.zmen(|o| o.vypnut = v);
+                self.casovac_hudby();
             }
             Prikaz::Pozastav(ano) if self.film.is_some() => self.povel(Povel::Pozastav(ano)),
             Prikaz::Pozastav(ano) => {
@@ -684,3 +766,6 @@ fn zdroj(z: Zdroj, jazyky: Vec<String>) -> (orchidea_prehravanie::prehravac::Zdr
 #[cfg(test)]
 #[path = "skusky.rs"]
 mod skusky;
+#[cfg(test)]
+#[path = "skusky_hudby.rs"]
+mod skusky_hudby;

@@ -26,6 +26,8 @@ orchidea-zberac-okno = { path = "../../aplikacia/zberac-okno", features = ["ukaz
 sklenik-merania = { path = "../../sklenik/merania" }
 # prehrávač: zvuk, obraz pod stránkou, dekódovanie grafickou kartou; s umelými ukážkami na jej skúšku
 orchidea-prehravanie = { path = "../prehravanie", features = ["ukazky"] }
+# vyrovnanie hlasitosti, ladenie a vizualizér hudby
+lyra-ladenie = { path = "../../lyra/ladenie" }
 tauri = { version = "2.13.1", default-features = false, features = ["wry", "common-controls-v6", "x11"] }
 
 [dev-dependencies]

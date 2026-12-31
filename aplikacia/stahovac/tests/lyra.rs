@@ -129,7 +129,7 @@ impl Skuska {
 
     /// Pustí, čo riadenie poslalo prehrávaču.
     fn hraj(&self) -> Dielo {
-        let z = self.ziadosti();
+        let z: Vec<_> = self.ziadosti().into_iter().filter(|z| *z != ZiadostOkna::ZmenaRadu).collect();
         let [ZiadostOkna::Prehraj(co)] = &z[..] else { panic!("{z:?}") };
         self.otvor(co).unwrap()
     }
@@ -260,7 +260,12 @@ fn rad_a_prehravac() {
     let kluce_snehu = kluce(&sneh, "polozky");
     let o = s
         .ok("ly_zarad", &format!(r#""co":{{"druh":"kluce","kluce":["{}"]}},"kam":"dalsie""#, kluce_snehu[0]));
-    assert_eq!((cislo(&o, "pridanych"), s.ziadosti().len()), (1, 0), "to, čo hrá, sa nepreruší");
+    let povedane = s.ziadosti();
+    assert_eq!(
+        (cislo(&o, "pridanych"), povedane),
+        (1, vec![ZiadostOkna::ZmenaRadu]),
+        "to, čo hrá, sa nepreruší"
+    );
     assert_eq!(s.nazvy_radu(), ["Hmla", "Dve okná", "Sneh", "Čierny čaj", "Šepot"]);
     let d = s.otvor(d.po_konci.as_ref().unwrap()).unwrap();
     assert_eq!(d.nazov, "Sneh");
@@ -307,6 +312,111 @@ fn rad_a_prehravac() {
     let klik = format!(r#""co":{{"druh":"skladby","radenie":"nazov"}},"od":0,"kluc":"{}""#, kluce_snehu[0]);
     s.ok("ly_prehrat", &klik);
     assert_eq!(s.hraj().nazov, "Sneh");
+}
+
+/// Prehrávač si ďalšiu skladbu otvorí vopred. Rad sa tým nepohne a každá zmena toho, čo má hrať potom, ju hneď zneplatní.
+#[test]
+fn dalsia_skladba_vopred() {
+    let s = Skuska::s_hudbou("vopred");
+    let albumy = s.ok("ly_albumy", r#""radenie":"nazov""#);
+    let rieka = kluce(&albumy, "polozky")[1].clone();
+    s.ok("ly_prehrat", &format!(r#""co":{{"druh":"album","kluc":"{rieka}"}}"#));
+    let prva = s.hraj();
+    let hudba = prva.hudba.as_ref().unwrap();
+    assert_eq!((hudba.vyrovnat, hudba.ladenie, hudba.album), (true, false, true));
+    let potom = || s.otvor(hudba.potom.as_ref().unwrap());
+    let stav = || {
+        let h = s.ok("ly_hra", "");
+        (text(h.kluc("skladba").unwrap(), "nazov"), cislo(&h, "poradie"))
+    };
+    let platna = |d: &Dielo| d.hudba.as_ref().unwrap().platnost.plati();
+    let druha = potom().unwrap();
+    assert_eq!((subor(&druha).as_str(), druha.nazov.as_str(), platna(&druha)), ("2.flac", "Dve okná", true));
+    assert_eq!(druha.podnazov.as_deref(), Some("Trio Lampáš · Rieka"));
+    assert_eq!(stav(), ("Hmla".into(), 1), "rad sa nepohol");
+    let naposledy = s.ok("ly_skladby", r#""co":{"druh":"naposledy"}"#);
+    assert_eq!(cislo(&naposledy, "celkom"), 1, "čo len čaká, ešte nehralo");
+
+    // zmena inde v rade pripravenú nezruší, zmena hneď za hrajúcou áno
+    let sneh = kluce(&s.ok("ly_skladby", r#""co":{"druh":"skladby","hladat":"sneh"}"#), "polozky")[0].clone();
+    let zarad = |kam: &str| {
+        s.ok("ly_zarad", &format!(r#""co":{{"druh":"kluce","kluce":["{sneh}"]}},"kam":"{kam}""#));
+    };
+    s.ziadosti();
+    zarad("koniec");
+    assert!(platna(&druha) && s.ziadosti().is_empty());
+    zarad("dalsie");
+    assert!(!platna(&druha));
+    assert_eq!(s.ziadosti(), [ZiadostOkna::ZmenaRadu]);
+    let nova = potom().unwrap();
+    assert_eq!((nova.nazov.as_str(), nova.hudba.as_ref().unwrap().album), ("Sneh", false));
+    // náhodné poradie, presun, odobratie aj opakovanie jednej
+    let r = s.ok("ly_rad", r#""od":0"#);
+    let k: Vec<u64> = r.kluc("polozky").unwrap().prvky().iter().map(|x| cislo(x, "k")).collect();
+    s.ok("ly_rad_uprav", &format!(r#""urob":"presun","k":{},"na":4"#, k[1]));
+    assert!(!platna(&nova));
+    let nova = potom().unwrap();
+    assert_eq!(nova.nazov, "Dve okná");
+    s.ok("ly_rad_uprav", &format!(r#""urob":"odober","k":{}"#, k[2]));
+    assert!(!platna(&nova));
+    let nova = potom().unwrap();
+    assert_eq!(nova.nazov, "Čierny čaj");
+    s.ok("ly_rad_uprav", r#""urob":"opakovat","ako":"jednu""#);
+    assert!(!platna(&nova));
+    assert_eq!(potom().unwrap().nazov, "Hmla");
+    s.ok("ly_rad_uprav", r#""urob":"opakovat","ako":"nie""#);
+
+    // pripravená zaznela: rad sa posunie presne na ňu
+    let nova = potom().unwrap();
+    let hra = s.otvor(nova.po_konci.as_ref().unwrap()).unwrap();
+    assert_eq!((hra.nazov.as_str(), hra.co == nova.co), ("Čierny čaj", true));
+    assert_eq!((stav(), platna(&nova)), (("Čierny čaj".into(), 2), false));
+    // keby ju človek medzitým z radu vyhodil, ide sa na ďalšiu
+    let nova = potom().unwrap();
+    s.ok("ly_rad_uprav", &format!(r#""urob":"odober","k":{}"#, k[4]));
+    assert_eq!(nova.nazov, "Šepot");
+    assert_eq!(s.otvor(nova.po_konci.as_ref().unwrap()).unwrap().nazov, "Sneh");
+    // na konci radu a keď súbor zmizol, niet čo pripraviť; rozhodne sa až po konci skladby
+    s.ok("ly_rad_uprav", r#""urob":"vyprazdni""#);
+    assert_eq!(potom().unwrap_err().text, "");
+    zarad("dalsie");
+    std::fs::remove_dir_all(s.d.join("Hudba/Zima")).unwrap();
+    assert_eq!(potom().unwrap_err().text, "");
+}
+
+#[test]
+fn zvuk_ton_a_vizualizer() {
+    let s = Skuska::s_hudbou("zvuk");
+    s.ok("ly_prehrat", r#""co":{"druh":"skladby"}"#);
+    let d = s.hraj();
+    let ton = || s.ok("ly_hra", "").kluc("ton_a").unwrap().zapis();
+    assert_eq!(ton(), "null");
+    let udalosti = || s.udalosti.lock().unwrap().len();
+    std::thread::sleep(Duration::from_millis(250));
+    let pred = udalosti();
+    d.hudba.as_ref().unwrap().ton_a.povedz(Some(441.96));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(udalosti() > pred, "stránka sa o tom dozvie");
+    assert_eq!(ton(), "442.0");
+    let po = udalosti();
+    d.hudba.as_ref().unwrap().ton_a.povedz(Some(442.04));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(udalosti(), po, "to isté číslo nikoho nebudí");
+    s.otvor(r#"{"druh":"rad","krok":"dalsia"}"#).unwrap();
+    assert_eq!(ton(), "null", "nová skladba sa meria od začiatku");
+
+    s.ziadosti();
+    s.ok("ly_zvuk", "");
+    s.ok("ly_zvuk", r#""vizualizer":true"#);
+    assert!(s.ziadosti().is_empty());
+    s.ok("ly_zvuk", r#""ladenie":true"#);
+    s.ok("ly_vizualizer", r#""ano":true"#);
+    s.ok("ly_vizualizer", r#""ano":false"#);
+    let cakane =
+        [ZiadostOkna::ZvukHudby(true, true), ZiadostOkna::Vizualizer(true), ZiadostOkna::Vizualizer(false)];
+    assert_eq!(s.ziadosti(), cakane);
+    let d = s.otvor(r#"{"druh":"rad","krok":"dalsia"}"#).unwrap();
+    assert!(d.hudba.unwrap().ladenie);
 }
 
 #[test]

@@ -28,6 +28,10 @@ use orchidea_jadro::{Chyba, Vysledok};
 
 /// Koľko bajtov najviac prehľadať pri hľadaní prvého alebo ďalšieho rámca.
 const NAJVIAC_HLADANIA: u64 = 4 << 20;
+/// Koľko bajtov pred koncom súboru sa číslo rámca po posune spresní.
+const SPRESNENIE: u64 = 32 << 10;
+/// Odhad podľa TOC sa v dlhom súbore môže mýliť aj o sekundy; viac už znamená, že počet v značke neplatí.
+const ODCHYLKA_ODHADU: u64 = 400;
 /// Oneskorenie dekodéra vrstvy III (konvencia značky LAME: 528 + 1).
 pub const ONESKORENIE_DEKODERA: u64 = 529;
 
@@ -168,6 +172,8 @@ pub struct SuborMpa<Z> {
     /// strata synchronizácie: poloha a vzorka, kde začala (odhad stratených rámcov naraz, aj keď živý prúd
     /// hľadá po kúskoch)
     strata: Option<(u64, u64)>,
+    /// číslo rámca po posune je len odhad; pred koncom súboru sa spresní, aby sa orezala presne výplň kodéra
+    odhad: bool,
 }
 
 fn rozlozenie(kanalov: u8) -> RozlozenieKanalov {
@@ -248,6 +254,7 @@ impl<Z: ZdrojBajtov> SuborMpa<Z> {
             cakat_na: None,
             overit: false,
             strata: None,
+            odhad: false,
         };
         // živý prúd (rádio) môže začať uprostred rámca: prvý rámec overia dve ďalšie hlavičky (spolu tri)
         let overit = if zivy { crate::kontajner::OVERENIE_ZIVEHO - 1 } else { 1 };
@@ -315,6 +322,25 @@ impl<Z: ZdrojBajtov> SuborMpa<Z> {
             self.uvolnene = self.p;
             self.c.zdroj().uvolni_pred(self.p);
         }
+    }
+
+    /// Kúsok pred koncom súboru sa zvyšné rámce spočítajú podľa hlavičiek; s počtom rámcov zo značky Xing/Info je tak
+    /// číslo rámca po posune zase presné.
+    fn spresni_cislo(&mut self) -> Vysledok<()> {
+        self.odhad = false;
+        let Some(ramcov) = self.info.as_ref().and_then(|i| i.ramcov).map(u64::from) else { return Ok(()) };
+        let (mut p, mut zostava) = (self.p, 0);
+        while p + 4 <= self.koniec {
+            let hlava = self.c.bajty(p, 4)?.to_vec();
+            let Some(h) = mpeg_audio(&hlava).filter(|h| p + h.dlzka as u64 <= self.koniec) else { break };
+            (p, zostava) = (p + h.dlzka as u64, zostava + 1);
+        }
+        // poškodený koniec alebo iný počet: odhad ostane
+        let presne = ramcov.saturating_sub(zostava);
+        if self.koniec - p < 4 && presne.abs_diff(self.vzorka / self.vzoriek_ramca) <= ODCHYLKA_ODHADU {
+            self.vzorka = presne * self.vzoriek_ramca;
+        }
+        Ok(())
     }
 
     fn hladaj_ramec(&mut self, od: u64, do_: u64) -> Vysledok<Option<(u64, HlavickaRamca)>> {
@@ -456,6 +482,9 @@ impl<Z: ZdrojBajtov> Kontajner for SuborMpa<Z> {
                 self.cakaj(rastie);
                 return Ok(None);
             }
+            if self.odhad && self.koniec - self.p <= SPRESNENIE {
+                self.spresni_cislo()?;
+            }
             let p = self.p;
             let hlava = self.c.bajty(p, 4)?.to_vec();
             let hlavicka = if self.overit { None } else { mpeg_audio(&hlava) };
@@ -558,6 +587,7 @@ impl<Z: ZdrojBajtov> Kontajner for SuborMpa<Z> {
         };
         self.p = q;
         self.vzorka = cislo * self.vzoriek_ramca;
+        self.odhad = cislo > 0;
         self.prerusenie = true;
         self.strata = None;
         self.overit = false;

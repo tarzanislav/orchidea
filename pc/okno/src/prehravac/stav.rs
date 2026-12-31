@@ -2,6 +2,7 @@
 //! Stav prehrávača pre stránku; opis je v `pc/prehravanie/ROZHRANIE.md`, časť 3.
 
 use super::prikazy::{NAJVIAC_HLASITOST, Pomer};
+use super::riadic::Pripravena;
 use orchidea_media::json::Json;
 use orchidea_media::stopa::DruhStopy;
 use orchidea_prehravanie::prehravac::titulky::{je_hore, je_kurzivou, popis};
@@ -129,6 +130,8 @@ pub struct Ohlasene {
     pub uvod: Option<(u64, u64)>,
     pub zaver: Option<(u64, u64)>,
     pub vypnut: Option<Vypnut>,
+    /// skladby, ktoré má slučka vopred; ukáže sa tá, ktorá zaznie
+    pub pripravene: Vec<Pripravena>,
 }
 
 impl Default for Ohlasene {
@@ -149,6 +152,7 @@ impl Default for Ohlasene {
             uvod: None,
             zaver: None,
             vypnut: None,
+            pripravene: Vec::new(),
         }
     }
 }

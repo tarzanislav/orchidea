@@ -18,7 +18,7 @@ use orchidea_media::kontajner::Kontajner;
 use orchidea_tvprogram::Relacia;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub(crate) use siet::{Archiv, Otvarac, ZRUSENE, film, overenie, pockaj, relacia, stanica};
 pub use stopy::{meno_jazyka, meno_zvuku};
@@ -96,6 +96,58 @@ pub struct Sused {
     pub co: String,
 }
 
+/// Či to, čo si prehrávač pripravil vopred, ešte platí. Každá zmena toho, čo má hrať potom, vydá nové číslo.
+#[derive(Debug, Clone, Default)]
+pub struct Platnost {
+    teraz: Arc<AtomicU64>,
+    moja: u64,
+}
+
+impl Platnost {
+    pub fn plati(&self) -> bool {
+        self.teraz.load(Ordering::SeqCst) == self.moja
+    }
+
+    pub(crate) fn nova(teraz: &Arc<AtomicU64>) -> Platnost {
+        Platnost { teraz: teraz.clone(), moja: teraz.load(Ordering::SeqCst) }
+    }
+}
+
+/// Komu povedať tón A nameraný v hudbe; `None` = nová skladba, ešte sa meria.
+#[derive(Clone)]
+pub struct HlasTonu(Arc<dyn Fn(Option<f32>) + Send + Sync>);
+
+impl std::fmt::Debug for HlasTonu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HlasTonu")
+    }
+}
+
+impl HlasTonu {
+    pub fn novy(f: impl Fn(Option<f32>) + Send + Sync + 'static) -> HlasTonu {
+        HlasTonu(Arc::new(f))
+    }
+
+    pub fn povedz(&self, hz: Option<f32>) {
+        (self.0)(hz);
+    }
+}
+
+/// Dielo je skladba z radu alebo rádio: čo k nemu prehrávač potrebuje navyše.
+#[derive(Debug, Clone)]
+pub struct HudbaDiela {
+    /// vyrovnať hlasitosť a ladiť na 432 Hz
+    pub vyrovnat: bool,
+    pub ladenie: bool,
+    /// hrá spolu so susednou skladbou toho istého albumu: hlasitosť má spoločnú
+    pub album: bool,
+    /// odkaz na to, čo príde potom; dá sa otvoriť vopred, rad sa tým nezmení. `None` = nič alebo sa to ešte nevie
+    pub potom: Option<String>,
+    /// pri diele otvorenom vopred: naozaj ešte v rade nasleduje?
+    pub platnost: Platnost,
+    pub ton_a: HlasTonu,
+}
+
 /// Čo prehrať.
 #[derive(Debug)]
 pub struct Dielo {
@@ -120,6 +172,7 @@ pub struct Dielo {
     /// odkaz, ktorý prehrávač po konci alebo po chybe pustí sám, bez stránky (rad skladieb)
     pub po_konci: Option<String>,
     pub po_chybe: Option<String>,
+    pub hudba: Option<HudbaDiela>,
     pub pozeranie: Pozeranie,
     pub(crate) priprav: Option<Priprava>,
 }
@@ -145,6 +198,7 @@ impl Dielo {
             zaver: None,
             po_konci: None,
             po_chybe: None,
+            hudba: None,
             pozeranie,
             priprav: None,
         }

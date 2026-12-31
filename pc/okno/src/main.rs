@@ -44,6 +44,9 @@ const CAKANIE: Duration = Duration::from_secs(20);
 /// Takto sa začína udalosť prehrávača.
 const STAV_PREHRAVACA: &str = r#"{"prehravac":"#;
 
+/// Takto stĺpce vizualizéra.
+const VIZUALIZER: &str = r#"{"vizualizer":"#;
+
 /// Udalosti motora, na ktoré stránka čaká.
 #[derive(Default)]
 struct Udalosti {
@@ -57,10 +60,11 @@ impl Udalosti {
         self.nova.notify_all();
     }
 
-    /// Stav prehrávača: starší, ktorý stránka ešte nedostala, už netreba.
+    /// Stav prehrávača alebo stĺpce vizualizéra: staršie, ktoré stránka ešte nedostala, už netreba.
     fn prehravac(&self, t: String) {
+        let druh = if t.starts_with(VIZUALIZER) { VIZUALIZER } else { STAV_PREHRAVACA };
         let mut q = self.rad.lock().unwrap_or_else(PoisonError::into_inner);
-        q.retain(|x| !x.starts_with(STAV_PREHRAVACA));
+        q.retain(|x| !x.starts_with(druh));
         q.push(t);
         drop(q);
         self.nova.notify_all();
@@ -272,6 +276,15 @@ fn ziadost(app: &AppHandle, z: ZiadostOkna, hostitel: Option<&Hostitel>) {
         ZiadostOkna::Prehraj(co) => {
             app.state::<Program>()
                 .pre_okno(&format!(r#"{{"prikaz":"prehravac","urob":"prehrat","co":{co}}}"#));
+        }
+        ZiadostOkna::ZmenaRadu | ZiadostOkna::ZvukHudby(..) | ZiadostOkna::Vizualizer(_) => {
+            let program = app.state::<Program>();
+            let Some(p) = program.prehravac.get() else { return };
+            match z {
+                ZiadostOkna::ZvukHudby(vyrovnat, ladenie) => p.zvuk_hudby(vyrovnat, ladenie),
+                ZiadostOkna::Vizualizer(ano) => p.vizualizer(ano),
+                _ => p.zmena_radu(),
+            }
         }
         // kopírovanie robí stránka sama
         ZiadostOkna::Kopiruj(_) => {}

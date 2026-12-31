@@ -613,7 +613,11 @@ fn vybav_ziadosti(hwnd: Hwnd) {
                 }
             }
             // LÝRA je len v novom okne
-            ZiadostOkna::VyberHudbu(_) | ZiadostOkna::Prehraj(_) => {}
+            ZiadostOkna::VyberHudbu(_)
+            | ZiadostOkna::Prehraj(_)
+            | ZiadostOkna::ZmenaRadu
+            | ZiadostOkna::ZvukHudby(..)
+            | ZiadostOkna::Vizualizer(_) => {}
         }
     }
 }

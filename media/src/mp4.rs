@@ -5,7 +5,8 @@
 //!   behy pri `stts`, `ctts`, `stsc`) – poloha vzorky sa počíta kurzorom; film 3 h pri 60 snímkach/s ≈ 2,6 MB.
 //! - Pakety v poradí súboru: z kurzorov stôp sa berie vzorka s najmenšou polohou – čítanie ide súvisle dopredu.
 //! - Zoznam úprav (`elst`): prázdna úprava posunie čas dopredu, `media_time` posunie začiatok (snímky B, oneskorenie
-//!   kodéra zvuku) – čas zobrazenia podľa ISO/IEC 14496-12, kap. 8.6.6.
+//!   kodéra zvuku) – čas zobrazenia podľa ISO/IEC 14496-12, kap. 8.6.6. Výplň kodéra AAC na konci sa oreže
+//!   (`stts`, `iTunSMPB`, `elst`), aby skladby albumu nadväzovali bez medzery.
 //! - Fragmentované MP4: `mvex/trex`, `moof/traf` (`tfhd`, `tfdt`, `trun`), dáta vzhľadom na `moof` alebo základ.
 //!   Trvanie z `mehd` (§8.8.2 – `mvhd` v takom súbore opisuje len vzorky v `moov`, často 0 = neznáme).
 //! - **Začiatok časovej osi** ([`Kontajner::zaciatok_ns`], H110): nefragmentovaný súbor má os prezentácie od 0
@@ -334,6 +335,8 @@ struct StavStopy {
     pocet: u32,
     /// Posun času zobrazenia zo zoznamu úprav (tiky stopy): odčíta sa `media_time`, pripočíta prázdna úprava.
     posun_uprav: i64,
+    /// AAC: koniec platného zvuku (tiky média od prvej vzorky) a dĺžka rámca v tikoch; za ním je len výplň kodéra.
+    koniec_zvuku: Option<(i64, i64)>,
     /// PCM: bajtov na rámec a najviac rámcov v pakete.
     pcm_ramec: Option<(u32, u32)>,
     trex: Trex,
@@ -874,6 +877,7 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
         t.pripravi();
         stav.pocet = t.pocet();
         // zoznam úprav: prázdne úpravy na začiatku posunú dopredu, prvá úprava s médiom posunie začiatok
+        let (mut uprava, mut dalsie_upravy) = (None, false);
         if let Some(elst) = podbox(trak, b"edts")?.map(|e| podbox(e, b"elst")).transpose()?.flatten() {
             let mut c = C { d: elst, p: 0 };
             let (v, _) = c.plny()?;
@@ -896,9 +900,15 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
                     }
                 } else {
                     stav.posun_uprav = prazdne.saturating_sub(cas);
+                    uprava = Some((cas, trvanie));
+                    dalsie_upravy = c.zvysok().len() >= 12;
                     break;
                 }
             }
+        }
+        if stopa.kodek == Kodek::Aac {
+            let uprava = uprava.map(|(od, trvanie)| (od, if dalsie_upravy { 0 } else { trvanie }));
+            self.vypln_aac(&mut stav, uprava, mierka, mierka_filmu);
         }
         // snímková frekvencia videa z `stts` (žiadosť A5, bod 2): trvanie behu s najviac vzorkami – mierka/trvanie,
         // prichytená k typickej hodnote (ako `DefaultDuration` v Matroske), inak presný zlomok mierky
@@ -917,6 +927,38 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
             v.prekladane = prekladane;
         }
         Ok(Some((stopa, stav)))
+    }
+
+    /// **Bez medzery (31. 12. 2026):** kodér AAC pridá pred zvuk nábeh a za zvuk výplň do celého rámca. Koniec zvuku
+    /// povie značka `iTunSMPB` (nábeh, výplň, počet vzoriek – šestnástkovo), kratšia posledná vzorka v `stts`, inak
+    /// dĺžka úpravy v `elst` ako (`media_time`, trvanie v mierke filmu). Nábeh bez `elst` povie `iTunSMPB`.
+    fn vypln_aac(&self, s: &mut StavStopy, uprava: Option<(i64, i64)>, mierka: u32, mierka_filmu: u32) {
+        let Some(&(_, ramec)) = s.t.stts.iter().max_by_key(|r| r.0).filter(|r| r.1 > 0) else { return };
+        let spolu = s.t.stts.iter().map(|&(n, d)| u64::from(n) * u64::from(d)).sum::<u64>();
+        let mut koniec = i64::try_from(spolu).unwrap_or(i64::MAX);
+        let znacka = self.znacky.as_ref().and_then(|z| z.hodnota("iTunSMPB")).and_then(|t| {
+            let v: Vec<i64> =
+                t.split_whitespace().take(4).filter_map(|x| i64::from_str_radix(x, 16).ok()).collect();
+            let v = <[i64; 4]>::try_from(v).ok()?;
+            // hodnoty musia sedieť s počtom rámcov, inak značka patrí inému kódovaniu
+            let cele = v[1].checked_add(v[2])?.checked_add(v[3])?;
+            (v[3] > 0 && (cele - koniec).abs() < 2 * i64::from(ramec)).then_some((v[1], v[3]))
+        });
+        if let Some((nabeh, vzoriek)) = znacka {
+            if uprava.is_none_or(|u| u.0 == 0) {
+                s.posun_uprav = s.posun_uprav.saturating_sub(nabeh);
+            }
+            koniec = koniec.min(nabeh + vzoriek);
+        } else if let Some((od, trvanie)) = uprava.filter(|u| u.1 > 0 && mierka_filmu > 0) {
+            // mierka filmu býva hrubá (1 ms): kratší koniec z nej platí, len keď rozdiel nie je zaokrúhlenie
+            let v_tikoch = |x: i64| i128::from(x) * i128::from(mierka) / i128::from(mierka_filmu);
+            let po = i64::try_from(i128::from(od) + v_tikoch(trvanie) + v_tikoch(1)).unwrap_or(i64::MAX);
+            // viac ako tri rámce nie sú výplň, ale strih; ten sa hrá ako doteraz
+            if koniec.saturating_sub(po) < 3 * i64::from(ramec) {
+                koniec = koniec.min(po);
+            }
+        }
+        s.koniec_zvuku = Some((koniec, i64::from(ramec)));
     }
 
     /// Počet záznamov tabuľky so záznamom `velkost` B – overený voči zvyšku boxu (žiadna alokácia podľa
@@ -943,7 +985,9 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
             trvanie_spolu = n as u64 * trvanie as u64;
         }
         let klucovy = s.t.klucova(i);
-        let dts = (dts.min(i64::MAX as u64) as i64).saturating_add(s.posun_uprav);
+        let dts = dts.min(i64::MAX as u64) as i64;
+        let vypln = s.koniec_zvuku.map_or(0, |(koniec, ramec)| (dts + ramec - koniec).clamp(0, ramec));
+        let dts = dts.saturating_add(s.posun_uprav);
         let pts = dts.saturating_add(s.t.cts_posun(i));
         if self.zivy && poloha + velkost > self.c.dlzka() {
             return Ok(None); // údaje vzorky ešte neprišli
@@ -953,16 +997,17 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
         let data = self.c.presne(poloha, dlzka)?.to_vec();
         // zvuk pred začiatkom úpravy (media_time v elst – oneskorenie kodéra) sa neprehrá: orezanie začiatku
         // rámca v počte vzoriek (ISO/IEC 14496-12 §8.6.6)
-        let orezat_zaciatok = match self.stopy[ix].zvuk {
-            Some(z) if pts < 0 && trvanie_spolu > 0 => {
-                let tikov = (-pts).min(trvanie_spolu as i64) as i128;
+        let vzoriek = |tikov: i64| match self.stopy[ix].zvuk {
+            Some(z) if tikov > 0 => {
                 let zakladna = self.stopy[ix].zakladna;
-                let vzoriek =
-                    tikov * zakladna.citatel() as i128 * z.frekvencia as i128 / zakladna.menovatel() as i128;
-                vzoriek.clamp(0, u32::MAX as i128) as u32
+                let n = tikov as i128 * zakladna.citatel() as i128 * z.frekvencia as i128
+                    / zakladna.menovatel() as i128;
+                n.clamp(0, u32::MAX as i128) as u32
             }
             _ => 0,
         };
+        let orezat_zaciatok = vzoriek((-pts).min(trvanie_spolu as i64));
+        let orezat_koniec = vzoriek(vypln);
         let s = &mut self.stav[ix];
         s.dalsia += n;
         Ok(Some(Paket {
@@ -974,7 +1019,7 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
             klucovy,
             prerusenie: std::mem::take(&mut s.prerusenie),
             orezat_zaciatok,
-            orezat_koniec: 0,
+            orezat_koniec,
             pozicia: poloha,
         }))
     }

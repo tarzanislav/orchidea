@@ -21,6 +21,7 @@ use crate::hudba::radio::{Overenie, uprav_adresu};
 use orchidea_media::json::Json;
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tvar::{Vypis, cislo, citaj_kluc, kluc, strana};
 
@@ -48,6 +49,12 @@ pub(super) struct KartaLyry {
     nazov_radia: NazovRadia,
     /// v prehrávači je skladba z radu
     hra_skladba: bool,
+    /// čo hrá a čo má hrať potom, a číslo, ktoré sa s tým mení ([`Platnost`])
+    potom: (Option<u64>, Option<u64>),
+    platnost: Arc<AtomicU64>,
+    /// nameraný tón A v desatinách Hz, 0 = ešte nie je
+    ton_a: Arc<AtomicU32>,
+    ukazany_ton: u32,
 }
 
 impl KartaLyry {
@@ -60,11 +67,33 @@ impl KartaLyry {
             hra_radio: None,
             nazov_radia: NazovRadia::default(),
             hra_skladba: false,
+            potom: (None, None),
+            platnost: Arc::default(),
+            ton_a: Arc::default(),
+            ukazany_ton: 0,
         }
     }
 
-    /// Prevezme názov skladby z rádia; `true` = zmenil sa.
+    /// Rad sa mohol zmeniť. Keď má po hrajúcej skladbe hrať niečo iné ako doteraz, pripravené prestane platiť hneď tu,
+    /// nie až keď sa to prehrávač dozvie. `true` = zmenilo sa.
+    fn obnov_potom(&mut self) -> bool {
+        let teraz = (self.rad.hrajuca().map(|p| p.k), self.rad.potom().map(|p| p.k));
+        if teraz == self.potom {
+            return false;
+        }
+        self.potom = teraz;
+        self.platnost.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+
+    /// Prevezme názov skladby z rádia a nameraný tón; `true` = zmenili sa.
     fn obnov_nazov(&mut self) -> bool {
+        let ton = self.ton_a.load(Ordering::Relaxed);
+        let zmena = std::mem::replace(&mut self.ukazany_ton, ton) != ton;
+        self.obnov_nazov_radia() || zmena
+    }
+
+    fn obnov_nazov_radia(&mut self) -> bool {
         let Some((_, nazov)) = &mut self.hra_radio else { return false };
         let novy = self.nazov_radia.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let zmena = *nazov != novy;
@@ -160,6 +189,14 @@ impl Riadenie {
         if prezera || !bez_kniznice {
             self.hudba.treba(prezera);
         }
+        let v = self.vykonaj_lyry(prikaz, j);
+        if self.karta_lyry.obnov_potom() && self.karta_lyry.hra_skladba && self.ziadost.is_none() {
+            self.ziadost = Some(ZiadostOkna::ZmenaRadu);
+        }
+        v
+    }
+
+    fn vykonaj_lyry(&mut self, prikaz: &str, j: &Json) -> Vysledok {
         match prikaz {
             "ly_kniznica" => Ok(self.lyra_kniznica()),
             "ly_priecinok" => self.lyra_priecinok(j),
@@ -192,8 +229,11 @@ impl Riadenie {
             "ly_radio_pridaj" => self.lyra_radio_pridaj(j),
             "ly_radio_uprav" => self.lyra_radio_uprav(j),
             "ly_zvuk" => Ok(self.lyra_zvuk(j)),
-            // hodnoty z prehrávača zatiaľ nechodia (vlákno D); stránka sa vtedy nepýta, len nič nekreslí
-            "ly_vizualizer" => Ok(Json::Null),
+            // hodnoty posiela prehrávač udalosťou `vizualizer`
+            "ly_vizualizer" => {
+                self.ziadost = Some(ZiadostOkna::Vizualizer(ano(j, "ano").unwrap_or(true)));
+                Ok(Json::Null)
+            }
             _ => Err("neznámy príkaz".into()),
         }
     }
@@ -529,8 +569,14 @@ impl Riadenie {
             ("celkom", cislo(r.polozky().len())),
             ("nahodne", r.nahodne().into()),
             ("opakovat", slovo_opakovania(r.opakovat).into()),
-            // meria sa v prehrávači (vlákno D)
-            ("ton_a", Json::Null),
+            // meria sa v prehrávači
+            (
+                "ton_a",
+                match karta.ukazany_ton {
+                    0 => Json::Null,
+                    t => Json::Cislo(format!("{}.{}", t / 10, t % 10)),
+                },
+            ),
         ])
     }
 
@@ -675,6 +721,9 @@ impl Riadenie {
         if n != predtym {
             self.uloz_nastavenia();
             self.zmena = true;
+            if (n.vyrovnat, n.ladenie) != (predtym.vyrovnat, predtym.ladenie) {
+                self.ziadost = Some(ZiadostOkna::ZvukHudby(n.vyrovnat, n.ladenie));
+            }
         }
         obj(vec![
             ("vyrovnat", n.vyrovnat.into()),
