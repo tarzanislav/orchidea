@@ -732,7 +732,10 @@ impl Vlakno {
             Ok(z) => {
                 let druh = z.zoznam.druh;
                 let ids = self.pridaj(z.polozky, false);
-                self.zmen(|s| s.karta.obsah.entry(id.into()).or_default().prisla(ids.clone(), teraz));
+                self.zmen(|s| {
+                    s.karta.obsah.entry(id.into()).or_default().prisla(ids.clone(), teraz);
+                    s.karta.uprac();
+                });
                 self.zosulad_znacky(&druh, &ids);
             }
             Err(e) => self.zmen(|s| s.karta.neprisla(&Co::Obsah(id.into()), text_chyby(&e), teraz)),

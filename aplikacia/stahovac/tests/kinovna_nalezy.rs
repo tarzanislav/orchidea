@@ -221,6 +221,27 @@ fn posun_a_skok_na_koniec() {
     s.uprac();
 }
 
+/// Server práve odmietol inú otázku: titulky, ktoré si človek vybral, prídu o chvíľu samy.
+#[test]
+fn titulky_pockaju_na_server() {
+    let s = Skuska::nova("titulky", 30, 5, 60);
+    s.k.svet().subor = Some(kinovna::film());
+    let d = s.h().otvor(r#"{"druh":"kn_film","kluc":"ff5"}"#.into(), &|| true).unwrap();
+    let k = otvor(&d).unwrap();
+    s.cakaj_server("začiatok", |k| !k.svet().priebeh.is_empty());
+    s.k.svet().odmieta = Some(429);
+    s.ok(r#"{"prikaz":"kn_detail","kluc":"ff9"}"#);
+    s.cakaj_server("odmietnutie", |k| k.pocty(0).contains_key("podrobnosti titulu"));
+    s.k.svet().odmieta = None;
+    std::thread::sleep(Duration::from_millis(100));
+    let od = Instant::now();
+    d.pozeranie.titulky(3);
+    s.cakaj_server("titulky", |k| k.pocty(0).contains_key("titulky"));
+    assert!(od.elapsed() > Duration::from_secs(5), "server si vypýtal pokoj");
+    drop((k, d));
+    s.uprac();
+}
+
 /// Prúd, ktorý server pripravuje, sa hlási do minúty; súbor bez zmeny zriedkavejšie.
 #[test]
 fn hlasenie_pri_hls_do_minuty() {
