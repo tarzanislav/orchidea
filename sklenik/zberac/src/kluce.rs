@@ -5,7 +5,8 @@
 //!   verejné kľúče vypíše a uloží do [`SUBOR_VEREJNYCH`]. **Existujúce kľúče nikdy neprepíše** – len ich ukáže.
 //! - `--kluce-zaloha <cieľ na USB> [priečinok KLUCE]` – heslo si vypýta v okne konzoly (nezobrazuje sa, dvakrát, aspoň
 //!   [`HESLO_NAJMENEJ`] znakov) a zapíše nový súbor zálohy; hneď ho z cieľa prečíta, otvorí a porovná.
-//! - `--kluce-obnova <súbor zálohy> <priečinok KLUCE>` – na novom počítači z hesla obnoví [`SUBOR_TAJNYCH`].
+//! - `--kluce-obnova <súbor zálohy> <priečinok KLUCE>` – na novom počítači z hesla obnoví [`SUBOR_TAJNYCH`]. Starý
+//!   súbor, ktorý tento počítač neotvorí alebo je poškodený, premenuje ([`odloz`]) – **nikdy ho nezmaže**.
 //!
 //! **Tvar zálohy** (text, konce riadkov LF): komentáre `#`, potom presne riadky `format=`, `kdf=pbkdf2-hmac-sha256`,
 //! `kroky=`, `sol=` (32 B), `nonce=` (12 B), `odtlacok=` (verejných kľúčov), `data=` – všetko šestnástkovo. Kľúč
@@ -143,26 +144,83 @@ fn cesta_tajnych(p: &Path) -> PathBuf {
     if p.is_dir() { p.join(SUBOR_TAJNYCH) } else { p.to_path_buf() }
 }
 
+/// Prečo sa tajné kľúče nenačítali (texty sú bez obsahu súboru).
+#[derive(Debug)]
+enum Nenacitane {
+    /// súbor sa nedá prečítať (nie je, zamknutý, bez práv)
+    Citanie(String),
+    /// Windows obsah neotvoril – iný používateľ, iný počítač, nová inštalácia
+    Neotvorene(String),
+    /// nedopísaný alebo zmenený súbor
+    Poskodene(&'static str),
+}
+
+/// [`nacitaj`] s rozlíšenou príčinou.
+fn nacitaj_subor(c: &Path, o: &Ochrana) -> Result<TajneKluce, Nenacitane> {
+    use Nenacitane::{Citanie, Neotvorene, Poskodene};
+    let t = fs::read(c).map_err(|e| Citanie(e.to_string()))?;
+    let t = String::from_utf8(t).map_err(|_| Poskodene("nie je to súbor tajných kľúčov kanála"))?;
+    let blok = pole(&t, "dpapi")
+        .and_then(z_hex)
+        .filter(|b| !b.is_empty())
+        .ok_or(Poskodene("nie je to súbor tajných kľúčov kanála alebo je nedopísaný"))?;
+    let mut b = (o.otvor)(&blok).map_err(|e| Neotvorene(e.to_string()))?;
+    let k = TajneKluce::z_bajtov(&b);
+    zotri(&mut b);
+    let k = k.ok_or(Poskodene("obsah je poškodený"))?;
+    if pole(&t, "odtlacok") != Some(k.odtlacok().as_str()) {
+        return Err(Poskodene("odtlačok nesedí – súbor je poškodený"));
+    }
+    Ok(k)
+}
+
 /// Tajné kľúče zo súboru [`SUBOR_TAJNYCH`] (`cesta` = súbor alebo priečinok kľúčov).
 pub fn nacitaj(cesta: &Path, o: &Ochrana) -> Result<TajneKluce, String> {
     let c = cesta_tajnych(cesta);
-    let chyba = |e: &str| format!("{}: {e}", c.display());
-    let t = fs::read_to_string(&c).map_err(|e| chyba(&e.to_string()))?;
-    let blok =
-        pole(&t, "dpapi").and_then(z_hex).ok_or_else(|| chyba("nie je to súbor tajných kľúčov kanála"))?;
-    let mut b = (o.otvor)(&blok).map_err(|e| {
-        chyba(&format!(
-            "Windows kľúče neotvoril – vytvoril ich iný používateľ alebo iný počítač? ({e}) Obnov ich zo zálohy: \
-             --kluce-obnova"
-        ))
-    })?;
-    let k = TajneKluce::z_bajtov(&b);
-    zotri(&mut b);
-    let k = k.ok_or_else(|| chyba("obsah je poškodený – obnov kľúče zo zálohy (--kluce-obnova)"))?;
-    if pole(&t, "odtlacok") != Some(k.odtlacok().as_str()) {
-        return Err(chyba("odtlačok nesedí – súbor je poškodený"));
+    nacitaj_subor(&c, o).map_err(|e| {
+        let e = match e {
+            Nenacitane::Citanie(e) => e,
+            Nenacitane::Neotvorene(e) => format!(
+                "Windows kľúče neotvoril – vytvoril ich iný používateľ alebo iný počítač? ({e}) {OBNOV_ZO_ZALOHY}"
+            ),
+            Nenacitane::Poskodene(e) => format!("{e}. {}", co_s_poskodenym(&c)),
+        };
+        format!("{}: {e}", c.display())
+    })
+}
+
+/// Rada pri kľúčoch, ktoré sa nedajú použiť.
+const OBNOV_ZO_ZALOHY: &str = "Obnov ich zo zálohy na USB: spusti KLUCE-OBNOVA.bat – tento súbor sám odloží pod iným \
+     menom, nič nezmaže.";
+
+/// Čo má človek urobiť s poškodeným súborom tajných kľúčov: kým nevznikli verejné kľúče, tvorba sa nedokončila a kľúče
+/// ešte nikto nepoužíva – stačia nové.
+fn co_s_poskodenym(tajny: &Path) -> String {
+    if tajny.with_file_name(SUBOR_VEREJNYCH).symlink_metadata().is_ok() {
+        return OBNOV_ZO_ZALOHY.into();
     }
-    Ok(k)
+    format!(
+        "Vytváranie kľúčov sa asi prerušilo (vypnutý počítač?). Ak si z týchto kľúčov ešte neposlal {SUBOR_VEREJNYCH} \
+         vláknu A, nikto ich nepoužíva: premenuj súbor {SUBOR_TAJNYCH} na {SUBOR_TAJNYCH}.stary a spusti \
+         KLUCE-VYTVORIT.bat znova. Ak už máš zálohu na USB, spusti radšej KLUCE-OBNOVA.bat."
+    )
+}
+
+/// Premenuje súbor, ktorý sa nedá otvoriť, na `<meno>.neotvoritelny-RRRR-MM-DD_hh-mm-ss` (keď také meno už je, pridá
+/// poradie). **Nič nemaže ani neprepisuje.** Vráti nové meno.
+fn odloz(subor: &Path, cas: crate::sklad::Cas) -> Result<String, String> {
+    let meno = subor.file_name().unwrap_or_default().to_string_lossy();
+    let zaklad = format!(
+        "{meno}.neotvoritelny-{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
+        cas.0, cas.1, cas.2, cas.3, cas.4, cas.5
+    );
+    let volne = (1..100)
+        .map(|i| if i == 1 { zaklad.clone() } else { format!("{zaklad}-{i}") })
+        .find(|m| subor.with_file_name(m).symlink_metadata().is_err());
+    let nove = volne.ok_or_else(|| format!("{}: nedá sa odložiť", subor.display()))?;
+    fs::rename(subor, subor.with_file_name(&nove))
+        .map_err(|e| format!("{} sa nedá premenovať: {e}", subor.display()))?;
+    Ok(nove)
 }
 
 fn text_verejnych(k: &TajneKluce) -> String {
@@ -210,16 +268,24 @@ pub fn uloz(d: &Path, k: &TajneKluce, o: &Ochrana) -> Result<(), String> {
         .map_err(|e| format!("skúšobný podpis: {e}"))
 }
 
-/// Uloží verejné kľúče; existujúci súbor musí mať tie isté (inak chyba – neprepisuje sa).
-fn uloz_verejne(d: &Path, k: &TajneKluce) -> Result<(), String> {
+/// Je v priečinku súbor verejných kľúčov k `k`? Súbor s inými kľúčmi je chyba (neprepisuje sa).
+fn ma_verejne(d: &Path, k: &TajneKluce) -> Result<bool, String> {
     let cesta = d.join(SUBOR_VEREJNYCH);
     let text = text_verejnych(k);
     match fs::read_to_string(&cesta) {
-        Ok(t) if ["p384", "slhdsa"].iter().all(|m| pole(&t, m) == pole(&text, m)) => Ok(()),
+        Ok(t) if ["p384", "slhdsa"].iter().all(|m| pole(&t, m) == pole(&text, m)) => Ok(true),
         Ok(_) => Err(format!("{} už je a má iné kľúče – neprepisujem ho", cesta.display())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => novy_subor(&cesta, text.as_bytes()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("{}: {e}", cesta.display())),
     }
+}
+
+/// Uloží verejné kľúče, keď tam ešte nie sú.
+fn uloz_verejne(d: &Path, k: &TajneKluce) -> Result<(), String> {
+    if ma_verejne(d, k)? {
+        return Ok(());
+    }
+    novy_subor(&d.join(SUBOR_VEREJNYCH), text_verejnych(k).as_bytes())
 }
 
 /// `--kanal-kluce`: vytvorí kľúče, alebo ukáže existujúce. Vráti text pre človeka (len verejné údaje).
@@ -235,7 +301,7 @@ pub fn vytvor(priecinok: &Path, o: &Ochrana) -> Result<String, String> {
     } else {
         if priecinok.join(SUBOR_VEREJNYCH).symlink_metadata().is_ok() {
             return Err(format!(
-                "v {} je {SUBOR_VEREJNYCH}, ale tajné kľúče chýbajú – obnov ich zo zálohy (--kluce-obnova); nové by \
+                "v {} je {SUBOR_VEREJNYCH}, ale tajné kľúče chýbajú – obnov ich zo zálohy (KLUCE-OBNOVA.bat); nové by \
                  krabičky neprijali",
                 priecinok.display()
             ));
@@ -455,8 +521,15 @@ fn zalohuj_do(
     ))
 }
 
-/// `--kluce-obnova`: kľúče zo zálohy uloží do priečinka `kluce` (chránené týmto počítačom). Iné kľúče neprepíše.
-pub fn obnov(zaloha: &Path, kluce: &Path, o: &Ochrana, heslo: &mut Heslo<'_>) -> Result<String, String> {
+/// `--kluce-obnova`: kľúče zo zálohy uloží do priečinka `kluce` (chránené týmto počítačom). Iné kľúče neprepíše; súbor,
+/// ktorý tento počítač neotvorí, najprv odloží ([`odloz`]).
+pub fn obnov(
+    zaloha: &Path,
+    kluce: &Path,
+    o: &Ochrana,
+    heslo: &mut Heslo<'_>,
+    cas: crate::sklad::Cas,
+) -> Result<String, String> {
     let z = rozober_zalohu(&fs::read_to_string(zaloha).map_err(|e| format!("{}: {e}", zaloha.display()))?)?;
     fs::create_dir_all(kluce).map_err(|e| format!("{}: {e}", kluce.display()))?;
     if v_repozitari(kluce) {
@@ -474,22 +547,49 @@ pub fn obnov(zaloha: &Path, kluce: &Path, o: &Ochrana, heslo: &mut Heslo<'_>) ->
         println!("Zlé heslo (alebo je súbor zálohy zmenený). Skús znova.");
     }
     let k = k.ok_or("záloha sa neotvorila – nič sa nezmenilo")?;
-    if kluce.join(SUBOR_TAJNYCH).symlink_metadata().is_ok() {
-        let tam = nacitaj(kluce, o)?;
-        if tam.odtlacok() != k.odtlacok() {
-            return Err(format!(
-                "v {} sú iné kľúče ({}) ako v zálohe ({}) – neprepisujem ich",
-                kluce.display(),
-                tam.odtlacok(),
-                k.odtlacok()
-            ));
+    // iné verejné kľúče v priečinku = iná záloha; zistí sa skôr, ako sa čokoľvek zmení
+    ma_verejne(kluce, &k)?;
+    let tajny = kluce.join(SUBOR_TAJNYCH);
+    let mut odlozeny = None;
+    if tajny.symlink_metadata().is_ok() {
+        match nacitaj_subor(&tajny, o) {
+            Ok(tam) if tam.odtlacok() == k.odtlacok() => {
+                uloz_verejne(kluce, &k)?;
+                return Ok(format!(
+                    "Tie isté kľúče tu už sú – nič sa nezmenilo (odtlačok {}).",
+                    k.odtlacok()
+                ));
+            }
+            Ok(tam) => {
+                return Err(format!(
+                    "v {} sú iné kľúče ({}) ako v zálohe ({}) – neprepisujem ich",
+                    kluce.display(),
+                    tam.odtlacok(),
+                    k.odtlacok()
+                ));
+            }
+            Err(Nenacitane::Citanie(e)) => return Err(format!("{}: {e}", tajny.display())),
+            Err(Nenacitane::Neotvorene(_) | Nenacitane::Poskodene(_)) => {
+                odlozeny = Some(odloz(&tajny, cas)?);
+            }
         }
-        uloz_verejne(kluce, &k)?;
-        return Ok(format!("Tie isté kľúče tu už sú – nič sa nezmenilo (odtlačok {}).", k.odtlacok()));
     }
-    uloz(kluce, &k, o)?;
+    if let Err(e) = uloz(kluce, &k, o) {
+        // odložený súbor sa vráti pod pôvodné meno (keď tam nič nie je) – priečinok ostane, ako bol
+        if let Some(m) = odlozeny.filter(|_| tajny.symlink_metadata().is_err()) {
+            let _ = fs::rename(kluce.join(m), &tajny);
+        }
+        return Err(e);
+    }
     uloz_verejne(kluce, &k)?;
-    Ok(format!("Kľúče sú obnovené v {} (odtlačok {}), skúšobný podpis sedí.", kluce.display(), k.odtlacok()))
+    let odlozene = odlozeny.map_or(String::new(), |m| {
+        format!("\nStarý súbor, ktorý sa na tomto počítači nedal otvoriť, je odložený ako {m} (nezmazal sa).")
+    });
+    Ok(format!(
+        "Kľúče sú obnovené v {} (odtlačok {}), skúšobný podpis sedí.{odlozene}",
+        kluce.display(),
+        k.odtlacok()
+    ))
 }
 
 /// Predvolený priečinok kľúčov: `KLUCE` vedľa priečinka, v ktorom je program (`…\ZBER_MERANI` → `…\KLUCE`).
@@ -507,7 +607,7 @@ pub fn prikaz(prikaz: &str, arg: &[String], cas: crate::sklad::Cas) -> Result<()
             zalohuj(Path::new(ciel), &kluce, &SYSTEM, &mut heslo_z_konzoly, cas)?
         }
         ("--kluce-obnova", [zaloha, d]) => {
-            obnov(Path::new(zaloha), Path::new(d), &SYSTEM, &mut heslo_z_konzoly)?
+            obnov(Path::new(zaloha), Path::new(d), &SYSTEM, &mut heslo_z_konzoly, cas)?
         }
         _ => {
             return Err("použitie: orchidea-zberac --kanal-kluce <priečinok KLUCE> | --kluce-zaloha <priečinok na USB> \
@@ -587,20 +687,22 @@ pub mod skusky {
         assert!(zalohuj_do(&usb, &kluce, &SKUSKA, &mut hesla(&[HESLO, HESLO]), CAS).is_err());
         assert_eq!(fs::read_to_string(&subor).unwrap(), zaloha);
         // obnova na „novom počítači“: raz zlé heslo, potom dobré
-        let t = obnov(&subor, &novy, &SKUSKA, &mut hesla(&["zle heslo 123456", HESLO])).unwrap();
+        let t = obnov(&subor, &novy, &SKUSKA, &mut hesla(&["zle heslo 123456", HESLO]), CAS).unwrap();
         assert!(t.contains("obnovené"), "{t}");
         assert_eq!(nacitaj(&novy, &SKUSKA).unwrap().do_bajtov(), b);
         assert_eq!(fs::read_to_string(novy.join(SUBOR_VEREJNYCH)).unwrap(), verejne);
-        assert!(obnov(&subor, &novy, &SKUSKA, &mut hesla(&[HESLO])).unwrap().contains("už sú"));
+        assert!(obnov(&subor, &novy, &SKUSKA, &mut hesla(&[HESLO]), CAS).unwrap().contains("už sú"));
         // priečinok s inými kľúčmi sa neprepíše
         let ine = d.join("INE");
         vytvor(&ine, &SKUSKA).unwrap();
         let pred = fs::read(ine.join(SUBOR_TAJNYCH)).unwrap();
-        assert!(obnov(&subor, &ine, &SKUSKA, &mut hesla(&[HESLO])).unwrap_err().contains("neprepisujem"));
+        assert!(
+            obnov(&subor, &ine, &SKUSKA, &mut hesla(&[HESLO]), CAS).unwrap_err().contains("neprepisujem")
+        );
         assert_eq!(fs::read(ine.join(SUBOR_TAJNYCH)).unwrap(), pred);
         // trikrát zlé heslo – nič nevznikne
         let prazdny = d.join("PRAZDNY");
-        assert!(obnov(&subor, &prazdny, &SKUSKA, &mut hesla(&["a", "b", "c", HESLO])).is_err());
+        assert!(obnov(&subor, &prazdny, &SKUSKA, &mut hesla(&["a", "b", "c", HESLO]), CAS).is_err());
         assert!(!prazdny.join(SUBOR_TAJNYCH).exists());
         // verejný súbor bez tajných kľúčov: nové kľúče nevzniknú
         fs::create_dir_all(d.join("LEN-VEREJNE")).unwrap();
@@ -609,6 +711,54 @@ pub mod skusky {
         // repozitár git
         fs::create_dir_all(d.join("repo/.git")).unwrap();
         assert!(vytvor(&d.join("repo/KLUCE"), &SKUSKA).unwrap_err().contains("repozitári"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **S2, D4:** obnova na počítači, ktorý starý súbor neotvorí (alebo je nedopísaný) – odloží ho pod iným menom,
+    /// nezmaže a pokračuje; cudzie verejné kľúče ani zlé heslo nič nezmenia. Vytváranie povie, čo urobiť.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok ani náhodu systému")]
+    fn h503_obnova_cez_neotvoritelny_subor() {
+        let d = docasny("neotvoritelny");
+        let kluce = d.join("KLUCE");
+        fs::create_dir_all(&kluce).unwrap();
+        let k = TajneKluce::z_nahody(&[7; NAHODA_KLUCOV_B]);
+        let subor = d.join("zaloha.txt");
+        fs::write(&subor, zasifruj_zalohu(&k, HESLO, &[1; 32], &[2; 12], KROKY_OD).unwrap()).unwrap();
+        let tajny = kluce.join(SUBOR_TAJNYCH);
+        let cudzi = "# x\nodtlacok=1111-2222-3333-4444\ndpapi=00ff\n";
+        // zlé heslo a iné verejné kľúče v priečinku – nič sa nezmení
+        fs::write(&tajny, cudzi).unwrap();
+        assert!(obnov(&subor, &kluce, &SKUSKA, &mut hesla(&["a", "b", "c"]), CAS).is_err());
+        fs::write(kluce.join(SUBOR_VEREJNYCH), "p384=04\nslhdsa=00\n").unwrap();
+        let e = obnov(&subor, &kluce, &SKUSKA, &mut hesla(&[HESLO]), CAS).unwrap_err();
+        assert!(e.contains("iné kľúče") && fs::read_dir(&kluce).unwrap().count() == 2, "{e}");
+        fs::remove_file(kluce.join(SUBOR_VEREJNYCH)).unwrap();
+        // súbor z iného počítača a potom (v tej istej sekunde) nedopísaný – obidva ostanú odložené
+        let nedopisany = "# x\nodtlacok=1111-2222-3333-4444\ndpa";
+        for (i, stary) in [cudzi, nedopisany].iter().enumerate() {
+            fs::write(&tajny, stary).unwrap();
+            let t = obnov(&subor, &kluce, &SKUSKA, &mut hesla(&[HESLO]), CAS).unwrap();
+            let meno = format!(
+                "{SUBOR_TAJNYCH}.neotvoritelny-2027-01-01_10-20-30{}",
+                if i == 0 { "" } else { "-2" }
+            );
+            assert!(t.contains("obnovené") && t.contains(&meno), "{t}");
+            assert_eq!(fs::read_to_string(kluce.join(&meno)).unwrap(), *stary);
+            assert_eq!(nacitaj(&kluce, &SKUSKA).unwrap().odtlacok(), k.odtlacok());
+        }
+        // ochrana zlyhá – starý súbor je späť pod svojím menom
+        fs::write(&tajny, cudzi).unwrap();
+        let pokazena = Ochrana { chran: |_| Err(io::Error::other("nejde")), ..SKUSKA };
+        assert!(obnov(&subor, &kluce, &pokazena, &mut hesla(&[HESLO]), CAS).is_err());
+        assert_eq!(fs::read_to_string(&tajny).unwrap(), cudzi);
+        // vytváranie s nedopísaným súborom: bez verejných kľúčov poradí nové, s nimi obnovu; nič nezmení
+        fs::write(&tajny, nedopisany).unwrap();
+        assert!(vytvor(&kluce, &SKUSKA).unwrap_err().contains("KLUCE-OBNOVA.bat"));
+        fs::remove_file(kluce.join(SUBOR_VEREJNYCH)).unwrap();
+        let e = vytvor(&kluce, &SKUSKA).unwrap_err();
+        assert!(e.contains("premenuj súbor") && e.contains("KLUCE-VYTVORIT.bat znova"), "{e}");
+        assert_eq!(fs::read_to_string(&tajny).unwrap(), nedopisany);
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -685,6 +835,7 @@ pub mod skusky {
         for (zly, co) in [
             (dobry.replace(&cudzi, "00"), "iný počítač"),
             (dobry.replace("dpapi=", "dpap="), "nie je to súbor"),
+            (dobry[..dobry.find("dpapi=").unwrap() + 6].to_string(), "nedopísaný"),
             (dobry.replace(&k.odtlacok(), "0000-0000-0000-0000"), "odtlačok"),
             (dobry[..dobry.len() - 41].to_string() + "\n", "poškodený"),
         ] {
