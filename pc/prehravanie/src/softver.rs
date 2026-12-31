@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! **Dekódovanie procesorom** vlastnými dekodérmi: H.264, keď to grafická karta nevie alebo jej ovládač chýba,
-//! a MPEG-2 s MPEG-1 vždy, lebo je to pre procesor málo práce (1080i asi 7 ms na snímku).
+//! a MPEG-2, MPEG-1, MPEG-4 časť 2 (DivX, Xvid) a Motion JPEG vždy, lebo je to pre procesor málo práce (MPEG-2 1080i asi 7 ms na
+//! snímku).
 //!
 //! HEVC tu nie je: softvérový dekodér HEVC má v projekte výnimku len pre krabičky (R214).
 
 use crate::dekodovanie::Dekodovac;
+use orchidea_formaty::jpeg::film as mjpeg;
+use orchidea_formaty::obraz::Limity;
 use orchidea_h264::Sps;
 use orchidea_h264::nal::typ;
 use orchidea_h264::rozsah::over_sps;
@@ -12,6 +15,7 @@ use orchidea_h264_dekoder::{Dekoder, Obraz};
 use orchidea_hevc::nal::jednotky_annex_b;
 use orchidea_hevc::{PopisObrazu, rbsp};
 use orchidea_mpeg2_dekoder as mpeg2;
+use orchidea_mpeg4_dekoder as mpeg4;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Koľko hotových snímok smie naraz čakať na zobrazenie.
@@ -149,14 +153,112 @@ impl Dekodovac for SoftverH264 {
     }
 }
 
-/// MPEG-2 a MPEG-1: staršie stanice, DVD a súbory MPG.
+/// Motion JPEG: každý paket je samostatná snímka (staré fotoaparáty a webkamery).
 #[derive(Default)]
-pub struct SoftverMpeg2 {
-    dekoder: mpeg2::Dekoder,
+pub struct SoftverMjpeg {
+    zasoba: Arc<Zasoba>,
+    skryte: Vec<u64>,
+}
+
+/// Najväčšia snímka: 8K, spolu s koeficientmi do 512 MB.
+const NAJVIAC_MJPEG: Limity = Limity { pixelov: 8_192 * 4_608, bajtov: 512 << 20, metadat: 1 << 20 };
+
+impl Dekodovac for SoftverMjpeg {
+    type Snimka = SnimkaPamate;
+
+    fn volno(&self) -> bool {
+        Arc::strong_count(&self.zasoba) <= NAJVIAC_SNIMOK
+    }
+
+    fn paket(
+        &mut self,
+        data: &[u8],
+        id: u64,
+        len_prechod: bool,
+        von: &mut Vec<(u64, SnimkaPamate)>,
+    ) -> Result<(), String> {
+        // poškodená alebo prázdna snímka (fotoaparát ju vynechal): ostane vidno predošlú
+        let snimka = if len_prechod { None } else { mjpeg::citaj(data, &NAJVIAC_MJPEG).ok() };
+        let Some(s) = snimka else {
+            self.skryte.push(id);
+            return Ok(());
+        };
+        // JFIF: plný rozsah, matica BT.601
+        let popis = PopisObrazu::nove(Some((1, 1, 6)), true, None);
+        let polovica = s.sirka.div_ceil(2);
+        let hotova =
+            SnimkaPamate::nova(&self.zasoba, (s.sirka, s.vyska), popis, s.polia, |jas, farba, krok| {
+                for (c, z) in jas.chunks_mut(krok).zip(s.roviny[0].chunks_exact(s.sirka)) {
+                    c[..s.sirka].copy_from_slice(z);
+                }
+                let farby = s.roviny[1].chunks_exact(polovica).zip(s.roviny[2].chunks_exact(polovica));
+                for (c, (b, r)) in farba.chunks_mut(krok).zip(farby) {
+                    for (c, (b, r)) in c.as_chunks_mut::<2>().0.iter_mut().zip(b.iter().zip(r)) {
+                        *c = [*b, *r];
+                    }
+                }
+                Ok(())
+            });
+        von.extend(hotova.map(|h| (id, h)));
+        Ok(())
+    }
+
+    fn koniec(&mut self, _: &mut Vec<(u64, SnimkaPamate)>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn skryte(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.skryte)
+    }
+
+    fn posun(&mut self) {}
+}
+
+/// MPEG-2 a MPEG-1: staršie stanice, DVD a súbory MPG.
+pub type SoftverMpeg2 = SoftverStarsi<mpeg2::Dekoder>;
+/// MPEG-4 časť 2: súbory AVI s obrazom DivX a Xvid.
+pub type SoftverMpeg4 = SoftverStarsi<mpeg4::Dekoder>;
+
+/// Čo majú dekodéry MPEG-2 a MPEG-4 spoločné.
+pub trait StarsiDekoder: Default {
+    fn paket(&mut self, d: &[u8], id: u64) -> Result<Vec<mpeg2::Obraz>, String>;
+    fn koniec(&mut self) -> Vec<mpeg2::Obraz>;
+    fn preskakuj_b(&mut self, ano: bool);
+    fn skryte(&mut self) -> Vec<u64>;
+    fn reset(&mut self);
+}
+
+macro_rules! starsi {
+    ($d:ty) => {
+        impl StarsiDekoder for $d {
+            fn paket(&mut self, d: &[u8], id: u64) -> Result<Vec<mpeg2::Obraz>, String> {
+                self.paket(d, id)
+            }
+            fn koniec(&mut self) -> Vec<mpeg2::Obraz> {
+                self.koniec()
+            }
+            fn preskakuj_b(&mut self, ano: bool) {
+                self.preskakuj_b(ano);
+            }
+            fn skryte(&mut self) -> Vec<u64> {
+                self.skryte()
+            }
+            fn reset(&mut self) {
+                self.reset();
+            }
+        }
+    };
+}
+starsi!(mpeg2::Dekoder);
+starsi!(mpeg4::Dekoder);
+
+#[derive(Default)]
+pub struct SoftverStarsi<D> {
+    dekoder: D,
     zasoba: Arc<Zasoba>,
 }
 
-impl SoftverMpeg2 {
+impl<D> SoftverStarsi<D> {
     fn vydaj(&self, obrazy: Vec<mpeg2::Obraz>, von: &mut Vec<(u64, SnimkaPamate)>) {
         for o in obrazy {
             let s =
@@ -168,7 +270,7 @@ impl SoftverMpeg2 {
     }
 }
 
-impl Dekodovac for SoftverMpeg2 {
+impl<D: StarsiDekoder> Dekodovac for SoftverStarsi<D> {
     type Snimka = SnimkaPamate;
 
     fn volno(&self) -> bool {

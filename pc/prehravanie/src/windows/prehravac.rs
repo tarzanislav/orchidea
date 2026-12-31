@@ -19,7 +19,7 @@ use crate::obnova::Obnovy;
 pub use crate::prehravac::Prikaz;
 use crate::prehravac::nadvazanie::Hudba;
 use crate::prehravac::{Faza, Hlasitost, Povod, Slucka, Stav, TitulkyKZvuku, Zdroj};
-use crate::softver::{SoftverH264, SoftverMpeg2};
+use crate::softver::{SoftverH264, SoftverMjpeg, SoftverMpeg2, SoftverMpeg4};
 use orchidea_media::prehravanie::VolbyPrehravania;
 use orchidea_media::r5::{Obnova, TokVidea};
 use std::sync::Arc;
@@ -151,7 +151,7 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
     let (spolocna, z) = (grafika.clone(), zvonec.clone());
     let vyroba = move |tok, zlyhalo: u32| -> Result<VlaknoDekodera<Snimka>, String> {
         let (g, z) = (spolocna.teraz(), z.clone());
-        // procesor vie H.264 a MPEG-2; `zlyhalo` = karta nemala náhradu alebo zlyhala aj tá
+        // procesor vie H.264, MPEG-2 a MPEG-4 časť 2; `zlyhalo` = karta nemala náhradu alebo zlyhala aj tá
         let vie = if g.softverova || zlyhalo > 0 { KartaVie::default() } else { n.karta };
         let zobud = move || z.zazvon();
         let procesor = || Ok(Box::new(Ako(SoftverH264::default())) as Ktorykolvek<Snimka>);
@@ -163,6 +163,8 @@ fn slucka(n: Nastavenie, zvonec: &Zvonec) -> super::Result<SluckaWindows> {
                 return Ok(VlaknoDekodera::spusti(|| Ok(Ako(SoftverH264::default())), zobud));
             }
             TokVidea::Mpeg2 => return Ok(VlaknoDekodera::spusti(|| Ok(Ako(SoftverMpeg2::default())), zobud)),
+            TokVidea::Mjpeg => return Ok(VlaknoDekodera::spusti(|| Ok(Ako(SoftverMjpeg::default())), zobud)),
+            TokVidea::Mpeg4 => return Ok(VlaknoDekodera::spusti(|| Ok(Ako(SoftverMpeg4::default())), zobud)),
             TokVidea::Hevc if vie.hevc || vie.hevc_desat => {
                 (Box::new(move || Ok(Box::new(Ako(DekoderHevc::novy(&g, vie))))), None)
             }

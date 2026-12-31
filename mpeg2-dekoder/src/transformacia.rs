@@ -44,13 +44,24 @@ fn otoc(f: &[Osem; 8]) -> [Osem; 8] {
 
 /// Vzorky (alebo rozdiely) z koeficientov po riadkoch.
 pub fn spatna(k: &[i16; 64]) -> [i16; 64] {
+    vypocet(k, 0.0)
+}
+
+/// To isté, ale presná polovica (v rovnomernej ploche MPEG-4 je častá) sa vždy zaokrúhli nahor ako v celočíselnej
+/// transformácii kodérov. Obraz sa potom ani po stovkách snímok od kodéra nevzdiali.
+pub fn spatna_nahor(k: &[i16; 64]) -> [i16; 64] {
+    vypocet(k, 1.0 / 2_048.0)
+}
+
+#[inline(always)]
+fn vypocet(k: &[i16; 64], pridaj: f32) -> [i16; 64] {
     // pripočítanie 1,5·2^23 zaokrúhli a celé číslo ostane v dolných bitoch
     const POSUN: f32 = 12_582_912.0;
     let f: [Osem; 8] = std::array::from_fn(|y| std::array::from_fn(|x| f32::from(k[y * 8 + x])));
     let v = otoc(&smer(&otoc(&smer(&f))));
     let mut von = [0; 64];
     for (r, z) in von.as_chunks_mut::<8>().0.iter_mut().zip(&v) {
-        *r = z.map(|x| (x + POSUN).to_bits() as i16);
+        *r = z.map(|x| (x + pridaj + POSUN).to_bits() as i16);
     }
     von
 }
@@ -75,6 +86,16 @@ mod skusky {
     }
 
     #[test]
+    fn polovica_nahor() {
+        let plocha = |dc| {
+            let mut k = [0; 64];
+            k[0] = dc;
+            spatna_nahor(&k)[9]
+        };
+        assert_eq!([4, 12, -4, -12, 5].map(plocha), [1, 2, 0, -1, 1]);
+    }
+
+    #[test]
     fn zaokruhlena_presna_hodnota() {
         let mut s = 7u32;
         let mut nahodne = move |rozsah: i32| {
@@ -86,8 +107,11 @@ mod skusky {
             let vsetky = i % 2 == 0;
             let k: [i16; 64] =
                 std::array::from_fn(|j| if vsetky || j < 6 { nahodne(rozsah) as i16 } else { 0 });
-            for (v, p) in spatna(&k).iter().zip(vzorec(&k)) {
-                assert!((f64::from(*v) - p).abs() < 0.502, "{v} a {p}");
+            for ((v, h), p) in spatna(&k).iter().zip(spatna_nahor(&k)).zip(vzorec(&k)) {
+                assert!(
+                    (f64::from(*v) - p).abs() < 0.502 && (f64::from(h) - p).abs() < 0.502,
+                    "{v} {h} a {p}"
+                );
             }
         }
     }

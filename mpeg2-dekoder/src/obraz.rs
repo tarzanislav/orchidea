@@ -31,7 +31,8 @@ impl Snimka {
 /// Obraz na výstupe (8 bitov, 4:2:0).
 #[derive(Debug, Clone)]
 pub struct Obraz {
-    pub(crate) snimka: Arc<Snimka>,
+    #[doc(hidden)]
+    pub snimka: Arc<Snimka>,
     pub sirka: usize,
     pub vyska: usize,
     pub popis: PopisObrazu,

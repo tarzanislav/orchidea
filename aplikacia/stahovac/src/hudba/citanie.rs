@@ -26,8 +26,8 @@ pub fn je_hudba(meno: &str) -> bool {
 
 /// Prehrá to náš prehrávač? Skladba, ktorá by nehrala, v knižnici byť nemá.
 fn vieme(k: &Kodek) -> bool {
-    use Kodek::{Aac, AacLatm, Ac3, Eac3, Flac, MpegAudio, Opus, Pcm};
-    matches!(k, Flac | Opus | MpegAudio { .. } | Aac | AacLatm | Ac3 | Eac3 | Pcm(_))
+    use Kodek::{Aac, AacLatm, Ac3, Eac3, Flac, MpegAudio, Opus, Pcm, Vorbis};
+    matches!(k, Flac | Opus | MpegAudio { .. } | Aac | AacLatm | Ac3 | Eac3 | Pcm(_) | Vorbis)
 }
 
 /// Súbor otvorený len na čítanie; `None` = nie je to súbor, ktorý vieme čítať.

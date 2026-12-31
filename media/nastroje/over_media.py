@@ -22,7 +22,7 @@ Použitie: over_media.py <cesta k media_pakety> <pracovný priečinok> [cesta k 
 S tretím argumentom sa súbory Ogg aj dekódujú (`kontajner::otvor` + `DekoderZvuku`, príklad `media_mpa
 --kontajner`) a porovnajú s dekódovaním FFmpeg: počet vzoriek po pre-skip a orezaní stránkou EOS (RFC 7845 §4.1,
 §4.5) presne ako rozhodca, FLAC bit po bite, Opus s odstupom signálu od rozdielu ≥ 100 dB (dekodér FFmpeg nie je
-bitovo zhodný s libopus; bitovú presnosť proti libopus overuje over_opus.py). Vorbis sa nedekóduje.
+bitovo zhodný s libopus; bitovú presnosť proti libopus overuje over_opus.py). Vorbis podrobne over_vorbis.py.
 Návratový kód 0 = všetko sedí. Výsledok je tabuľka v Markdowne (pre súhrn CI).
 """
 
@@ -90,13 +90,30 @@ VARIANTY = [
      + ["sine=frequency=440:sample_rate=48000:duration=20", "-ac", "2", "-c:v", "libx264", "-preset", "ultrafast",
         "-b:v", "6M", "-c:a", "aac", "-mpegts_flags", "+resend_headers"]),
     ("av1_opus", "mkv", OBRAZ + ZVUK + ["-c:v", "libaom-av1", "-cpu-used", "8", "-g", "10", "-c:a", "libopus"]),
-    # Ogg (RFC 3533, RFC 7845): Opus s pre-skip a orezaním konca, 5.1, 20 ms aj 60 ms, FLAC v Ogg, Vorbis (bez časov)
+    # Ogg (RFC 3533, RFC 7845): Opus s pre-skip a orezaním konca, 5.1, 20 ms aj 60 ms, FLAC v Ogg, Vorbis
     ("ogg_opus", "opus", ZVUK + ["-c:a", "libopus"]),
     ("ogg_opus_mono_60ms", "opus", ZVUK44 + ["-ac", "1", "-c:a", "libopus", "-frame_duration", "60"]),
     ("ogg_opus_51", "opus", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
                              "-af", "pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0", "-c:a", "libopus"]),
     ("ogg_flac", "oga", ZVUK44 + ["-c:a", "flac"]),
     ("ogg_vorbis", "ogg", ZVUK + ["-c:a", "libvorbis"]),
+    # FLV: pôvodné kodeky aj Enhanced RTMP (HEVC, AV1, VP9)
+    ("flv_h264_aac", "flv", OBRAZ + ZVUK44 + ["-c:v", "libx264", "-bf", "2", "-g", "12", "-c:a", "aac"]),
+    ("flv_h264_mp3", "flv", OBRAZ + ZVUK44 + ["-c:v", "libx264", "-c:a", "libmp3lame"]),
+    ("flv_hevc_aac", "flv", OBRAZ + ZVUK + ["-c:v", "libx265", "-x265-params", "log-level=none:keyint=10", "-c:a", "aac"]),
+    ("flv_av1_aac", "flv", OBRAZ + ZVUK + ["-c:v", "libaom-av1", "-cpu-used", "8", "-g", "10", "-c:a", "aac"]),
+    ("flv_vp9_mp3", "flv", OBRAZ + ZVUK44 + ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a", "libmp3lame"]),
+    ("flv_sorenson_pcm", "flv", OBRAZ + ZVUK44 + ["-c:v", "flv", "-c:a", "pcm_s16le"]),
+    ("flv_alaw", "flv", ZVUK + ["-ar", "8000", "-ac", "1", "-c:a", "pcm_alaw"]),
+    # AVI: obrazy B (MPEG-4), rôzny zvuk, veľký index OpenDML
+    ("avi_mjpeg_pcm8", "avi", OBRAZ + ZVUK + ["-c:v", "mjpeg", "-pix_fmt", "yuvj422p", "-c:a", "pcm_u8"]),
+    ("mov_mjpeg_pcm", "mov", OBRAZ + ZVUK + ["-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-c:a", "pcm_s16le"]),
+    ("mkv_mjpeg_mp3", "mkv", OBRAZ + ZVUK + ["-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-c:a", "libmp3lame"]),
+    ("avi_mpeg4_mp3", "avi", OBRAZ + ZVUK + ["-c:v", "mpeg4", "-bf", "2", "-g", "24", "-c:a", "libmp3lame"]),
+    ("avi_mpeg4_ac3", "avi", OBRAZ + ZVUK + ["-c:v", "mpeg4", "-bf", "2", "-g", "12", "-c:a", "ac3"]),
+    ("avi_mpeg4_pcm", "avi", OBRAZ + ZVUK44 + ["-c:v", "mpeg4", "-c:a", "pcm_s16le"]),
+    ("avi_mpeg2_mp2", "avi", OBRAZ + ZVUK + ["-c:v", "mpeg2video", "-c:a", "mp2"]),
+    ("avi_h264_aac", "avi", OBRAZ + ZVUK + ["-c:v", "libx264", "-bf", "0", "-c:a", "aac"]),
     # surové toky AC-3 a E-AC-3 (`media::ac3_subor`): FFmpeg počíta čas v 1/90 000 s – pri 48 a 32 kHz presne
     ("surovy_ac3_51", "ac3", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3", "-ac", "6",
                                "-c:a", "ac3", "-b:a", "448k"]),
@@ -132,6 +149,14 @@ def rozhodca(cesta):
     r = subprocess.run(["ffprobe", "-v", "error", "-show_packets", "-show_streams", "-show_data_hash", "MD5",
                         "-of", "json", cesta], capture_output=True, text=True, check=True)
     j = json.loads(r.stdout)
+    if cesta.endswith(".flv"):
+        # FLV zoznam stôp nemá; my dávame obraz ako prvý, FFmpeg podľa prvej značky v súbore
+        poradie = sorted(j["streams"], key=lambda s: s["codec_type"] != "video")
+        nove = {s["index"]: i for i, s in enumerate(poradie)}
+        for s in j["streams"]:
+            s["index"] = nove[s["index"]]
+        for p in j["packets"]:
+            p["stream_index"] = nove[p["stream_index"]]
     # PCM: rozdelenie na pakety norma neurčuje (každé je správne) – porovná sa celý tok stopy
     pcm = {s["index"] for s in j.get("streams", []) if s.get("codec_name", "").startswith("pcm_")}
     pakety = []
@@ -146,6 +171,15 @@ def rozhodca(cesta):
             "md5": p.get("data_hash", "").split(":")[-1],
         })
     kodeky = {s["index"]: s.get("codec_name", "") for s in j.get("streams", [])}
+    if cesta.endswith(".avi"):
+        # zvuk v rámcoch: náš čas je v 1/90 000 s, pri AAC vo vzorkách, FFmpeg ráta v jednotkách prúdu
+        for s in j.get("streams", []):
+            cit, men = (int(x) for x in s["time_base"].split("/"))
+            tikov = int(s["sample_rate"]) if s["codec_name"] == "aac" else 90_000
+            for p in pakety:
+                if p["stopa"] == s["index"] and s["codec_type"] == "audio":
+                    for k in ("pts", "dts", "trvanie"):
+                        p[k] = None if p[k] is None else round(p[k] * tikov * cit / men)
     if cesta.endswith((".ac3", ".eac3", ".mp3", ".mp2", ".aac")):
         # surový tok: náš čas je v 1/frekvencia (presne z počtu vzoriek), FFmpeg v time_base prúdu
         # (AC-3: 1/90 000, MPEG audio: 1/14 112 000)
@@ -242,10 +276,21 @@ def porovnaj(meno, cesta):
             poznamky.append(f"stopa {stopa}: tok {n} B bit po bite, {posunutych} paketov s nulovým bajtom zero_byte "
                             "na začiatku (H.26x príloha B), FFmpeg ho dáva na koniec predošlého")
             a_s = [dict(a, md5=b["md5"], velkost=b["velkost"]) for a, b in zip(a_s, b_s)]
-        if cesta.endswith(".ogg") and kodeky.get(stopa) == "vorbis" and all(a["pts"] is None for a in a_s):
-            # Vorbis v Ogg: media ho nedekóduje, časy paketov by vyžadovali rozbor hlavičky setup – porovná sa obsah
-            a_s = [dict(a, pts=b["pts"], trvanie=None) for a, b in zip(a_s, b_s)]
-            poznamky.append(f"stopa {stopa}: Vorbis bez časov paketov (obsah, veľkosť, kľúčovosť porovnané)")
+        if cesta.endswith(".ogg") and kodeky.get(stopa) == "vorbis" and b_s[0]["trvanie"]:
+            # prvý paket Vorbis nedá žiadny zvuk: u nás trvá 0, FFmpeg mu dá čas pred začiatkom
+            b_s = [dict(b_s[0], pts=b_s[0]["pts"] + b_s[0]["trvanie"], trvanie=0), *b_s[1:]]
+            poznamky.append(f"stopa {stopa}: prvý paket Vorbis bez zvuku (FFmpeg mu dáva čas pred začiatkom)")
+        if cesta.endswith(".avi"):
+            bez_casu = sum(b["pts"] is None for b in b_s)
+            casy = [a["pts"] for a in a_s]
+            if len(set(casy)) < len(casy):
+                nezhody.append(f"stopa {stopa}: dva pakety majú rovnaký čas")
+            if bez_casu:
+                poznamky.append(f"stopa {stopa}: {bez_casu} obrazov bez času u rozhodcu")
+            b_s = [dict(b, pts=a["pts"] + posun_pts) if b["pts"] is None or abs(b["pts"] - posun_pts - a["pts"]) <= 1
+                   and b["trvanie"] != 1 else b for a, b in zip(a_s, b_s)]
+            b_s = [dict(b, dts=a["dts"]) if a["dts"] is not None and abs((b["dts"] or 0) - a["dts"]) <= 1 else b
+                   for a, b in zip(a_s, b_s)]
         zaokruhlenych = trvani_zaokruhlenych = trvani_zo_suboru = 0
         predosly_blok = None
         for i, (a, b) in enumerate(zip(a_s, b_s)):
@@ -307,7 +352,7 @@ def porovnaj(meno, cesta):
 
 
 def dekodovanie_ogg(subory):
-    """Dekódovanie súborov Ogg (Opus, FLAC) cez kontajner a DekoderZvuku proti dekódovaniu FFmpeg."""
+    """Dekódovanie súborov Ogg (Opus, FLAC, Vorbis) cez kontajner a DekoderZvuku proti dekódovaniu FFmpeg."""
     import numpy as np
     print("\n| Ogg – dekódovanie | kodek | kanálov | vzoriek | vzoriek rozhodcu | SNR rozdielu | výsledok |")
     print("|---|---|---|---|---|---|---|")
@@ -403,6 +448,47 @@ def zretazeny_ogg():
     RIADKY.append(f"| {meno} | 1 | {len(zive) if not nezhody else '–'} | {stav} |")
 
 
+# FFmpeg obrazom B v AVI čas nedá, preto sa časy porovnajú s tým istým obrazom v Matroske, kde sú zapísané
+# (kodér libxvid ich tam zapisuje v poradí toku, preto tu nie je).
+AVI_CASY = [
+    ("libx264", "-bf 3 -x264opts b-pyramid=2"),
+    ("libx264", "-bf 3 -flags +ilme+ildct -x264opts tff=1:b-pyramid=2"),
+    ("libx264", "-bf 5 -b_strategy 2 -x264opts open-gop=1"),
+    ("mpeg4", "-bf 2"),
+    ("mpeg4", "-bf 2 -vtag XVID"),
+    ("mpeg2video", "-bf 2"),
+    ("mpeg2video", "-bf 2 -flags +ilme+ildct"),
+]
+
+
+def avi_casy():
+    for i, (koder, volby) in enumerate(AVI_CASY):
+        casy = []
+        for pripona in ("mkv", "avi"):
+            cesta = os.path.join(PRAC, f"avi_casy_{i}.{pripona}")
+            argumenty = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=6", "-pix_fmt", "yuv420p",
+                         "-c:v", koder, "-threads", "1", "-g", "40"] + volby.split()
+            ok, chyba = ffmpeg(cesta, argumenty)
+            if not ok:
+                RIADKY.append(f"| časy AVI: {koder} {volby} | – | – | ⏭ zapisovač FFmpeg nevie ({chyba}) |")
+                break
+            casy.append([p["pts"] for p in nas(cesta)[0]])
+        if len(casy) < 2:
+            continue
+        mkv, avi = casy
+        # AVI prevedené do Matrosky má časy v poradí toku (V_MS/VFW/FOURCC), čítačka ich musí prerovnať rovnako
+        prevedene = os.path.join(PRAC, f"avi_casy_{i}_prevedene.mkv")
+        if koder == "mpeg4" and shutil.which("mkvmerge"):
+            subprocess.run(["mkvmerge", "-q", "-o", prevedene, cesta], check=True)
+            if [p["pts"] for p in nas(prevedene)[0]] != mkv:
+                CHYBY.append(f"časy AVI {koder} {volby}: po prevode do Matrosky sú iné")
+        ine = [(j, a, round(m / 40)) for j, (m, a) in enumerate(zip(mkv, avi)) if a != round(m / 40)]
+        sedi = not ine and len(mkv) == len(avi) == 150
+        if not sedi:
+            CHYBY.append(f"časy AVI {koder} {volby}: {len(mkv)} a {len(avi)} obrazov, iné časy {ine[:5]}")
+        RIADKY.append(f"| časy AVI: {koder} {volby} | 1 | {len(avi)} | {'✅ ako v Matroske' if sedi else '❌'} |")
+
+
 def main():
     mkvmerge = shutil.which("mkvmerge")
     na_dekodovanie = []
@@ -413,7 +499,7 @@ def main():
             RIADKY.append(f"| {meno} | – | – | ⏭ zapisovač FFmpeg nevie ({chyba}) |")
             continue
         porovnaj(meno, cesta)
-        if DEKODER and meno.startswith("ogg_") and "vorbis" not in meno:
+        if DEKODER and meno.startswith("ogg_"):
             na_dekodovanie.append((meno, cesta))
         if mkvmerge and pripona == "mkv":
             druhy = os.path.join(PRAC, f"{meno}_mkvmerge.mkv")
@@ -421,6 +507,7 @@ def main():
             if r.returncode in (0, 1):
                 porovnaj(f"{meno} (mkvmerge)", druhy)
     zretazeny_ogg()
+    avi_casy()
     print("| Súbor | Stôp | Paketov | Zhoda s rozhodcom (ffprobe) |")
     print("|---|---|---|---|")
     print("\n".join(RIADKY))

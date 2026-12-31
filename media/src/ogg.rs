@@ -13,8 +13,10 @@
 //! - **FLAC v Ogg** (mapovanie FLAC → Ogg, RFC 9639): prvý paket 0x7F „FLAC“, verzia, počet hlavičkových paketov,
 //!   „fLaC“ a STREAMINFO; ďalej bloky metadát (VORBIS_COMMENT, PICTURE …) a rámce FLAC. Trvanie rámca z jeho
 //!   hlavičky, granule = vzorky. Bez textu mapovania (overené rozhodcom).
-//! - **Vorbis:** stopa a značky (komentár „\x03vorbis“); `media` Vorbis nedekóduje – pakety bez časov (trvanie
-//!   paketu by vyžadovalo rozbor hlavičky setup).
+//! - **Vorbis** (Vorbis I, príloha A): tri hlavičky idú do konfigurácie stopy v tvare Matrosky. Paket dá štvrtinu
+//!   súčtu dĺžok svojho a predošlého bloku, prvý paket nič; granule = vzorky na konci posledného paketu stránky.
+//!   Záporný začiatok sa oreže (`orezat_zaciatok`), koniec ako pri Opuse. Vo zreťazenom živom prúde idú hlavičky
+//!   nového článku dekodéru pred zvukom.
 //! - **Posun:** delenie intervalu podľa polohy na stránku s najväčšou granule ≤ cieľ (RFC 7845 §6), predbeh 80 ms
 //!   dá dekodér (`predbeh_ns`). Trvanie z granule poslednej stránky.
 //! - Zreťazené toky (nový BOS po EOS) sa zo súboru zatiaľ čítajú len po koniec prvého článku.
@@ -30,6 +32,7 @@ use crate::kontajner::{FormatKontajnera, Kontajner, Posun};
 use crate::limity::Limity;
 use crate::paket::Paket;
 use crate::stopa::{Kodek, ParametreZvuku, Stopa};
+use crate::vorbis::hlavicky::{Dlzky, zabal};
 use crate::zdroj::{Citac, ZdrojBajtov};
 use crate::znacky::{self, Znacky};
 use crate::zvuk::RozlozenieKanalov;
@@ -114,6 +117,7 @@ struct StavStopy {
     /// Opus s viacerými prúdmi (samooddeľovacie balenie prvého prúdu)
     viac_prudov: bool,
     streaminfo: Option<crate::flac::StreamInfo>,
+    vorbis: Option<StavVorbis>,
     koniec: bool,
     prerusenie: bool,
     /// živý prúd, zreťazenie: posun času článku (tiky stopy) a pozícia, od ktorej zvuk článku platí (pred ňou
@@ -123,6 +127,24 @@ struct StavStopy {
     novy_retazec: bool,
     /// koniec času (tiky, po posune) naposledy vydaného paketu
     koniec_casu: Option<i64>,
+}
+
+/// Vorbis: z čoho sa počíta trvanie paketu.
+#[derive(Debug, Default)]
+struct StavVorbis {
+    hlavicky: Vec<Vec<u8>>,
+    dlzky: Option<Dlzky>,
+    /// dĺžka bloku predošlého paketu
+    predosly: Option<usize>,
+}
+
+impl StavVorbis {
+    /// Trvanie ďalšieho paketu; `None` = nastavenie alebo paket je poškodený.
+    fn trvanie(&mut self, d: &[u8]) -> Option<i64> {
+        let blok = self.dlzky.as_ref()?.blok(d)?;
+        let predosly = self.predosly.replace(blok);
+        Some(predosly.map_or(0, |p| (p + blok) as i64 / 4))
+    }
 }
 
 /// Čítačka súboru Ogg.
@@ -261,7 +283,7 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
         }
         let Some(n) = self.rozober_bos(s)? else { return Ok(false) };
         let st = &mut self.stav[0];
-        if n.druh != st.druh || n.druh == Druh::Vorbis || n.stopa.zvuk != self.stopy[0].zvuk {
+        if n.druh != st.druh || n.stopa.zvuk != self.stopy[0].zvuk {
             return Ok(false);
         }
         st.serial = s.serial;
@@ -272,6 +294,7 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
         st.predskok = n.predskok;
         st.viac_prudov = n.viac_prudov;
         st.streaminfo = n.streaminfo;
+        st.vorbis = st.vorbis.take().map(|_| StavVorbis::default());
         st.koniec = false;
         st.prerusenie = true;
         st.novy_retazec = true;
@@ -366,6 +389,9 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
             s.poradie = None;
             s.koniec = false;
             s.prerusenie = true;
+            if let Some(v) = &mut s.vorbis {
+                v.predosly = None;
+            }
         }
         self.fronta.clear();
     }
@@ -389,6 +415,7 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
             predskok,
             viac_prudov,
             streaminfo,
+            vorbis: (druh == Druh::Vorbis).then(StavVorbis::default),
             koniec: false,
             prerusenie: true,
             posun_retazca: 0,
@@ -445,7 +472,7 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
             st.zvuk = Some(ParametreZvuku {
                 frekvencia,
                 kanalov,
-                rozlozenie: if kanalov == 1 { RozlozenieKanalov::MONO } else { RozlozenieKanalov::STEREO },
+                rozlozenie: RozlozenieKanalov::predvolene(kanalov).unwrap_or(RozlozenieKanalov::STEREO),
                 bitov: None,
             });
             (Druh::Vorbis, 3, st)
@@ -458,6 +485,12 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
     /// Hlavičkový paket: značky z OpusTags, komentára Vorbis a blokov metadát FLAC (VORBIS_COMMENT, PICTURE).
     fn hlavickovy_paket(&mut self, ix: usize, d: &[u8]) {
         self.stav[ix].hlaviciek -= 1;
+        if let Some(v) = &mut self.stav[ix].vorbis {
+            v.hlavicky.push(d.to_vec());
+            if self.stav[ix].hlaviciek == 0 {
+                self.vorbis_nastavenie(ix);
+            }
+        }
         let mut z = Znacky::nove();
         match self.stav[ix].druh {
             Druh::Opus if d.starts_with(b"OpusTags") => {
@@ -475,6 +508,32 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
         }
         if !z.je_prazdne() {
             self.znacky.get_or_insert_default().pripoj(z);
+        }
+    }
+
+    /// Všetky tri hlavičky Vorbis sú prečítané: konfigurácia stopy a dĺžky blokov.
+    fn vorbis_nastavenie(&mut self, ix: usize) {
+        let st = &mut self.stav[ix];
+        let Some(v) = &mut st.vorbis else { return };
+        let hlavicky = std::mem::take(&mut v.hlavicky);
+        let [prva, druha, tretia] = &hlavicky[..] else { return };
+        let stopa = &mut self.stopy[ix];
+        stopa.konfiguracia = zabal([prva, druha, tretia]);
+        v.dlzky = Dlzky::z_konfiguracie(&stopa.konfiguracia);
+        if let (Some(d), Some(z)) = (&v.dlzky, stopa.zvuk) {
+            // prvý paket po posune nedá nič, druhý je už celý
+            stopa.predbeh_posunu_ns = d.najdlhsi() as i64 * 1_000_000_000 / i64::from(z.frekvencia);
+        }
+        if st.novy_retazec {
+            // nový článok živého prúdu má vlastné knihy kódov: dekodér ich dostane pred zvukom
+            for data in [prva, tretia] {
+                self.fronta.push_back(Paket {
+                    stopa: ix,
+                    data: data.clone(),
+                    klucovy: true,
+                    ..Paket::default()
+                });
+            }
         }
     }
 
@@ -519,13 +578,13 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
         vysl
     }
 
-    /// Trvanie paketu v tikoch stopy (Opus podľa TOC, FLAC podľa hlavičky rámca); Vorbis `None`.
-    fn trvanie_paketu(&self, ix: usize, d: &[u8]) -> Option<i64> {
-        let st = &self.stav[ix];
+    /// Trvanie paketu v tikoch stopy (Opus podľa TOC, FLAC podľa hlavičky rámca, Vorbis podľa dĺžok blokov).
+    fn trvanie_paketu(&mut self, ix: usize, d: &[u8]) -> Option<i64> {
+        let st = &mut self.stav[ix];
         match st.druh {
             Druh::Opus => vzoriek_opus(d, st.viac_prudov),
             Druh::Flac => crate::flac::hlavicka_ramca(d, st.streaminfo.as_ref()).map(|h| h.blok as i64),
-            Druh::Vorbis => None,
+            Druh::Vorbis => st.vorbis.as_mut()?.trvanie(d),
         }
     }
 
@@ -539,8 +598,12 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
         if self.po_posune {
             // prvá stránka po posune: jej ukončené pakety sa zahodia, rozpracovaný začína na jej granule
             self.po_posune = false;
-            if s.granula >= 0 && self.stav[ix].druh != Druh::Vorbis {
+            if s.granula >= 0 {
                 self.stav[ix].pozicia = Some(s.granula);
+            }
+            // dekodér zahodené pakety nedostane, prvý paket po nich teda nedá nič
+            for (d, _) in pakety {
+                self.trvanie_paketu(ix, &d);
             }
             return;
         }
@@ -552,9 +615,15 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
             && s.granula >= 0
             && let Some(sucet) = sucet
         {
-            // prvá zvuková stránka: počiatočná pozícia spätne od granule; menšia granule → 0 (RFC 7845 §4)
-            let p0 = if s.granula >= sucet { s.granula - sucet } else { 0 };
-            st.pozicia = Some(p0);
+            // prvá zvuková stránka: počiatočná pozícia spätne od granule; menšia granule → 0 (RFC 7845 §4),
+            // pri Vorbise záporná pozícia = začiatok na orezanie (ak stránka nie je zároveň posledná)
+            let zaciatok = s.granula - sucet;
+            let p0 = zaciatok.max(0);
+            let orezat = st.druh == Druh::Vorbis && !s.eos && zaciatok < 0;
+            st.pozicia = Some(if orezat { zaciatok } else { p0 });
+            if orezat {
+                st.platne_od = Some(0);
+            }
             if std::mem::take(&mut st.novy_retazec) {
                 // nový článok živého prúdu: zvuk platí od p0 (pred ním pre-skip), čas nadviaže na koniec predošlého
                 st.platne_od = Some(p0);
@@ -594,14 +663,8 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
             });
             poz = poz.zip(t).map(|(p, t)| p + t);
         }
-        // granule stránky je záväzná (oprava po strate paketov); pri EOS ostáva vypočítaný koniec; Vorbis bez časov
-        st.pozicia = if st.druh == Druh::Vorbis {
-            None
-        } else if s.granula >= 0 && !s.eos {
-            Some(s.granula)
-        } else {
-            poz
-        };
+        // granule stránky je záväzná (oprava po strate paketov); pri EOS ostáva vypočítaný koniec
+        st.pozicia = if s.granula >= 0 && !s.eos { Some(s.granula) } else { poz };
     }
 
     /// Prvá stránka stopy `ix` s granule ≥ 0 od polohy `od` (najviac po `hranica`): (poloha, granule).
@@ -999,6 +1062,84 @@ mod skusky {
             // prvý článok ako zo súboru
             let ocak = vsetky(&mut Ogg::otvor(PametovyZdroj::novy(subor()), Limity::default()).unwrap());
             assert_eq!(&p[..8], &ocak[..]);
+        }
+    }
+
+    /// Článok Vorbis: hlavičky a `n` zvukových stránok po štyroch dlhých blokoch (512 vzoriek), koniec o 100 skôr.
+    fn clanok_vorbis(serial: u32, mierka: u32, n: usize, zaciatok: i64) -> Vec<u8> {
+        use crate::vorbis::skusky::{hlavicky, paket};
+        let [a, b, c] = hlavicky(1, mierka);
+        let mut nahoda = orchidea_jadro::nahoda::Nahoda::zo_semienka(5);
+        let mut d = stranka_paketov_s(serial, 2, 0, 0, &[a]);
+        d.extend(stranka_paketov_s(serial, 0, 0, 1, &[b, c]));
+        for i in 0..n {
+            let pakety: Vec<_> = (0..4).map(|_| paket(true, 1, &mut nahoda)).collect();
+            let posledna = i + 1 == n;
+            let granula = zaciatok + (i as i64 * 4 + 3) * 512 - if posledna { 100 } else { 0 };
+            d.extend(stranka_paketov_s(serial, if posledna { 4 } else { 0 }, granula, i as u32 + 2, &pakety));
+        }
+        d
+    }
+
+    /// Zvuk paketov prvej stopy; prerušenie vynuluje dekodér ako v prehrávači.
+    fn zvuk(stopa: &Stopa, pakety: &[Paket]) -> Vec<f32> {
+        let mut d = crate::zvuk::dekoder_zvuku(stopa).unwrap();
+        let mut blok = crate::zvuk::BlokZvuku::f32(0, RozlozenieKanalov::MONO);
+        let mut von = Vec::new();
+        for p in pakety {
+            if p.prerusenie {
+                d.reset();
+            }
+            d.dekoduj(p, &mut blok).unwrap();
+            if let crate::zvuk::VzorkyZvuku::F32(v) = &blok.vzorky {
+                von.extend(v);
+            }
+        }
+        von
+    }
+
+    #[test]
+    fn vorbis_casy_orezanie_a_posun() {
+        let d = clanok_vorbis(7, 0, 10, 0);
+        let mut o = Ogg::otvor(PametovyZdroj::novy(d), Limity::default()).unwrap();
+        assert_eq!((o.stopy()[0].kodek.clone(), o.stopy()[0].predbeh_posunu_ns), (Kodek::Vorbis, 21_333_333));
+        assert_eq!(o.trvanie_ns(), Some(413_916_667));
+        let p = vsetky(&mut o);
+        let casy: Vec<_> = p.iter().map(|p| (p.pts.unwrap(), p.trvanie.unwrap())).collect();
+        assert_eq!(casy[..3], [(0, 0), (0, 512), (512, 512)]);
+        assert_eq!((casy[39], p[39].orezat_koniec), ((38 * 512, 512), 100));
+        let cely = zvuk(&o.stopy()[0], &p);
+        assert_eq!(cely.len(), 39 * 512 - 100);
+        // posun: prvý paket za stránkou nedá nič, ale čas ďalších sedí a zvuk od cieľa je rovnaký
+        for ciel in [200_000_000, 333_000_000] {
+            o.posun(ciel, Posun::Presny).unwrap();
+            let p = vsetky(&mut o);
+            let od = p[1].pts.unwrap();
+            assert!(p[0].prerusenie && od * 1_000_000_000 / 48_000 <= ciel, "{od}");
+            assert_eq!(zvuk(&o.stopy()[0], &p), cely[od as usize..]);
+        }
+        // záporný začiatok: prvých 200 vzoriek sa zahodí
+        let d = clanok_vorbis(7, 0, 3, -200);
+        let mut o = Ogg::otvor(PametovyZdroj::novy(d), Limity::default()).unwrap();
+        let p = vsetky(&mut o);
+        assert_eq!((p[1].pts, p[1].orezat_zaciatok, p[2].orezat_zaciatok), (Some(-200), 200, 0));
+        assert_eq!(zvuk(&o.stopy()[0], &p), cely[200..11 * 512 - 100]);
+    }
+
+    /// Rádio: nová skladba má vlastné nastavenie Vorbis. Dekodér ho dostane pred jej zvukom.
+    #[test]
+    fn vorbis_zivy_zretazenie() {
+        let d = [clanok_vorbis(7, 0, 3, 0), clanok_vorbis(8, 2, 3, 0)].concat();
+        for kusok in [7, 5000] {
+            let (p, _) = zivo(&d, kusok, 1000);
+            assert_eq!(p.len(), 12 + 2 + 12);
+            let koniec = 11 * 512 - 100;
+            assert_eq!((p[15].pts, p[25].pts), (Some(koniec), Some(koniec + 10 * 512)));
+            let z = Ogg::otvor(PametovyZdroj::novy(d.clone()), Limity::default()).unwrap();
+            let v = zvuk(&z.stopy()[0], &p);
+            let (prva, druha) = v.split_at(koniec as usize);
+            assert_eq!(prva.len(), druha.len());
+            assert!(prva.iter().zip(druha).all(|(a, b)| (a - 4.0 * b).abs() <= 1e-4 * a.abs().max(0.01)));
         }
     }
 }

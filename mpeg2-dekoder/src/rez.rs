@@ -150,6 +150,7 @@ impl Kontext<'_> {
                 sirka: 16 / d,
                 vyska: vyska / d,
                 vektor: vektor.map(|v| v / d as i32),
+                nadol: false,
             };
             let p = Predloha { rovina: &r.0[i], pole };
             predikuj(p, b, &mut von[od + zaciatok * krok..], krok * skok, spriemeruj);

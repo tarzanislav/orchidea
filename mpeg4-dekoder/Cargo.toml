@@ -1,0 +1,19 @@
+[package]
+name = "orchidea-mpeg4-dekoder"
+description = "Vlastný softvérový dekodér obrazu MPEG-4 časť 2 (DivX, Xvid)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+vrstva = 2
+
+[dependencies]
+orchidea-hevc.workspace = true
+orchidea-mpeg2-dekoder.workspace = true
+
+[lints]
+workspace = true

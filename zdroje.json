@@ -531,6 +531,54 @@
       "verzia": "V1.2.1 (2003-04) a V1.4.1 (2017-04), prečítané 28. 12. 2026"
     },
     {
+      "meno": "Vorbis I specification (Xiph.Org Foundation) – norma kodeku Vorbis a jeho uloženia v Oggu",
+      "trieda": "B",
+      "licencia": "text normy smie ktokoľvek voľne používať a šíriť; formát je bez patentov a poplatkov (vyjadrenie Xiph.Org)",
+      "kde": "nie je v repozitári ani v programe – vlastný kód v media/src/vorbis a media/src/ogg.rs; cudzí kód (libvorbis, FFmpeg ani iné knižnice) sa pri písaní neotváral",
+      "ucel": "dekodér Vorbis pre súbory OGG, WebM a staršie MKV",
+      "posudenie_charty": "otvorený civilný formát zvuku; z normy sú len postupy a vzorce, žiadny cudzí kód ani tabuľky (stupne podlahy sa počítajú)"
+    },
+    {
+      "meno": "rozhodcovia dekodéra Vorbis v CI: FFmpeg (vlastný dekodér a kodér) a libvorbis",
+      "trieda": "B",
+      "licencia": "FFmpeg LGPL-2.1-or-later / GPL-2.0-or-later, libvorbis BSD-3-Clause",
+      "kde": "len CI – z balíkov Ubuntu pri behu (media/nastroje/over_vorbis.py); nie sú v repozitári ani v programe",
+      "ucel": "skutočné kodéry a náhodné toky podľa normy: náš výstup sa porovná s oboma dekodérmi",
+      "posudenie_charty": "slobodné nástroje len ako rozhodcovia; žiadny ich kód nie je v ORCHIDEI"
+    },
+    {
+      "meno": "WAV (RIFF, IBM a Microsoft 1991, doplnok 1994; RF64 podľa EBU Tech 3306), AIFF 1.3 a AIFF-C (Apple 1989 a 1991) a ITU-T G.711",
+      "trieda": "B",
+      "licencia": "verejne dostupné opisy formátov – nič sa neprevzalo (len význam polí a výpočet G.711)",
+      "kde": "nie sú v repozitári ani v programe – vlastný kód v media/src/pcm_subor.rs a media/src/pcm.rs",
+      "ucel": "čítanie nekomprimovaného zvuku WAV a AIFF; správnosť overuje FFmpeg vzorka po vzorke (media/nastroje/over_pcm.py)",
+      "posudenie_charty": "bežné formáty zvuku bez vojenského účelu a bez patentov"
+    },
+    {
+      "meno": "ITU-T H.222.0 | ISO/IEC 13818-1 (časť 2.5, programový tok), ISO/IEC 11172-1 a verejné opisy podtokov DVD (dvd.sourceforge.net/dvdinfo)",
+      "trieda": "B",
+      "licencia": "norma ITU-T voľne na stiahnutie, opisy DVD voľne na webe – nič sa neprevzalo (len význam polí)",
+      "kde": "nie sú v repozitári ani v programe – vlastný kód v media/src/ps.rs a media/src/jednotky.rs",
+      "ucel": "čítanie súborov MPG a VOB vrátane zvuku a titulkov DVD; pakety a časy overuje FFmpeg (media/nastroje/over_ps.py). Šifrované DVD sa nečíta.",
+      "posudenie_charty": "verejná telekomunikačná norma bez vojenského účelu; patenty MPEG-2 v EÚ aj v USA vypršali (rešerš H313)"
+    },
+    {
+      "meno": "AVI RIFF File Reference (Microsoft) a OpenDML AVI File Format Extensions 1.02 (Matrox, 1997)",
+      "trieda": "B",
+      "licencia": "verejne prístupné opisy formátu súboru – nič sa neprevzalo (len význam polí)",
+      "kde": "nie sú v repozitári ani v programe – vlastný kód v media/src/avi.rs a media/src/poradie.rs",
+      "ucel": "čítanie súborov AVI (index idx1 aj OpenDML, časy obrazov B); pakety a časy overuje FFmpeg (media/nastroje/over_media.py)",
+      "posudenie_charty": "bežný formát videa bez vojenského účelu"
+    },
+    {
+      "meno": "Adobe Flash Video File Format Specification 10.1 (príloha E, FLV) a Enhanced RTMP (Veovera)",
+      "trieda": "B",
+      "licencia": "opis Adobe voľne prístupný na nahliadnutie, Enhanced RTMP Apache-2.0 – nič sa neprevzalo (len význam polí)",
+      "kde": "nie sú v repozitári ani v programe – vlastný kód v media/src/flv.rs",
+      "ucel": "čítanie súborov FLV; pakety a časy overuje FFmpeg (media/nastroje/over_media.py)",
+      "posudenie_charty": "bežný formát videa z webu bez vojenského účelu"
+    },
+    {
       "meno": "ITU-T H.262 (02/2000) | ISO/IEC 13818-2 – Generic coding of moving pictures and associated audio information: Video; ISO/IEC 11172-2 (MPEG-1 video)",
       "trieda": "B",
       "licencia": "odporúčanie ITU-T, vydanie 2000 voľne na stiahnutie na itu.int – nič sa neprevzalo (len znalosť syntaxe, kódov a výpočtov)",
@@ -538,6 +586,14 @@
       "ucel": "obraz starších televíznych staníc, DVD a súborov MPG. Kódy s premenlivou dĺžkou sú zapísané zo znalosti normy, nie odpísané z jej textu; každý z nich overuje FFmpeg ako nezávislý rozhodca na náhodných tokoch (nastroje/mpeg2_rozhodca.py)",
       "posudenie_charty": "verejná telekomunikačná norma bez vojenského účelu; patenty v EÚ aj v USA vypršali (rešerš H313)",
       "verzia": "H.262 (02/2000), obsah a licenčné podmienky prezreté 30. 12. 2026"
+    },
+    {
+      "meno": "ISO/IEC 14496-2 – Coding of audio-visual objects, Part 2: Visual (MPEG-4 časť 2; DivX od verzie 4, Xvid)",
+      "trieda": "B",
+      "licencia": "medzinárodná norma, text sa nekupoval ani neotváral – nič sa neprevzalo (len znalosť syntaxe, kódov a výpočtov)",
+      "kde": "nie je v repozitári ani v programe – vlastnými slovami a vlastným kódom je napísaný balík mpeg4-dekoder (B, prehrávanie vo Windows); cudzí kód (FFmpeg, Xvid ani iné knižnice) sa nečítal",
+      "ucel": "obraz súborov AVI, starších MKV a MP4. Kódy s premenlivou dĺžkou sú zapísané zo znalosti normy, nie odpísané z jej textu; každý z nich overuje FFmpeg ako nezávislý rozhodca na náhodných tokoch a na tokoch kodérov FFmpeg a Xvid (nastroje/mpeg4_rozhodca.py)",
+      "posudenie_charty": "verejná norma bez vojenského účelu; patenty z portfólia MPEG-4 Visual vypršali, v Európe 9. 4. 2021, posledný (Brazília) 19. 7. 2026"
     },
     {
       "meno": "DirectX Video Acceleration Specification for H.264/AVC Decoding (Microsoft, december 2007, úprava 2010) a DirectX Video Acceleration Specification for HEVC (Microsoft)",

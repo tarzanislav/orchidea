@@ -168,6 +168,11 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                 self.spat(pred, n == -1, i64::from(-n) * d + d / 2, t);
             }
             (_, None) => self.krok.ziada = 0,
+            // v tom, čo je na ceste, niektoré snímky chýbajú: načítať odtiaľto znova a všetky
+            (_, Some(od)) if b.riedke => {
+                self.krok.ziada -= 1;
+                self.chod(Cesta::Vpred { od }, od + 1, t);
+            }
             _ if b.p.cakajucich_snimok() > 0 => {
                 if self.ukaz_dalsiu(t)? {
                     self.krok.ziada -= 1;

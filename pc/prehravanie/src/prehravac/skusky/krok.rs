@@ -53,6 +53,53 @@ fn krok_o_snimku_je_presny() {
     }
 }
 
+/// Obrazovka nestíha a snímku prijme až na niekoľký pokus: žiadna sa pri krokoch ani po posune nestratí.
+#[test]
+fn kroky_na_pomalej_obrazovke() {
+    for (zvuk, odmietne) in [(false, 1), (false, 2), (false, 5), (true, 1), (true, 5)] {
+        let subor = if zvuk { film } else { || Subor::novy(true, false, false) };
+        let mut x = Pokus::s_dekoderom(subor, vec![true], None, (false, 3 * MS));
+        x.bez(S);
+        x.s.pozastav(true, x.teraz.get());
+        x.bez(S);
+        x.s.platno.4 = Nestiha { odmietne, neskor: 45 * MS, ..Nestiha::default() };
+        for n in 50..130 {
+            x.s.posun(cas_snimky(n), x.teraz.get());
+            x.bez(S);
+            assert_eq!(snimka(&x), Some(cas_snimky(n)), "zvuk {zvuk}, odmietne {odmietne}: posun");
+        }
+        let mut ma_byt = 129;
+        for o in [1, 1, -1, -1, -1, 1, 10, 30, -20] {
+            ma_byt += i64::from(o);
+            assert_eq!(krok(&mut x, o), cas_snimky(ma_byt), "zvuk {zvuk}, odmietne {odmietne}: krok {o}");
+        }
+        assert_eq!(x.s.stav(x.teraz.get()).pocty.vynechanych, 0);
+    }
+}
+
+/// Počítač pri prehrávaní nestíhal a dekodér časť snímok vynechával. Pri pozastavení na ne čas je: krok ich ukáže.
+#[test]
+fn kroky_po_vynechavani_snimok() {
+    for zvuk in [true, false] {
+        let subor = if zvuk { film } else { || Subor::novy(true, false, false) };
+        let mut x = Pokus::s_dekoderom(subor, vec![true], None, (false, 3 * MS));
+        x.bez(S);
+        x.s.ubrat_do = i64::MAX;
+        x.bez(S);
+        let videne = x.snimky();
+        assert!(videne.iter().filter(|v| v.1 % 2 == 1).count() < 40, "nepárne sa vynechávajú");
+        x.s.pozastav(true, x.teraz.get());
+        let mut ma_byt = videne.last().unwrap().1;
+        for o in [1, 1, 1, -1, -2, 1, 5] {
+            ma_byt += i64::from(o);
+            assert_eq!(krok(&mut x, o), cas_snimky(ma_byt), "zvuk {zvuk}: krok {o}");
+        }
+        x.s.posun(cas_snimky(151), x.teraz.get());
+        x.bez(S);
+        assert_eq!(snimka(&x), Some(cas_snimky(151)), "aj posun ukáže presnú snímku");
+    }
+}
+
 #[test]
 fn kroky_na_okrajoch() {
     let posledna = (0..).take_while(|&n| cas_snimky(n) < TRVANIE).last().unwrap();

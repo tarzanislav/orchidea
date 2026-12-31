@@ -29,6 +29,10 @@ pub enum CisloPcm {
     BezZnamienka,
     /// IEEE 754 – 32 alebo 64 bitov.
     Plavajuce,
+    /// Telefónne kódovanie ITU-T G.711, zákon A: 8 bitov v súbore, 16 po rozbalení.
+    ZakonA,
+    /// ITU-T G.711, zákon μ.
+    ZakonMi,
 }
 
 /// Popis vzoriek PCM v kontajneri.
@@ -71,6 +75,8 @@ pub enum Kodek {
     Vp8,
     Mpeg2Video,
     Mpeg4Cast2,
+    /// Motion JPEG: každá snímka je obrázok JPEG (staré fotoaparáty, webkamery).
+    Mjpeg,
     Vc1,
     // titulky
     TextUtf8,
@@ -105,6 +111,7 @@ impl Kodek {
             Kodek::Vp8 => "VP8".into(),
             Kodek::Mpeg2Video => "MPEG-2 video".into(),
             Kodek::Mpeg4Cast2 => "MPEG-4 časť 2".into(),
+            Kodek::Mjpeg => "Motion JPEG".into(),
             Kodek::Vc1 => "VC-1".into(),
             Kodek::TextUtf8 => "text UTF-8".into(),
             Kodek::Ass => "ASS".into(),
@@ -135,6 +142,7 @@ impl Kodek {
             | Kodek::Vp8
             | Kodek::Mpeg2Video
             | Kodek::Mpeg4Cast2
+            | Kodek::Mjpeg
             | Kodek::Vc1 => DruhStopy::Video,
             Kodek::TextUtf8 | Kodek::Ass | Kodek::Pgs | Kodek::VobSub | Kodek::DvbTitulky => {
                 DruhStopy::Titulky

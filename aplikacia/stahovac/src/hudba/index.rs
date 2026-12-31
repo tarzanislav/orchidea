@@ -14,7 +14,7 @@ pub const SUBOR: &str = "hudba.txt";
 /// Zmena tvaru riadkov alebo toho, čo sa zo súborov číta: všetko sa prečíta znova, čísla skladieb ostanú.
 const VERZIA: u32 = 1;
 /// Zvýšiť, keď `orchidea-media` pribudne formát: znova sa skúsia súbory, ktoré sa predtým prečítať nedali.
-pub const VERZIA_FORMATOV: u32 = 1;
+pub const VERZIA_FORMATOV: u32 = 2;
 /// Ako dlho sa pamätá súbor, ktorý v priečinku už nie je (90 dní).
 pub const PAMATAT_S: i64 = 90 * 86_400;
 

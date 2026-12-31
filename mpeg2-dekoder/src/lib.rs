@@ -18,7 +18,8 @@
 mod bity;
 pub mod dekoder;
 pub mod hlavicky;
-mod obraz;
+#[doc(hidden)]
+pub mod obraz;
 mod pohyb;
 mod rez;
 mod tabulky;
@@ -26,6 +27,16 @@ mod transformacia;
 
 pub use dekoder::Dekoder;
 pub use obraz::Obraz;
+
+/// Čo z tohto balíka používa aj dekodér MPEG-4 (`mpeg4-dekoder`).
+#[doc(hidden)]
+pub mod spolocne {
+    pub use crate::bity::Bity;
+    pub use crate::dekoder::useky;
+    pub use crate::pohyb::{Blok, Predloha, predikuj, priemer};
+    pub use crate::tabulky::{CIKCAK, Kody, PRE_POLIA};
+    pub use crate::transformacia::spatna_nahor;
+}
 
 #[cfg(test)]
 mod skusky;

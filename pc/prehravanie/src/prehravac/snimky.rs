@@ -91,7 +91,8 @@ impl<D: Dekoder> Beh<D> {
 
 impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
     pub(super) fn krok_videa(&mut self, t: i64, obnova: Option<Obnova>) -> Result<(), String> {
-        let ubrat = t < self.ubrat_do;
+        // pozastavený film má na dekódovanie času dosť a krok má ukázať každú snímku
+        let ubrat = t < self.ubrat_do && !self.pauza;
         self.nakrm_dekoder(t, ubrat)?;
         let Some(b) = &mut self.beh else { return Ok(()) };
         let Some(d) = &mut b.dekoder else { return Ok(()) };
@@ -166,6 +167,7 @@ impl<D: Dekoder, P: Platno<D::Snimka>> Slucka<D, P> {
                         b.casy.insert(p.id, pts);
                         b.poslane_ns = b.poslane_ns.max(Some(pts));
                     }
+                    b.riedke |= ubrat;
                     d.posli(p, len_prechod || ubrat);
                 }
                 Ok(None) => {

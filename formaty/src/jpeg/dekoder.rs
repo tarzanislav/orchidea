@@ -500,6 +500,40 @@ pub fn citaj_koeficienty(data: &[u8], limity: &Limity) -> Vysledok<Koeficienty> 
     Ok(Koeficienty { sirka: sn.sirka, vyska: sn.vyska, presnost: sn.presnost, zlozky, segmenty: s.segmenty })
 }
 
+/// Rovina jednej zložky v jej vlastnom rozlíšení, po celých blokoch.
+pub(super) struct RovinaZlozky {
+    pub vzorky: Vec<u16>,
+    pub sirka: usize,
+    /// koľkokrát je redšia než najhustejšia zložka
+    pub delenie: (usize, usize),
+}
+
+/// Obraz ako roviny bez zväčšenia farby a bez prevodu na RGB – pre film Motion JPEG.
+pub(super) struct Roviny {
+    pub sirka: usize,
+    pub vyska: usize,
+    pub zlozky: Vec<RovinaZlozky>,
+    pub segmenty: Vec<(u8, Vec<u8>)>,
+}
+
+pub(super) fn citaj_roviny(data: &[u8], limity: &Limity) -> Vysledok<Roviny> {
+    let (sn, s) = rozober(data, limity, false)?;
+    if sn.presnost != 8 {
+        return Err(chyba("film s viac ako 8 bitmi"));
+    }
+    let zlozka = |z: &Zlozka| {
+        let cele = sn.hmax.is_multiple_of(z.h) && sn.vmax.is_multiple_of(z.v);
+        cele.then(|| RovinaZlozky {
+            vzorky: rovina(z, 8, sn.presnost),
+            sirka: z.bw * 8,
+            delenie: (sn.hmax / z.h, sn.vmax / z.v),
+        })
+    };
+    let zlozky: Option<Vec<_>> = sn.zlozky.iter().map(zlozka).collect();
+    let zlozky = zlozky.ok_or_else(|| chyba("neobvyklé podvzorkovanie filmu"))?;
+    Ok(Roviny { sirka: sn.sirka, vyska: sn.vyska, zlozky, segmenty: s.segmenty })
+}
+
 fn rozober(data: &[u8], limity: &Limity, len_hlavicka: bool) -> Vysledok<(Snimka, Stav)> {
     if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
         return Err(chyba("chýba značka začiatku (SOI)"));

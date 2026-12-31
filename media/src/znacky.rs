@@ -323,6 +323,12 @@ fn texty(kodovanie: u8, d: &[u8]) -> Vec<String> {
     }
 }
 
+/// Text bez údaja o kódovaní (WAV, AIFF): UTF-8, inak Latin-1; koniec na prvej nule.
+pub fn text(d: &[u8]) -> String {
+    let d = d.split(|b| *b == 0).next().unwrap_or_default();
+    String::from_utf8(d.to_vec()).unwrap_or_else(|_| latin1(d)).trim().to_string()
+}
+
 fn latin1(d: &[u8]) -> String {
     d.iter().map(|&b| b as char).collect()
 }

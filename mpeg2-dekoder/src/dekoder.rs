@@ -46,7 +46,7 @@ pub struct Dekoder {
 }
 
 /// Úseky medzi začiatočnými kódmi: (kód, obsah).
-fn useky(d: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+pub fn useky(d: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     let kod = |od: usize| -> Option<usize> {
         let mut i = od + 2;
         // jednotka môže byť len na každom treťom mieste, ostatné netreba pozerať

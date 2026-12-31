@@ -69,6 +69,23 @@ jobs:
           ffmpeg -loglevel error -f lavfi -i testsrc2=s=1920x1080:r=50:d=14 $ton -vf tinterlace=mode=interleave_top,setfield=tff \
             -pix_fmt yuv420p -c:v mpeg2video -flags +ilme+ildct -b:v 15M -maxrate 18M -bufsize 8M -g 12 -bf 2 \
             -c:a ac3 -ac 2 -b:a 192k film/mpeg2.ts
+          # DVD (prekladaný obraz a nekomprimovaný zvuk), video z webu FLV a film s Vorbisom 5.1
+          ffmpeg -loglevel error -f lavfi -i testsrc2=s=720x576:r=50:d=14 $ton -vf tinterlace=mode=interleave_top,setfield=tff \
+            -pix_fmt yuv420p -c:v mpeg2video -flags +ilme+ildct -b:v 6M -maxrate 8M -bufsize 1835k -g 12 -bf 2 \
+            -aspect 4:3 -c:a pcm_dvd -ac 2 film/dvd.vob
+          ffmpeg -loglevel error -f lavfi -i testsrc2=s=1280x720:r=25:d=14 $ton -c:v libx264 -preset medium -g 50 -bf 2 \
+            -pix_fmt yuv420p -c:a libmp3lame -ar 44100 -ac 2 film/web.flv
+          ffmpeg -loglevel error -f lavfi -i testsrc2=s=1280x720:r=25:d=14 $ton -af "pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0" \
+            -c:v libx264 -preset medium -g 50 -bf 2 -pix_fmt yuv420p -c:a libvorbis film/vorbis.mkv
+          # starý film Xvid v AVI a DivX prevedený z AVI do Matrosky (časy má v poradí toku)
+          ffmpeg -loglevel error -f lavfi -i testsrc2=s=720x400:r=25:d=14 $ton -c:v libxvid -g 250 -bf 2 -qscale:v 4 \
+            -flags +mv4+aic+qpel -pix_fmt yuv420p -c:a libmp3lame -ac 2 film/xvid.avi
+          ffmpeg -loglevel error -f lavfi -i testsrc2=s=1280x720:r=25:d=14 $ton -c:v mpeg4 -vtag DX50 -g 100 -bf 2 -qscale:v 4 \
+            -flags +mv4+aic -pix_fmt yuv420p -c:a ac3 -ac 2 divx.avi
+          mkvmerge -q -o film/divx.mkv divx.avi
+          # nahrávka zo starého fotoaparátu: Motion JPEG a zvuk s 8 bitmi
+          ffmpeg -loglevel error -f lavfi -i testsrc2=s=1280x720:r=25:d=14 $ton -c:v mjpeg -q:v 4 -pix_fmt yuvj422p \
+            -c:a pcm_u8 -ar 11025 -ac 1 film/fotoaparat.avi
           ls -l film
       - uses: actions/upload-artifact@v4
         with:
@@ -77,7 +94,7 @@ jobs:
           retention-days: 3
 
   rozhodca:
-    name: titulky a MPEG-2 proti FFmpeg
+    name: titulky, MPEG-2, MPEG-4 a Motion JPEG proti FFmpeg
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -95,6 +112,16 @@ jobs:
         run: |
           cargo build --locked --release -p orchidea-mpeg2-dekoder --example mpeg2_yuv
           python3 -I nastroje/mpeg2_rozhodca.py target/release/examples/mpeg2_yuv "$RUNNER_TEMP/mpeg2" 400
+      - name: Dekodér MPEG-4 časť 2 (DivX, Xvid) na tokoch dvoch kodérov a na náhodných tokoch so všetkými kódmi
+        working-directory: .
+        run: |
+          cargo build --locked --release -p orchidea-mpeg4-dekoder --example mpeg4_yuv
+          python3 -I nastroje/mpeg4_rozhodca.py target/release/examples/mpeg4_yuv "$RUNNER_TEMP/mpeg4" 400
+      - name: Motion JPEG
+        working-directory: .
+        run: |
+          cargo build --locked --release -p orchidea-formaty --example mjpeg_yuv
+          python3 -I nastroje/mjpeg_rozhodca.py target/release/examples/mjpeg_yuv "$RUNNER_TEMP/mjpeg"
       - run: python3 -I nastroje/dvb_rozhodca.py target/release/examples/dvb_vzorka "$RUNNER_TEMP/dvb"
       - run: python3 -I nastroje/dvd_rozhodca.py target/release/examples/dvb_vzorka "$RUNNER_TEMP/dvd" "$RUNNER_TEMP/dvb/predvolene_mapy.ts"
       - run: python3 -I nastroje/teletext_rozhodca.py target/release/examples/teletext_vypis "$RUNNER_TEMP/teletext"
@@ -132,7 +159,7 @@ jobs:
       - name: Beh s umelými filmami
         shell: pwsh
         run: |
-          foreach ($f in 'film.mkv', 'prekladany.ts', 'mpeg2.ts') {
+          foreach ($f in 'film.mkv', 'prekladany.ts', 'mpeg2.ts', 'dvd.vob', 'web.flv', 'vorbis.mkv', 'xvid.avi', 'divx.mkv', 'fotoaparat.avi') {
             Write-Output "== $f"
             ./skuska-prehravania/ci.ps1 "$env:RUNNER_TEMP/hotove/ORCHIDEA-skuska-prehravania.exe" "$env:RUNNER_TEMP/film/$f" "$env:RUNNER_TEMP/vysledok-$f"
           }

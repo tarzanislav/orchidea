@@ -270,7 +270,8 @@ p.prikaz(Prikaz::Pozastav(true));
 | `posun_stopy` | motor vie: zvuk najviac o 2 s, titulky najviac o minútu. Titulky skôr: zo súboru so zoznamom (bežné MKV) ľubovoľne, inak asi o pol sekundy |
 | `nazivo` | motor vie; samotné sieťové čítanie stanice je na strane programu (`zdroj`) |
 | titulky | motor vie: textové (SRT, ASS, WebVTT, MP4, teletext) posiela stránke, obrázkové (PGS z Blu-ray, VobSub z DVD, DVB z vysielania) kreslí sám. Ponuku robiť cez `prehravac::titulky::popis`, ktorý vynechá, čo motor nevie |
-| obraz | MPEG-2 a MPEG-1 procesorom (1080i asi 7 ms na snímku, zmerané), H.264 procesorom, aj prekladaný (1080i, 576i); H.264 a HEVC (8 aj 10 bitov) grafickou kartou overené na skutočnej karte 29. 12. 2026; iní výrobcovia a staršie karty ešte nie |
+| súbory | MKV (aj staré, prevedené z AVI), WebM, MP4, MOV, TS, M2TS, MPG, VOB, FLV, AVI; hudba MP3, FLAC, M4A, OGG, OPUS, WAV, AIFF |
+| obraz | MPEG-2 a MPEG-1 procesorom (1080i asi 7 ms na snímku, zmerané), MPEG-4 časť 2 (DivX od verzie 4, Xvid) procesorom (720p asi 4 ms), Motion JPEG zo starých fotoaparátov (720p asi 10 ms), H.264 procesorom, aj prekladaný (1080i, 576i); H.264 a HEVC (8 aj 10 bitov) grafickou kartou overené na skutočnej karte 29. 12. 2026; iní výrobcovia a staršie karty ešte nie |
 
 Najkratší vzor zapojenia je `skuska-prehravania/src/okno.rs`, program používa `pc/okno/src/prehravac`.
 

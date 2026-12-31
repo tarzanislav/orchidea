@@ -1200,6 +1200,7 @@ fn popis_videa(typ: [u8; 4], o: &[u8], stopa: &mut Stopa) -> Vysledok<()> {
         b"vp08" => (Kodek::Vp8, podbox(deti, b"vpcC")?),
         b"mp4v" => (esds_kodek(deti)?.unwrap_or(Kodek::Mpeg4Cast2), esds_konfig(deti)?),
         b"mp2v" | b"m2v1" => (Kodek::Mpeg2Video, None),
+        b"jpeg" | b"mjpa" => (Kodek::Mjpeg, None),
         t => (Kodek::Neznamy(meno_typu(*t)), None),
     };
     stopa.kodek = kodek;
@@ -1243,6 +1244,7 @@ fn kodek_z_oti(oti: u8) -> Kodek {
         0x69 | 0x6B => Kodek::MpegAudio { vrstva: 3 },
         0x20 => Kodek::Mpeg4Cast2,
         0x60..=0x65 | 0x6A => Kodek::Mpeg2Video,
+        0x6C => Kodek::Mjpeg,
         0x21 => Kodek::H264,
         0xA5 => Kodek::Ac3,
         0xA6 => Kodek::Eac3,
@@ -1381,6 +1383,10 @@ fn popis_zvuku(typ: [u8; 4], o: &[u8], stopa: &mut Stopa, stav: &mut StavStopy) 
         b"sowt" => (pcm(bitov, MaloKoncove, SoZnamienkom), None),
         b"twos" => (pcm(bitov, VelkoKoncove, SoZnamienkom), None),
         b"raw " => (pcm(8, MaloKoncove, BezZnamienka), None),
+        b"alaw" | b"ulaw" => {
+            let cislo = if &typ == b"alaw" { ZakonA } else { ZakonMi };
+            (Kodek::Pcm(PopisPcm { bitov: 16, bajtov: 1, poradie: MaloKoncove, cislo }), None)
+        }
         b"in24" | b"in32" => {
             let malo = hladaj(b"enda")?.is_some_and(|e| e.get(1) == Some(&1) || e.first() == Some(&1));
             let b = if &typ == b"in24" { 24 } else { 32 };
