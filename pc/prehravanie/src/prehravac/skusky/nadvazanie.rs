@@ -7,6 +7,7 @@ use super::*;
 use lyra_ladenie::hudba::{Odhad, ZvukHudby};
 use orchidea_media::PametovyZdroj;
 use orchidea_media::limity::Limity;
+use orchidea_media::znacky::Znacky;
 use std::f64::consts::{PI, TAU};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -176,6 +177,7 @@ struct Ton {
     teraz: i64,
     /// koľkokrát vyšší tón než [`TON_HZ`]
     krat: f64,
+    znacky: Option<Znacky>,
 }
 
 const TON_HZ: f64 = 441.7;
@@ -189,6 +191,9 @@ impl Kontajner for Ton {
     }
     fn trvanie_ns(&self) -> Option<i64> {
         Some((self.n as f64 * 1e9 / self.hz) as i64)
+    }
+    fn znacky(&self) -> Option<&Znacky> {
+        self.znacky.as_ref()
     }
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
         let n = (self.n - self.teraz).min(4_096);
@@ -217,6 +222,10 @@ fn vyssi(krat: f64, n: i64) -> Zdroj {
 }
 
 fn vyska(krat: f64, hz: u32, od: i64, n: i64) -> Zdroj {
+    so_znackami(krat, hz, od, n, None)
+}
+
+fn so_znackami(krat: f64, hz: u32, od: i64, n: i64, znacky: Option<Znacky>) -> Zdroj {
     Box::new(move |_| {
         let pcm = PopisPcm {
             bitov: 16,
@@ -227,7 +236,8 @@ fn vyska(krat: f64, hz: u32, od: i64, n: i64) -> Zdroj {
         let mut z = Stopa::nova(1, Kodek::Pcm(pcm), Zlomok::novy(1, u64::from(hz)).unwrap());
         let rozlozenie = RozlozenieKanalov::STEREO;
         z.zvuk = Some(ParametreZvuku { frekvencia: hz, kanalov: 2, rozlozenie, bitov: Some(16) });
-        Ok(Box::new(Ton { stopy: vec![z], hz: f64::from(hz), od, n, teraz: 0, krat }))
+        let znacky = znacky.clone();
+        Ok(Box::new(Ton { stopy: vec![z], hz: f64::from(hz), od, n, teraz: 0, krat, znacky }))
     })
 }
 
@@ -633,6 +643,62 @@ fn odhad_dalsej_skladby() {
     for (i, cakane) in [(n / 2, -8.0), (n - 1, -8.0), (n + 450, -4.0), (2 * n - 1, -4.0)] {
         assert!((db(sila(i)) - cakane).abs() < 0.02, "{i}: {}", db(sila(i)));
     }
+}
+
+/// ReplayGain zo značiek súboru: prvá skladba má vlastný zisk, ďalšie hrajú v albume a majú spoločný. Ľavý aj pravý kanál
+/// ostanú na svojom mieste.
+#[test]
+fn replaygain_zo_znaciek_suboru() {
+    let n = 4 * 44_100;
+    let znacky = |stopa: &str, album: &str| {
+        let mut z = Znacky::nove();
+        z.pridaj("REPLAYGAIN_TRACK_GAIN", stopa);
+        z.pridaj("REPLAYGAIN_TRACK_PEAK", "0.5");
+        z.pridaj("REPLAYGAIN_ALBUM_GAIN", album);
+        Some(z)
+    };
+    let zvuk = ZvukHudby { vyrovnat: true, ladenie: false };
+    let s = |i: i64, stopa| so_znackami(1.0, 44_100, i * n, n, znacky(stopa, "-3.00 dB"));
+    let mut x = Hranie::nove(zvuk, vec![s(0, "-9.50 dB"), s(1, "+2.00 dB"), s(2, "-7.00 dB")]);
+    x.bez(14 * S);
+    let v = x.data(0);
+    assert_eq!((v.len() as i64, x.prudov()), (3 * n, 1));
+    assert!(odchylka(&v, TON_HZ, HZ44) < 0.001);
+    let db = |i: i64| {
+        let [l, p] = v[i as usize];
+        20.0 * (l.hypot(p) / (12_000.0 / 32_768.0)).log10()
+    };
+    for (i, cakane) in [(450, -9.5), (n - 1, -9.5), (n + 450, -3.0), (2 * n, -3.0), (3 * n - 1, -3.0)] {
+        assert!((db(i) - cakane).abs() < 0.02, "{i}: {}", db(i));
+    }
+}
+
+/// Rádio: tá istá úprava zvuku, ale nič sa nepripravuje a nikam sa neposúva.
+#[test]
+fn radio() {
+    let zvuk = ZvukHudby { vyrovnat: true, ladenie: true };
+    let mut x = Hranie::nove(zvuk, vec![ton(44_100, 0, 60 * 44_100)]);
+    let mut s = Slucka::nova(
+        ton(44_100, 0, 60 * 44_100),
+        Box::new(Karty(x.teraz.clone(), x.nahravky.clone())),
+        Box::new(|_, _| Err("hudba nemá obraz".into())),
+        Zapis::default(),
+        VolbyPrehravania::default(),
+    );
+    s.nastav_povod(Povod::Zive);
+    s.nastav_hudbu(Hudba { zvuk, cislo: 5, ..Hudba::default() });
+    s.zacni(0, x.teraz.get());
+    x.s = s;
+    x.bez(55 * S);
+    let stav = x.stav();
+    assert_eq!((stav.faza, stav.dielo, stav.ziadost_dalsej), (Faza::Hra, 5, 0));
+    let a = stav.ton_a.unwrap();
+    assert!((a - 441.7).abs() < 0.3, "nameraný tón A: {a}");
+    // tón má −9,8 LUFS, vyrovnaný na −18
+    let v = x.data(1);
+    let [l, p] = v[50 * 44_100];
+    let db = 20.0 * (l.hypot(p) / (12_000.0 / 32_768.0)).log10();
+    assert!((db + 8.2).abs() < 0.8, "{db}");
 }
 
 /// Súbor s obrazom, súbor, ktorý sa nedá otvoriť, a koniec radu: skladba dohrá celá a skončí.

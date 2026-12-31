@@ -230,7 +230,7 @@ struct Zisk {
     zosilnit_db: f64,
     /// zisk na celú skladbu
     pevny_db: Option<f64>,
-    /// skladba sa začína: jej pevný zisk platí od prvej vzorky
+    /// skladba sa začína: jej pevný zisk platí od prvej stotiny sekundy
     prvy: bool,
     merac: Option<MeracHlasitosti>,
     spicka: f32,
