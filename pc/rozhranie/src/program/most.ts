@@ -27,6 +27,8 @@ export interface Odporucana { kluc: string | null; stanica: string | null; den: 
 export interface Zostava { id: 'plagaty' | 'jedalnicek' | 'tyzden'; relacie: Odporucana[] }
 /** Film alebo seriál, ktorý už je v Kinovni. O jednotlivom diele zoznam titulov nevie. */
 export type VKinovni = 'film' | 'serial' | null
+/** `program_hladaj` {hladat, pocet?}: len v uloženom programe, najprv čo beží a bude; `stanica` je kľúč ako v `stanice` */
+export interface NajdeneRelacie { teraz: number; celkom: number; polozky: { stanica: string; bezi: boolean; relacia: Relacia }[] }
 export interface ProgramStanice { kluc: string; chyba: boolean; relacie: Relacia[] | null }
 export interface Program { dnes: number; den: number; teraz: number; stanice: ProgramStanice[] }
 export interface Stopa { id: number; druh: 'obraz' | 'zvuk' | 'titulky' | 'ine'; meno: string; podrobnosti: string; zapisatelna: boolean; dovod: string | null; oznacena: boolean

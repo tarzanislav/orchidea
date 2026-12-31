@@ -496,8 +496,17 @@ impl Riadenie {
         }
         let slova: Vec<String> = bez_diakritiky(&v.hladat).split_whitespace().map(String::from).collect();
         if !slova.is_empty() {
+            // pôvodný názov je známy len pri titule, ktorého podrobnosti už prišli
+            let povodny = |id: &u64| match self.filmy.detail(v.druh, *id) {
+                Some(DetailTitulu::Film(f)) => f.povodny.as_deref(),
+                _ => None,
+            };
             ids.retain(|id| {
-                let m = titul(id).map(|t| bez_diakritiky(t.meno())).unwrap_or_default();
+                let mut m = titul(id).map(|t| bez_diakritiky(t.meno())).unwrap_or_default();
+                if let Some(p) = povodny(id) {
+                    m.push(' ');
+                    m.push_str(&bez_diakritiky(p));
+                }
                 slova.iter().all(|s| m.contains(s.as_str()))
             });
         }

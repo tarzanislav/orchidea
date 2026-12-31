@@ -700,6 +700,13 @@ fn okno_pridanie_uctu_odstranenie_a_vecernica() {
     );
     std::fs::write(vst.join("program-vecernica.json"), rel).unwrap();
     cakaj_most(&mut r, program, "Z Večernice");
+    // hľadanie v uloženom programe: bez diakritiky, stanica programu podľa názvu, servera sa nepýta
+    let hladaj =
+        |r: &mut Riadenie, t: &str| r.most(&format!(r#"{{"prikaz":"program_hladaj","hladat":"{t}"}}"#));
+    let o = hladaj(&mut r, "vecernice z");
+    assert!(o.contains(r#""celkom":1,"#) && o.contains(r#""stanica":"x43","bezi":true"#), "{o}");
+    assert!(hladaj(&mut r, "vecernice javor").contains(r#""celkom":0,"#));
+    assert!(hladaj(&mut r, "z").contains(r#""celkom":0,"#), "jedno písmeno nestačí");
     nikde(&vst, &[HESLO, HESLO2, MENO, MENO2, "127.0.0.1", "http"]);
     drop(r);
     let _ = std::fs::remove_dir_all(app.parent().unwrap());

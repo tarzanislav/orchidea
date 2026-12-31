@@ -133,12 +133,14 @@ impl Riadenie {
                     .unwrap_or_default();
                 Ok(self.most_program(&kluce, cislo("den").unwrap_or(0)))
             }
+            "program_hladaj" => Ok(self.most_program_hladaj(&text("hladat"), cislo("pocet"))),
             "relacia" => {
                 let st = self.most_stanica(&text("stanica"))?;
                 let od = cislo("od").ok_or("chýba začiatok relácie")?;
                 // relácia z Na zhliadnutie sa dá stiahnuť, aj keď program jej stanice teraz načítaný nie je
                 let r = self
                     .pc_relacia_tv(st, od)
+                    .or_else(|| self.relacia_zo_suboru(st, od))
                     .or_else(|| self.zhliadnuta_relacia(&text("stanica"), od))
                     .ok_or("relácia už v programe nie je")?;
                 match text("urob").as_str() {

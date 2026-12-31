@@ -69,7 +69,7 @@ impl Obsah {
     }
 
     /// Relácie stanice poskytovateľa podľa trvalého označenia, inak názvu.
-    fn stanica(&self, trvale: Option<&str>, meno: &str) -> Option<&[Relacia]> {
+    pub fn stanica(&self, trvale: Option<&str>, meno: &str) -> Option<&[Relacia]> {
         self.relacie(&self.najdi(trvale, Some(meno))?.id)
     }
 

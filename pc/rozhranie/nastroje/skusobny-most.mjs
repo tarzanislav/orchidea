@@ -115,6 +115,13 @@ const P = {
   zhliadnut: ({ stanica, od, ano }) => { const k = `${stanica}|${od}`; ano ? pozriet.add(k) : pozriet.delete(k); zmena(); return null },
   na_zhliadnutie: () => ({ teraz: teraz(), polozky: [...pozriet].map((k) => { const [stanica, t] = k.split('|'), od = +t, s = STANICE.find((x) => x.id === stanica), r = najdiRelaciu(stanica, od), archiv = !!s.archiv && od > teraz() - s.archiv * 86400; return { stanica, nazov_stanice: s.nazov, od, do: r.do, nazov: r.nazov, podnazov: null, rok: r.rok, kedy: od > teraz() ? 'bude' : r.do > teraz() ? 'bezi' : archiv ? 'archiv' : 'bolo', archiv, kinovna: null } }).sort((a, b) => a.od - b.od) }),
   historia: ({ urob }) => { if (urob) { POZERANE.stanice = []; POZERANE.film = []; POZERANE.serial = []; zmena() } return POZERANE.stanice },
+  /* len v dnešnom dni; motor hľadá vo všetkom, čo má uložené */
+  program_hladaj: ({ hladat, pocet = 60 }) => {
+    const holy = (t) => (t ?? '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, ''), slova = holy(hladat).split(/\s+/).filter(Boolean), t = teraz()
+    const v = slova.join('').length < 2 ? [] : STANICE.flatMap((s) => denStanice(s.id, 0).map((relacia) => ({ stanica: s.id, bezi: relacia.od <= t && t < relacia.do, relacia }))).filter((x) => { const m = holy(x.relacia.nazov + ' ' + (x.relacia.podnazov ?? '')); return slova.every((w) => m.includes(w)) })
+    const bolo = (x) => x.relacia.do <= t; v.sort((a, b) => bolo(a) - bolo(b) || (bolo(a) ? b.relacia.od - a.relacia.od : a.relacia.od - b.relacia.od))
+    return { teraz: t, celkom: v.length, polozky: v.slice(0, pocet) }
+  },
   moj_program: ({ stanice }) => { MOJE.splice(0, MOJE.length, ...stanice); zmena(); return null },
   loga: () => ({}), stranky: () => [], stranky_riadky: () => '', stranky_program: () => null, odporucania: () => ({ zostavy: [{ id: 'plagaty', relacie: tip(['luna', 'fatra', 'orbis', 'dunaj'], ['hodnotenie', 'premiera', 'chcem']) }, { id: 'tyzden', relacie: [...tip(['meteor', 'retro'], ['pripnute']), { ...tip(['klasik'], ['hodnotenie'])[0], kluc: null, stanica: 'Cudzia stanica' }] }] }), nastavenia: () => NAST,
   stahovanie: () => ({ ulohy, navrh: front, cakajuce: [...oznacene].map(([kluc, r]) => ({ kluc, nazov: r.nazov, stanica: STANICE.find((s) => s.id === kluc.split('|')[0]).nazov, od: r.od, dlzka_s: r.do - r.od })), nedostupne: [], priecinok: NAST.priecinok, caka_na_prehravac: process.argv.includes('pozera') }),

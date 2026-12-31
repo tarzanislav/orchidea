@@ -18,6 +18,7 @@
 
 mod akcie;
 mod filmy;
+mod hladanie;
 mod karty;
 mod kinovna;
 mod lyra;
