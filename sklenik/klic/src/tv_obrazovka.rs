@@ -1426,7 +1426,7 @@ fn start_od_klica() -> Option<(crate::start_obraz::TextStartu, usize, Option<Str
         return None;
     }
     let v = std::env::var(crate::start_obraz::PREMENNA_STARTU).ok()?;
-    crate::start_obraz::z_premennej(&v)
+    crate::start_obraz::start_od_premennej(&v)
 }
 
 /// **H378:** obrazovka štartu do buffra XRGB8888 (`w × h`, `riadok` bajtov) – pred ukázaním; iný formát nič.

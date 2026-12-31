@@ -2,7 +2,8 @@
 //! z karty) ho nakreslí pred `exec` novej verzie a nová verzia ho nesmie zmazať (čierna medzi dvoma logami), kým obraz
 //! neprevezme vlastný ovládač (KMS). Presunuté z `linux.rs` (strážca veľkosti).
 
-use super::{Displej, cierna_konzola_pri_starte, citaj, hlas, hore_ms, je_tv_krabicka};
+use super::{Displej, Vystup, cierna_konzola_pri_starte, citaj, hlas, hore_ms, je_tv_krabicka};
+use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -62,9 +63,12 @@ pub(super) fn obraz_pri_starte(spusteny_starterom: bool) -> Option<Displej> {
 ///
 /// **H459:** `po_starteri` – KLÍČ spustil štartér (aktualizácia) a jeho logo je na obrazovke: kreslí sa ten istý obraz
 /// bod po bode na miesto loga štartéra (pamäť fbdev sa predtým nemaže); riadok `START_OBRAZ krok=novy_klic`.
+/// **H495:** text štartéra (staršie písmo na karte) sa z obrazovky prečíta a ostáva – riadok `START_OBRAZ text_startera=`.
 fn obrazovka_startu_jadra(po_starteri: bool) -> Option<Displej> {
     let mut d = Displej::otvor()?;
     let t = Instant::now();
+    let precitany = po_starteri && precitaj_text_startera(&d);
+    let citanie_ms = t.elapsed().as_millis();
     let p = crate::start_obraz::nakresli(
         d.sirka,
         d.vyska,
@@ -92,9 +96,31 @@ fn obrazovka_startu_jadra(po_starteri: bool) -> Option<Displej> {
     // H459: prevzatie od štartéra – čierna, ak sa pamäť fbdev s jeho logom v tomto procese vymazala
     if po_starteri {
         hlas(&crate::start_obraz::riadok_noveho_klica(cierna_ms(hore_ms()), t.elapsed().as_millis() as u64));
+        hlas(&riadok_textu(precitany, crate::start_obraz::prevzaty::prevzaty(), citanie_ms));
     }
     LOGO_NA_FB.store(true, Ordering::Relaxed);
     Some(d)
+}
+
+/// H495: riadok denníka – text štartéra ostal (`prevzaty`), na obrazovke bolo niečo iné (`iny`), nedá sa prečítať.
+fn riadok_textu(precitany: bool, prevzaty: bool, citanie_ms: u128) -> String {
+    let text = match (precitany, prevzaty) {
+        (_, true) => "prevzaty",
+        (true, false) => "iny",
+        (false, _) => "necitatelny",
+    };
+    format!("START_OBRAZ text_startera={text} citanie_ms={citanie_ms} (H495)")
+}
+
+/// H495: text, ktorý na obrazovku jadra nakreslil štartér, sa prečíta skôr, ako ho nová verzia prekreslí.
+fn precitaj_text_startera(d: &Displej) -> bool {
+    let Vystup::Fb(fb) = &d.vystup else { return false };
+    crate::start_obraz::prevzaty::precitaj(d.sirka, d.vyska, |x, y, w| {
+        let mut bajty = vec![0u8; w * d.format.bajtov];
+        let posun = d.zaciatok + y as u64 * d.riadok_bajtov + (x * d.format.bajtov) as u64;
+        fb.read_exact_at(&mut bajty, posun).ok()?;
+        d.format.spat(&bajty)
+    })
 }
 
 #[cfg(test)]
@@ -109,5 +135,16 @@ mod skusky {
             "RPi – obraz firmvéru, logo štartér nekreslí"
         );
         assert!(!super::logo_startera_na_fb(true, true, true), "skúška v emulátore");
+    }
+
+    /// H495: riadok o texte štartéra príde do čiernej skrinky celý.
+    #[test]
+    fn h495_riadok_textu() {
+        let r = super::riadok_textu(true, true, 3);
+        assert_eq!(r, "START_OBRAZ text_startera=prevzaty citanie_ms=3 (H495)");
+        assert!(crate::cierna_skrinka::je_dolezity(&r));
+        assert!(crate::cierna_skrinka::cisti(&r).contains("text_startera=prevzaty citanie_ms=3"));
+        assert!(super::riadok_textu(true, false, 3).contains("text_startera=iny "));
+        assert!(super::riadok_textu(false, false, 0).contains("text_startera=necitatelny "));
     }
 }
