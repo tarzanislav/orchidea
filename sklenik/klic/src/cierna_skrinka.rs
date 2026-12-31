@@ -836,6 +836,8 @@ const DOLEZITE: &[&str] = &[
     "HLADANIE_KLAVES_POMALY",
     // H497: ovládanie – počty stlačení a odozva raz za 10 min, len keď sa stláčalo (bez klávesov a názvov)
     "OVLADANIE cast=",
+    // H497: pokračovanie filmu po pauze – čas od stlačenia po obraz a zvuk (jeden riadok za pauzu, len čísla)
+    "FILM_POKRACOVANIE",
     // H431 K0 (B): sonda sťahovania z Kinovne (sonda_k0=ano) – mená polí a čísla, bez adries, id a názvov
     "S3_K0",
     // H464: sonda archívu IPTV (iptv_sonda=ano) – stopy, jazyky, dni archívu, stavy HTTP; bez adries a mien

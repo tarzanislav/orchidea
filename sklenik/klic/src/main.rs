@@ -386,6 +386,9 @@ mod tv_obrazovka;
 // H27 / H458: meranie odozvy ovládača a pomalý kláves v hľadaní (`HLADANIE_KLAVES_POMALY`)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod odozva_klavesov;
+// H497: pokračovanie filmu po pauze – koľko sa film vráti, meranie obrazu a zvuku od stlačenia
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod pokracovanie;
 // H301 (A, 17. 12. 2026), H308: AI agent v krabičke Hýfa (z robota používateľa H301) – samostatný proces `hyfa`
 // (`argv[0]` = `hyfa`, len `hyfa=ano` / `robot=ano`), klávesy cez Domov ako ovládač TV (CEC), riadky `HYFA …`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

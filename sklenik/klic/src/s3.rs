@@ -13989,7 +13989,6 @@ impl RelaciaS3 {
                     orchidea_tv::s3::UdalostDetailuS3::Udaje(d)
                         if nad_obrazovkou && (self.novy_detail || !na_detaile) =>
                     {
-                        self.novy_detail = false;
                         self.koniec_nacitania();
                         let detail = Box::new(orchidea_tv::s3::DetailS3::novy(*d, self.stupnica));
                         self.otvor(ObrazovkaS3::Detail(detail), &mut v);
@@ -14522,11 +14521,8 @@ impl RelaciaS3 {
                         self.akcia(a, &mut v);
                     }
                 }
-                if operacia == "detail" {
-                    self.novy_detail = false;
-                    if self.koniec_nacitania() {
-                        v.krok = KrokS3::Kresli;
-                    }
+                if operacia == "detail" && self.koniec_nacitania() {
+                    v.krok = KrokS3::Kresli;
                 }
                 match &mut self.obrazovka {
                     ObrazovkaS3::Parovanie(o) => {
@@ -15403,7 +15399,8 @@ mod skusky {
     use super::*;
     mod domov_tv; // H440: plagát Domova TV – prehrať hneď
     mod hladanie; // H458: knižnica a hľadanie – pauza v písaní
-    mod kniznica; // H460: uložená knižnica titulov – zoznam zo servera raz
+    mod kniznica;
+    mod ovladanie; // H497: počty žiadostí pri dvojitom a hromadenom stláčaní // H460: uložená knižnica titulov – zoznam zo servera raz
 
     fn docasny(meno: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("s3-{meno}-{}", std::process::id()));

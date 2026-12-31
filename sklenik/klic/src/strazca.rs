@@ -653,6 +653,10 @@ pub trait Hardver {
     fn jadier(&self) -> u32;
     /// Uplatní úroveň (najvyšší takt, počet jadier). Čo sa nedá, ticho preskočí.
     fn uplatni(&mut self, uroven: &Uroven);
+    /// **H497:** naposledy uplatnená úroveň (jadrá, takt v kHz) – môže byť iná než regulátora (film, účinný takt).
+    fn uplatnena(&self) -> Option<(u32, u32)> {
+        None
+    }
 }
 
 /// Dostupné takty skupiny jadier (kHz) zo súborov cpufreq (`…/cpufreq/policy0`): `scaling_available_frequencies`,

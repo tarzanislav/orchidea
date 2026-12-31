@@ -38,7 +38,8 @@
 //! FILM_TEPLO cast=usek|celok cas_s=<s> teplota=… takt_mhz=<min>/<priemer>/<max> strop_mhz=… strazca=ano|nie cpu_pct=… …   (H81: `meranie_filmu`)
 //! FILM_ZVUK_HLADUJE ms=<fronta zvuku prázdna> cas_ms=<poloha> diera=ano|nie   (H111: zariadenie dohralo, zvuk nejde – obraz ide ďalej)
 //! FILM_ZVUK_OBNOVENY po_ms=<hladovanie> zahodene_ms=<zvuk pred hodinami> stalo_ms=<hodiny stáli – nebol ani obraz> odchylka_ms=<zvuk − hodiny pri prevzatí>   (H111)
-//! FILM_SPANOK uspany=ano po_ms=<n> kopia_ms=<n|-> osd=ano|nie hlavna=<…> zdroj=siet|subor | uspany=nie dovod=<…> | prebudenie=pokracuj|posun spal_ms=<n> zdroj=siet|subor | obnova_ms=<n>   (H136: pauza – dekodér meson-vdec zastavený, `spanok_dekodera`; H141: zo siete po 60 s)
+//! FILM_SPANOK uspany=ano po_ms=<n> kopia_ms=<n|-> osd=ano|nie hlavna=<…> zdroj=siet|subor | uspany=nie dovod=<…> | prebudenie=pokracuj|posun spal_ms=<n> zdroj=siet|subor | obnova_ms=<n>   (H136: pauza – dekodér meson-vdec zastavený, `spanok_dekodera`; H497: po 10 min, horúca krabička skôr)
+//! FILM_POKRACOVANIE pauza_s=<n> spanok=ano|nie obraz_ms=<n|-> zvuk_ms=<n|-> spat_ms=<n> budeni_za_s=<x.x> zdroj=siet|subor   (H497: od stlačenia po prvú novú snímku a prvú zahranú vzorku – `pokracovanie`)
 //! FILM_DRZANIE upratanie snimka=dekoder|kopia|ziadna   (H141: koniec stanice alebo `PONECHAJ_OBRAZ` – čo ostane na rovine videa)
 //! FILM_POSUN ciel_ms=<n> od_ms=<n|-> stlaceni=<n> snimok_znova=<n> kopia_ms=<n|->   (H148: kopia_ms – posledná snímka ostala na obrazovke namiesto čiernej)
 //! FILM_POSUN_OBRAZ po_ms=<n>   (H148: kópia z posunu nahradená novou snímkou – ako dlho stál obraz po posune)
@@ -81,6 +82,7 @@
 use crate::brana_dekodera::{Brana, StrazObrazu, ZDROJ_INDEX, ZDROJ_PRUD, ZDROJ_SEGMENT};
 use crate::kms::{self, Kms, SnimkaKms};
 use crate::ovladac::Prikaz;
+use crate::pokracovanie;
 use crate::pretacanie::{CasovaOs, PauzaBezZvuku, Pretacanie};
 use crate::spanok_dekodera::{self, Prebudenie};
 use crate::strazca_slucky::{Etapa, StrazcaSlucky};
@@ -1085,6 +1087,7 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
             // H136: po spracovaní riadku (aj pri `continue`) zobudiť slučku prehrávača v tichu pauzy
             let _budik = crate::spanok_dekodera::budik::PoRiadku;
             let r = String::from_utf8_lossy(&bajty).trim_end_matches(['\n', '\r']).to_string();
+            let r = crate::pokracovanie::riadok_bez_casu(&r).to_string(); // H497: čas stlačenia pre meranie
             if r.starts_with("S3_TITULKY_SUBOR") {
                 let Some((id, dlzka)) = lyra_prud::s3::titulky_z_riadku(&r) else {
                     // H51b: ostáva FILM_CHYBA (fatálna) – vstup príkazov končí, prehrávač by už Stop neprečítal
@@ -2487,6 +2490,9 @@ fn slucka(
     let mut ticho = false;
     let mut spanok: Option<(Instant, i64)> = None;
     let mut spanok_zlyhal = false;
+    // H497: meranie pokračovania od stlačenia a horúca krabička (dekodér zaspí skôr)
+    let mut pokracovanie = pokracovanie::Pokracovanie::nove(siet);
+    let mut horuco = pokracovanie::Horuco::default();
     let mut miesto_pauzy: Option<i64> = None;
     let mut prebudenie_od: Option<Instant> = None;
     // H148: od kedy je na rovine kópia snímky z posunu počas hrania (riadok FILM_POSUN_OBRAZ, nie FILM_SPANOK)
@@ -2522,6 +2528,7 @@ fn slucka(
         }
         // H81: čas kola mimo čakania a riadok `FILM_TEPLO` každých 30 s (vzorka taktu raz za sekundu)
         let kolo_od = Instant::now();
+        pokracovanie.kolo();
         if let Some(r) = meranie.kolo(kolo_od, p.praca(), || pocty_filmu(p, v)) {
             println!("{r}");
         }
@@ -2568,6 +2575,7 @@ fn slucka(
                     // H136: odtiaľ sa počíta ticho slučky a spánok dekodéra
                     cinnost = Instant::now();
                     spanok_zlyhal = false;
+                    pokracovanie.pauza();
                     // H141 (nález H140 d7): tesne po posune hodiny čas nemajú – miesto pauzy je cieľ posunu (inak by sa
                     // táto pauza neuspala: `bez_obrazu`)
                     miesto_pauzy = st.cas_ns.or(pret.posledna_poloha());
@@ -2579,6 +2587,9 @@ fn slucka(
                 }
                 Prikaz::Pokracuj if st.pauza => {
                     p.pokracuj(t);
+                    let hrane =
+                        zvuk.as_mut().map(|z| z.meranie().map_or(z.zapisanych, |m| pokracovanie::hrane(&m)));
+                    pokracovanie.zacni(cinnost.elapsed(), spanok.is_some(), hrane);
                     // H109: posun z tejto dávky príkazov (`PosunNa`) a pretáčanie, ktoré ešte čaká na pokoj, majú
                     // prednosť pred miestom pauzy
                     match pauza_bez_zvuku.pokracuj(posun_na.map(|(c, _)| c).or(pret.ciel())) {
@@ -2648,6 +2659,9 @@ fn slucka(
             };
             // B 26. 12.: pretáčanie filmu zo siete – od kľúča, ktorý našiel kontajner
             let prah_siete = prah_siete_po_posune(p, siet, presne, od, ciel_ns, r.cas_ns);
+            if prebudenie == Some(Prebudenie::Pokracuj) {
+                p.nastav_prah_posunu(Some(pokracovanie.prebudeny(ciel_ns, r.cas_ns))); // H497: najviac 1 s späť
+            }
             v.posunov += 1;
             pret.posunute(ciel_ns);
             // H109: posun počas pauzy bez zvuku – po Pokračovať od cieľa, nie späť na miesto pauzy
@@ -2814,7 +2828,7 @@ fn slucka(
                         if !otvorena || pv.prerusenie {
                             println!("{}", straz.otvorena(brana, Instant::now(), pv.pts_ns));
                             // B 26. 12.: prvý kľúč po posune – súhrn, prah zo siete najskôr od kľúča
-                            kluc_po_posune(p, &mut v.suhrn_posunov, pv.pts_ns);
+                            kluc_po_posune(p, &mut v.suhrn_posunov, &mut pokracovanie, pv.pts_ns);
                         }
                         // H331: SM1 – pred prvý IDR po spustení dekodéra rozbehová snímka vo vlastnom buffri toku
                         // (značka ROZBEH_ID, čas pred všetkými paketmi – jej snímka príde prvá a zahodí sa); paket
@@ -3029,6 +3043,7 @@ fn slucka(
                 straz.zobrazena();
                 // B 25. 12.: prvá nová snímka po posune – čas do súhrnu posunov
                 v.suhrn_posunov.snimka(Instant::now());
+                pokracovanie.snimka();
                 // H136: nová snímka nahradila kópiu z pauzy – kópia preč, čas obnovy po prebudení do denníka
                 if snimky.kopia.as_ref().is_some_and(|k| obrazovka.zobrazena_snimka() != Some(k.fb())) {
                     snimky.kopia = None;
@@ -3206,6 +3221,7 @@ fn slucka(
                 && let Some(m) = z.meranie()
             {
                 stat.oneskorenie_max = stat.oneskorenie_max.max(m.oneskorenie_ramcov as i64);
+                pokracovanie.zvuk(&m, z.takt());
                 p.meranie_zvuku(m);
                 posledne_meranie = Instant::now();
                 snimok_registrov_priechodu(z);
@@ -3230,9 +3246,7 @@ fn slucka(
             }
             return Ok(());
         }
-        // H136: spánok dekodéra – v tichu pauzy po 10 s (H141: film zo siete po 60 s; meson-vdec, film s trvaním):
-        // kópia snímky na rovinu videa, potom STREAMOFF toku (ovládač vypne napájanie a takt obvodu); pri chybe
-        // dekodér beží ako doteraz
+        // H136: spánok dekodéra – v tichu pauzy po 10 min (H497), v horúcej krabičke skôr (meson-vdec, film s trvaním)
         if spanok.is_none() && ticho {
             straz_slucky.etapa(Etapa::Spanok);
             let miesto = p.stav(sys::monotonny_ns()).cas_ns.or(miesto_pauzy);
@@ -3243,37 +3257,13 @@ fn slucka(
                 meson: poradie,
                 posunutelny: p.info().trvanie_ns.is_some(),
                 siet,
+                horuco: horuco.je(cinnost.elapsed(), siet),
                 obraz_a_cas: v.prvy_obraz_ms.is_some() && miesto.is_some(),
                 zlyhalo: spanok_zlyhal,
             };
-            match (spanok_dekodera::uspat(&podmienky), miesto) {
-                (Ok(()), Some(miesto)) => match uspi_dekoder(d, obrazovka, snimky, zdroj) {
-                    Ok(kopia_trvala) => {
-                        spanok = Some((Instant::now(), miesto));
-                        println!(
-                            "{}",
-                            spanok_dekodera::riadok_uspania(
-                                cinnost.elapsed(),
-                                kopia_trvala,
-                                obrazovka.osd_zapnute(),
-                                obrazovka.hlavna_pri_videu(),
-                                siet
-                            )
-                        );
-                    }
-                    Err(e) => {
-                        spanok_zlyhal = true;
-                        println!("{}", spanok_dekodera::riadok_bez_spanku(&e));
-                    }
-                },
-                (Err(dovod), _) if dovod != "caka" => {
-                    // raz za pauzu: prečo dekodér nespí (iný dekodér, živý prúd)
-                    spanok_zlyhal = true;
-                    if cinnost.elapsed() < spanok_dekodera::spanok_po(siet) + Duration::from_secs(1) {
-                        println!("{}", spanok_dekodera::riadok_bez_spanku(dovod));
-                    }
-                }
-                _ => {}
+            match uspi_v_pauze(d, obrazovka, snimky, zdroj, &podmienky, miesto) {
+                Ok(uspany) => spanok = uspany,
+                Err(()) => spanok_zlyhal = true,
             }
         }
         // 6. čakanie na dekodér, obrazovku alebo miesto vo zvuku (najviac 100 ms – kontrola času); zvuk len keď
@@ -3409,7 +3399,16 @@ fn prah_siete_po_posune(
 
 /// **B 26. 12.:** prvý kľúčový paket obrazu po posune ide do dekodéra – čas do súhrnu posunov; pri pretáčaní zo
 /// siete sa prah zdvihne na čas kľúča (vedúce snímky otvorenej skupiny pred kľúčom sa nezobrazia – H196 D4).
-fn kluc_po_posune(p: &mut Prehravanie, suhrn: &mut crate::suhrn_posunov::SuhrnPosunov, pts_ns: Option<i64>) {
+/// **H497:** aj po prebudení dekodéra z pauzy (najviac 1 s pred miestom pauzy – `pokracovanie`).
+fn kluc_po_posune(
+    p: &mut Prehravanie,
+    suhrn: &mut crate::suhrn_posunov::SuhrnPosunov,
+    pokracovanie: &mut pokracovanie::Pokracovanie,
+    pts_ns: Option<i64>,
+) {
+    if let Some(prah) = pokracovanie.kluc(pts_ns, p.prah_posunu()) {
+        p.nastav_prah_posunu(Some(prah));
+    }
     if suhrn.kluc(Instant::now()) == Some(true)
         && let (Some(k), Some(prah)) = (pts_ns, p.prah_posunu())
         && k > prah
@@ -3516,6 +3515,41 @@ fn dekoder_odznova(
         d.vrat(i).map_err(|e| format!("dekodér: {e}"))?;
     }
     d.obnov_snimky().map_err(|e| format!("dekodér (posun): {e}"))
+}
+
+/// **H136:** spánok dekodéra v tichu pauzy – `Ok(Some)` = práve zaspal (kedy, miesto pauzy), `Ok(None)` = ešte nie,
+/// `Err` = v tejto pauze sa už neskúša (dekodér beží ako doteraz, dôvod je v denníku raz).
+fn uspi_v_pauze(
+    d: &mut PrudDekodera,
+    obrazovka: &mut Kms,
+    snimky: &mut Snimky,
+    zdroj: (u32, u32),
+    podmienky: &spanok_dekodera::Podmienky,
+    miesto: Option<i64>,
+) -> Result<Option<(Instant, i64)>, ()> {
+    let dovod = match (spanok_dekodera::uspat(podmienky), miesto) {
+        (Ok(()), Some(miesto)) => match uspi_dekoder(d, obrazovka, snimky, zdroj) {
+            Ok(kopia_trvala) => {
+                println!(
+                    "{}",
+                    spanok_dekodera::riadok_uspania(
+                        podmienky.od_cinnosti,
+                        kopia_trvala,
+                        obrazovka.osd_zapnute(),
+                        obrazovka.hlavna_pri_videu(),
+                        podmienky.siet
+                    )
+                );
+                return Ok(Some((Instant::now(), miesto)));
+            }
+            Err(e) => e,
+        },
+        (Err("caka"), _) | (Ok(()), None) => return Ok(None),
+        // prečo dekodér nespí (iný dekodér, živý prúd)
+        (Err(dovod), _) => dovod.to_string(),
+    };
+    println!("{}", spanok_dekodera::riadok_bez_spanku(&dovod));
+    Err(())
 }
 
 /// **H136 – spánok dekodéra v pauze:** snímka dekodéra, ktorú rovina videa práve ukazuje, sa skopíruje do vlastnej

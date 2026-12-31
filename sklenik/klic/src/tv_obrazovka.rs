@@ -132,6 +132,10 @@ use orchidea_tv::vzhlad_obdobia::VolbaVzhladu;
 use orchidea_tv::{Akcia, Domov, Kluc, PocasieDomova, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::miery::{MeraniaObrazovky, OkrajeTv, StupnicaTv, VelkostPisma, sirka_plochy};
+use prijem::{
+    dalsi_smerovy_kluc, kluc_caka, kluc_s3_so_sipkami, prijmi, prijmi_do, prijmi_hned, s_casom_klavesu,
+    vyber_hned, z_odlozenych,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
@@ -149,9 +153,11 @@ mod otazka;
 // H429: prenos fotiek, hudby a videí z telefónu alebo PC (server v domácej sieti len kým je okno otvorené)
 mod nahlasit; // H477: Nahlásiť problém (obrazovka, stránka pre mobil, uloženie na kľúč)
 mod prenos;
+mod prijem; // H497: príjem v slučkách, brána stlačení
 mod skratky_domova; // H440: skratky Domova (plagát hneď hrá, číslice = stanice, ponuka vypnutia)
 mod spustenie; // H497: proces Domova, budík správcu systému, klávesy s časom stlačenia
 mod stav_krabicky;
+mod zatmenie; // H497: veľký prenos až po zatmení (bez zlomu obrazu)
 
 /// Vstup hlavnej slučky Domova: tlačidlo od správcu systému alebo správa vlákna S3 (R434) – jeden kanál.
 /// Kanál drží otvorený aj vlákno S3, preto koniec vstupu od správcu systému je vlastná správa `Koniec`.
@@ -1125,6 +1131,8 @@ struct Obrazovka {
     /// Nastavenia …, 1920 bodov) leží v strede: posun v obrazových bodoch od posledného celého prenosu
     /// ([`Obrazovka::prenes_cele`]); výrezy a obdĺžniky tej istej obrazovky sa posunú rovnako. Pri 16 : 9 vždy 0.
     posun_x: usize,
+    /// H497: veľký prenos až po zatmení
+    zatmenie: zatmenie::Zatmenie,
 }
 
 /// H70 (vlastník 7. 12. 20:48: „stlačenie klávesu je PREBUDENIE, ale po prebudení už majú klávesy presné svoje
@@ -1615,6 +1623,7 @@ impl Obrazovka {
         let o = Obrazovka {
             plocha,
             posun_x: 0,
+            zatmenie: Default::default(),
             kms,
             mierka: rozhranie.mierka,
             doska_4k,
@@ -2126,9 +2135,9 @@ impl Obrazovka {
         self.prenosov += 1;
         let zaciatok = std::time::Instant::now();
         let x0 = x0 + self.posun_x;
-        if let Some((pamat, riadok, w, h, _)) = self.kms.pamat() {
-            prenes_do(pamat, riadok, w as usize, h as usize, p, x0, y0);
-        }
+        self.cez_zatmenie(p.sirka * p.vyska, |pamat, riadok, w, h| {
+            prenes_do(pamat, riadok, w, h, p, x0, y0);
+        });
         self.zmeraj(zaciatok);
     }
 
@@ -2142,10 +2151,25 @@ impl Obrazovka {
         self.prenosov += 1;
         let zaciatok = std::time::Instant::now();
         let posun = self.posun_x;
-        if let Some((pamat, riadok, w, h, _)) = self.kms.pamat() {
-            prenes_obdlznik_do(pamat, riadok, w as usize, h as usize, p, r, posun);
-        }
+        let bodov = r.2.saturating_sub(r.0) * r.3.saturating_sub(r.1);
+        self.cez_zatmenie(bodov, |pamat, riadok, w, h| {
+            prenes_obdlznik_do(pamat, riadok, w, h, p, r, posun);
+        });
         self.zmeraj(zaciatok);
+    }
+
+    /// **H497:** kópia `bodov` bodov do snímky – veľká po zatmení (`zatmenie`), pri zhasnutom obraze hneď.
+    fn cez_zatmenie(&mut self, bodov: usize, kopia: impl FnOnce(&mut [u8], usize, usize, usize)) {
+        let Some((_, _, w, h, _)) = self.kms.pamat() else { return };
+        let (w, h) = (w as usize, h as usize);
+        if self.stav_obrazu == StavObrazu::Zapnuty {
+            self.zatmenie.pred_prenosom(&mut self.kms, bodov, w * h);
+        }
+        let zaciatok = std::time::Instant::now();
+        if let Some((pamat, riadok, ..)) = self.kms.pamat() {
+            kopia(pamat, riadok, w, h);
+        }
+        self.zatmenie.po_prenose(bodov, w * h, zaciatok.elapsed());
     }
 
     /// H27: riadok merania odozvy (ak obraz odpovedá na kláves) – prenos od `zaciatok` po teraz.
@@ -2723,166 +2747,6 @@ fn prenes_do(
             b.copy_from_slice(&z.to_le_bytes());
         }
     }
-}
-
-/// H96: kláves prijatý vláknom vstupu, ktorý slučka ešte nespracovala (v kanáli alebo odložený pri zlučovaní).
-fn kluc_caka() -> bool {
-    odozva().kluc_caka()
-}
-
-/// H27: slučka obrazovky vybrala z kanála správu – pri klávese začína meranie odozvy. H57: iná správa (sieť,
-/// vlákno) po klávese bez obrazu sa poznačí (obraz čakal na údaje). **H497:** `false` = OK, ▶ alebo Späť stlačené skôr,
-/// než človek videl terajšiu obrazovku – nevykoná sa (`ovladanie::brana`).
-fn zaznac_vstup<E>(prijate: &Result<Vstup, E>) -> bool {
-    use crate::ovladanie::brana;
-    let teraz = std::time::Instant::now();
-    match prijate {
-        Ok(x @ (Vstup::Klaves(..) | Vstup::Tlacidlo(_))) => {
-            let t = match x {
-                Vstup::Tlacidlo(t) => Some(*t),
-                Vstup::Klaves(kod, _) => ovladac::z_klavesu(*kod),
-                _ => None,
-            };
-            let mut o = odozva();
-            if !brana::pusti(t, o.prijate.front().copied(), o.prijate.len(), teraz) {
-                o.prijate.pop_front();
-                return false;
-            }
-            o.vybrany(teraz);
-        }
-        Ok(Vstup::Obraz(_) | Vstup::Setric | Vstup::Koniec) => {}
-        Err(_) => brana::bez_klavesu(),
-        Ok(x) => {
-            brana::bez_klavesu();
-            match x {
-                Vstup::Prehravac(r) => brana::riadok_filmu(r),
-                Vstup::PrehravacKoniec => brana::film_skoncil(),
-                _ => {}
-            }
-            odozva().sprava(teraz);
-        }
-    }
-    true
-}
-
-/// H497: súhrn ovládania (raz za 10 min, len keď sa stláčalo) – pri prebudení slučky, ktoré aj tak je.
-fn suhrn_ovladania() {
-    if let Some(r) = crate::ovladanie::brana::suhrn(std::time::Instant::now()) {
-        println!("{r}");
-    }
-}
-
-/// H57: správa odložená pri zlučovaní (plagáty H42, klávesy H57) – vybraná z kanála skôr, spracuje sa až teraz;
-/// meranie odozvy klávesu začína až tu (pri odložení by prepísalo meranie klávesu, ktorý ešte čaká na obraz).
-fn z_odlozenych(navyse: &mut Option<Vstup>) -> Option<Vstup> {
-    let x: Result<Vstup, ()> = Ok(navyse.take()?);
-    if zaznac_vstup(&x) { x.ok() } else { None }
-}
-
-/// H57: smerové tlačidlo – šípky a o stranu; pri podržaní sa opakuje (ovládač aj klávesnica), čakajúce sa zlúčia.
-fn smerove(t: Tlacidlo) -> bool {
-    matches!(
-        t,
-        Tlacidlo::Hore
-            | Tlacidlo::Dole
-            | Tlacidlo::Vlavo
-            | Tlacidlo::Vpravo
-            | Tlacidlo::StranaHore
-            | Tlacidlo::StranaDole
-    )
-}
-
-/// H57 (vlastník 7. 12.: „pohyb po menu musí byť svižný“): ďalší **už čakajúci** smerový kláves (tlačidlo
-/// ovládača alebo šípka klávesnice) – volajúci ho vybaví bez kreslenia a nakreslí raz po celom rade. Podržaná
-/// šípka tak nečaká na kreslenie každého medzikroku (denník 6. 12.: IPTV na 02 – 6 klávesov za sekundu, každý
-/// ~175 ms kreslenia, posledný čakal 534 ms) a zameranie po pustení nebeží ďalej. Nečaká sa nič – len to, čo už je
-/// v kanáli. Iná správa sa odloží do `navyse` (spracuje sa po kreslení) a vráti sa `None`. Volajúci sa nesmie
-/// pýtať pri písaní textu (kláves je vtedy znak).
-fn dalsi_smerovy(vstup: &mpsc::Receiver<Vstup>, navyse: &mut Option<Vstup>) -> Option<Tlacidlo> {
-    if navyse.is_some() {
-        return None;
-    }
-    let x = vyber_hned(vstup).ok()?;
-    let t = match &x {
-        Vstup::Tlacidlo(t) => Some(*t),
-        Vstup::Klaves(kod, _) => ovladac::z_klavesu(*kod),
-        _ => None,
-    };
-    match t {
-        Some(t) if smerove(t) => {
-            odozva().zluceny(std::time::Instant::now());
-            crate::ovladanie::brana::zlucena();
-            Some(t)
-        }
-        _ => {
-            *navyse = Some(x);
-            None
-        }
-    }
-}
-
-/// H57: ďalší čakajúci smerový kláves ako kláves obrazovky (pozri [`dalsi_smerovy`]).
-fn dalsi_smerovy_kluc(vstup: &mpsc::Receiver<Vstup>, navyse: &mut Option<Vstup>) -> Option<Kluc> {
-    dalsi_smerovy(vstup, navyse).and_then(kluc_domova)
-}
-
-/// H43: hlavná slučka začína čakať na vstup – odpoveď na čakajúcu otázku `ZIJES` (len s otvorenou obrazovkou).
-fn zacni_cakanie() {
-    if POTVRDENIE.zacni_cakanie() {
-        println!("{ODPOVED_ZIJEM}");
-    }
-}
-
-/// Správa z kanála slučky (čaká najviac `cakaj`) – H27: so zápisom začiatku merania odozvy.
-fn prijmi_do(vstup: &mpsc::Receiver<Vstup>, cakaj: Duration) -> Result<Vstup, mpsc::RecvTimeoutError> {
-    zacni_cakanie();
-    let do_kedy = std::time::Instant::now() + cakaj;
-    let r = loop {
-        let r = vstup.recv_timeout(do_kedy.saturating_duration_since(std::time::Instant::now()));
-        if zaznac_vstup(&r) {
-            break r;
-        }
-    };
-    POTVRDENIE.skonci_cakanie();
-    suhrn_ovladania();
-    // H70: obraz po časovači nie je odpoveď na kláves bez obrazu (`SledovanieOdozvy::casovac`)
-    if matches!(r, Err(mpsc::RecvTimeoutError::Timeout)) {
-        odozva().casovac();
-    }
-    r
-}
-
-/// Správa z kanála slučky (čaká bez obmedzenia) – H27: so zápisom začiatku merania odozvy.
-fn prijmi(vstup: &mpsc::Receiver<Vstup>) -> Result<Vstup, mpsc::RecvError> {
-    zacni_cakanie();
-    let r = loop {
-        let r = vstup.recv();
-        if zaznac_vstup(&r) {
-            break r;
-        }
-    };
-    POTVRDENIE.skonci_cakanie();
-    suhrn_ovladania();
-    r
-}
-
-/// Správa z kanála slučky bez čakania – H27: so zápisom začiatku merania odozvy.
-fn prijmi_hned(vstup: &mpsc::Receiver<Vstup>) -> Result<Vstup, mpsc::TryRecvError> {
-    loop {
-        let r = vyber_hned(vstup);
-        if zaznac_vstup(&r) {
-            return r;
-        }
-    }
-}
-
-/// H57: správa z kanála bez čakania a bez merania – pri zlučovaní (plagáty, klávesy); odložená správa sa zmeria
-/// až pri spracovaní ([`z_odlozenych`]).
-fn vyber_hned(vstup: &mpsc::Receiver<Vstup>) -> Result<Vstup, mpsc::TryRecvError> {
-    zacni_cakanie();
-    let r = vstup.try_recv();
-    POTVRDENIE.skonci_cakanie();
-    r
 }
 
 /// H42: plagáty, ktoré už čakajú v kanáli hneď za prvým (bez čakania) – relácia ich vloží všetky a obrazovka sa
@@ -3673,8 +3537,7 @@ fn relacia_iptv(
                         x.krok,
                         KrokIptv::Nic | KrokIptv::Kresli | KrokIptv::KresliMenu | KrokIptv::KresliOblast(_)
                     )
-                }) && !r.pise_text()
-                    && let Some(kl) = dalsi_smerovy_kluc(vstup, &mut navyse)
+                }) && let Some(kl) = dalsi_smerovy_kluc(vstup, &mut navyse)
                 {
                     k.push(r.kluc(kl));
                 }
@@ -5073,7 +4936,7 @@ fn prehraj_s3(
             // R443: surové klávesy – prehrávač ich rozdelí medzi OSD a príkazy (bez roviny OSD len príkazy)
             Ok(Vstup::Tlacidlo(t)) => {
                 klaves = true;
-                let _ = writeln!(vstup_prehravaca, "{}", riadok_tlacidla_pre_prehravac(t));
+                let _ = writeln!(vstup_prehravaca, "{}", s_casom_klavesu(riadok_tlacidla_pre_prehravac(t)));
                 // Domov a Stop film vždy zastavia – keď prehrávač neodpovedá, poistka
                 if matches!(t, Tlacidlo::Domov | Tlacidlo::Stop) {
                     poistka.zastav(std::time::Instant::now());
@@ -5094,7 +4957,7 @@ fn prehraj_s3(
             }
             Ok(Vstup::Klaves(k, _)) => {
                 klaves = true;
-                let _ = writeln!(vstup_prehravaca, "KLAVES {k}");
+                let _ = writeln!(vstup_prehravaca, "{}", s_casom_klavesu(format!("KLAVES {k}")));
             }
             Ok(Vstup::S3(crate::s3::SpravaS3::AdresaPrehravaca(a))) => {
                 let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::s3::riadok_adresy(a.ako_text()));
@@ -6690,8 +6553,7 @@ fn relacia_doplnkov(
             if klaves {
                 while k.iter().all(|x| {
                     matches!(x.krok, KrokDoplnkov::Nic | KrokDoplnkov::Kresli | KrokDoplnkov::KresliMenu)
-                }) && !r.pise_text()
-                    && let Some(kl) = dalsi_smerovy_kluc(vstup, &mut navyse)
+                }) && let Some(kl) = dalsi_smerovy_kluc(vstup, &mut navyse)
                 {
                     k.push(r.kluc(kl));
                 }
@@ -8362,7 +8224,8 @@ fn beh(
                 Some(r) if r.pise_text() => {
                     for k in klavesy_pri_pisani(&mut znaky, kod, m, std::time::Instant::now()) {
                         let Some(r) = s3.as_mut() else { break };
-                        let krok = r.kluc(k);
+                        // H497: podržaná šípka po klávesnici na obrazovke – jedno kreslenie za celý rad
+                        let krok = kluc_s3_so_sipkami(r, k, vstup, &mut navyse);
                         vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &mut d, &v);
                     }
                     continue;
@@ -8769,20 +8632,8 @@ fn beh(
                 let k_domova = skratky_domova::kluc_len_domova(t).filter(|_| s3.is_none() && okno.is_none());
                 let Some(k) = kluc_domova(t).or(k_domova) else { continue };
                 if let Some(r) = s3.as_mut() {
-                    let mut krok = r.kluc(k);
-                    // H57: čakajúce smerové klávesy do toho istého kreslenia – kým krok len kreslí
-                    while matches!(
-                        krok.krok,
-                        crate::s3::KrokS3::Nic
-                            | crate::s3::KrokS3::Kresli
-                            | crate::s3::KrokS3::KresliMenu
-                            | crate::s3::KrokS3::KresliOblast { .. }
-                    ) && !r.pise_text()
-                        && let Some(k2) = dalsi_smerovy_kluc(vstup, &mut navyse)
-                    {
-                        krok.pridaj(r.kluc(k2));
-                        posledny_vstup = std::time::Instant::now();
-                    }
+                    let mut krok = kluc_s3_so_sipkami(r, k, vstup, &mut navyse);
+                    posledny_vstup = std::time::Instant::now();
                     // H57-3: odložené plagáty (skúška 6. 12.) prídu s ďalším klávesom – výrezy by ich mimo častí
                     // nenakreslili a časovač by ich potom vynechal (obrazovka sa kreslila)
                     if s3_plagaty.is_some() && matches!(krok.krok, crate::s3::KrokS3::KresliOblast { .. }) {
@@ -11183,7 +11034,11 @@ mod skusky {
         tx.send(Vstup::Pocasie(None)).unwrap();
         assert_eq!(dalsi_smerovy_kluc(&rx, &mut navyse), None);
         assert!(matches!(navyse, Some(Vstup::Pocasie(None))));
-        assert!(smerove(Tlacidlo::Vlavo) && !smerove(Tlacidlo::Spat) && !smerove(Tlacidlo::Cislo(1)));
+        assert!(
+            prijem::smerove(Tlacidlo::Vlavo)
+                && !prijem::smerove(Tlacidlo::Spat)
+                && !prijem::smerove(Tlacidlo::Cislo(1))
+        );
     }
 
     /// H57: zlúčené posuny zamerania na Domove – jedna oblasť (zjednotenie) na obrazovke je bod po bode rovnaká ako

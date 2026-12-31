@@ -424,6 +424,10 @@ impl Hardver for Sysfs {
         self.jadier
     }
 
+    fn uplatnena(&self) -> Option<(u32, u32)> {
+        self.uplatnena
+    }
+
     fn uplatni(&mut self, u: &Uroven) {
         if self.uplatnena == Some((u.jadra, u.takt_khz)) {
             return;
@@ -4532,6 +4536,7 @@ pub fn spusti() {
                             &stav_okolia,
                             teplota,
                             profil.ciel,
+                            profil.strop,
                             regulator.predpoved_30s(),
                             uroven.jadra,
                             uroven.takt_khz,
@@ -8112,8 +8117,7 @@ pub fn spusti() {
         let aktivita_pred = posledna_aktivita;
         udalost = match &udalosti {
             Some(u) => {
-                // H497: aj budík Domova – jeho odpoveď alebo žiadosť slučku zobudí hneď
-                let ine: Vec<i32> = cec.iter().map(|c| c.fd()).chain(tv_domov.budik_fd()).collect();
+                let ine: Vec<i32> = cec.iter().map(|c| c.fd()).chain(tv_domov.budik_fd()).collect(); // H497: budík
                 let (bola, _, davka) = u.cakaj_so_vstupmi(
                     cakat.as_millis() as u64,
                     if hybrid.bezi() { &mut [] } else { vstupy.zariadenia() },
@@ -8130,10 +8134,8 @@ pub fn spusti() {
                 // z pohotovosti a z „Vypnúť obraz“
                 let nove_stlacenie = stlacene > 0 || klavesy.iter().any(|&(_, opakovanie, _)| !opakovanie);
                 // H497 (V3): zaparkovaná krabička hneď späť na takt – pred klávesom; jadrá hneď po ňom
-                let smie_zdvihnut = !len_sledovanie
-                    && faza_teraz.is_none()
-                    && nocny_zasah.is_none()
-                    && !(tv_domov.prehrava() || film.bezi() || hybrid.bezi());
+                let smie_zdvihnut =
+                    !len_sledovanie && faza_teraz.is_none() && nocny_zasah.is_none() && !hybrid.bezi();
                 if nove_stlacenie {
                     ovladanie.clovek(&mut regulator, &mut hw, smie_zdvihnut);
                 }
@@ -8233,7 +8235,6 @@ pub fn spusti() {
                     for ud in c.prijmi(cec_obraz == Some(StavObrazu::Zapnuty)) {
                         // F4 (R412–R414): počas hybridu tlačidlá ovládača TV dostane aplikácia (uinput)
                         match &ud {
-                            // H497 (V2): druhé stlačenie bez Released – hybrid ho už dostal ako opakovanie
                             cec::Udalost::Tlacidlo(k) | cec::Udalost::DruheStlacenie(k) => {
                                 ovladanie.clovek(&mut regulator, &mut hw, smie_zdvihnut);
                                 if matches!(ud, cec::Udalost::Tlacidlo(_)) {
@@ -8335,8 +8336,7 @@ pub fn spusti() {
                     }
                     ovladanie.cec(c.vezmi_pocty(), Instant::now());
                 }
-                ovladanie.po_klavesoch(&regulator, &mut hw);
-                // H497: súhrn ovládania raz za 10 min, len keď sa stláčalo
+                ovladanie.po_klavesoch(&mut hw);
                 if let Some(r) = ovladanie.suhrn(Instant::now(), || tv_domov.vezmi_ovladanie()) {
                     hlas_aj_zberacu(&r);
                 }

@@ -110,7 +110,7 @@ pub fn obrazovka(stopa: u64) {
 
 /// Slučka vybrala správu vlákna alebo jej vypršal čas – ďalšiu zmenu obrazovky človek nečaká.
 pub fn bez_klavesu() {
-    brana(|b| b.pohyb = false);
+    brana(Brana::bez_klavesu);
 }
 
 /// Najbližší prenos je nová obrazovka, aj keď má rovnaké meno a stopu (iná otázka, návrat z filmu, prebudenie).
@@ -212,13 +212,17 @@ pub fn suhrn(teraz: Instant) -> Option<String> {
 }
 
 impl Brana {
-    fn obrazovka(&mut self, stopa: u64) {
+    pub fn bez_klavesu(&mut self) {
+        self.pohyb = false;
+    }
+
+    pub fn obrazovka(&mut self, stopa: u64) {
         if std::mem::replace(&mut self.stopa, stopa) != stopa && !self.pohyb {
             self.nova = true;
         }
     }
 
-    fn preneseny(&mut self, meno: &'static str, teraz: Instant) {
+    pub fn preneseny(&mut self, meno: &'static str, teraz: Instant) {
         // „S3, menu“ a „S3, oblasť“ sú časti tej istej obrazovky
         let meno = meno.split(',').next().unwrap_or(meno);
         // kláves nad šetričom ho len ukončí – obrazovka pod ním je na televízore až po `zapnuta`
@@ -252,7 +256,7 @@ impl Brana {
         }
     }
 
-    fn pusti(
+    pub fn pusti(
         &mut self,
         t: Option<Tlacidlo>,
         stlacene: Option<Instant>,

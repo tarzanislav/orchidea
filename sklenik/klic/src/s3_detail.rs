@@ -393,6 +393,30 @@ impl MeranieDetailu {
 mod skusky {
     use super::*;
 
+    /// **H497 (S4):** beh cez 30 plagátov s krokom do 0,7 s vypýta vopred len titul, na ktorom človek zastal (predtým
+    /// s krokom nad 0,3 s každý z 30); aj pri zastavení na každom najviac jeden za 2 s.
+    #[test]
+    fn h497_beh_cez_30_plagatov() {
+        let t0 = Instant::now();
+        let ziadosti = |krok_ms: u64| {
+            let (mut z, mut n) = (ZiadostiVopred::default(), 0);
+            for i in 0..30u64 {
+                let t = t0 + Duration::from_millis(i * krok_ms);
+                let dalsi = t + Duration::from_millis(if i == 29 { 60_000 } else { krok_ms });
+                let termin = z.termin(t);
+                if termin < dalsi && z.smie(&format!("k{i}"), termin) {
+                    n += 1;
+                }
+            }
+            n
+        };
+        for krok in [60, 125, 300, 500, 700] {
+            assert_eq!(ziadosti(krok), 1, "krok {krok} ms");
+        }
+        assert!(ziadosti(1000) <= 16, "{}", ziadosti(1000));
+        assert_eq!(ziadosti(3000), 30, "pokojné prezeranie – detail pripravený");
+    }
+
     fn suhrn(id: &str) -> SuhrnPolozky {
         let mut s =
             lyra_s3::typy::rozober_suhrn(&orchidea_media::json::rozober(b"{\"id\":\"x\"}").unwrap()).unwrap();

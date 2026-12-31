@@ -70,7 +70,8 @@ pub struct Spravca {
     meranie: MeranieVstupu,
     zlucenych: u64,
     hlasene: Option<Instant>,
-    jadra_cakaju: bool,
+    /// úroveň, ktorej jadrá sa zapnú po odoslaní klávesov
+    jadra_cakaju: Option<Uroven>,
     kedy: KedySuhrn,
     s: Suhrn,
 }
@@ -138,21 +139,26 @@ impl Spravca {
         }
     }
 
-    /// **V3:** človek práve stlačil kláves – zaparkovaná krabička hneď späť na takt spred zaparkovania, ak to
-    /// strážca tepla dovolí. `smie` = nebeží film (chladné prehrávanie), hybrid ani tepelný pokus. Volať pred
-    /// odoslaním klávesu Domovu; jadrá zapne [`Self::po_klavesoch`].
+    /// **V3:** človek práve stlačil kláves – krabička hneď na úroveň, ktorú dovoľuje strážca tepla (zaparkovaná na
+    /// úroveň spred zaparkovania). Platí aj počas filmu a v jeho pauze: chladné prehrávanie drží takt nižšie než
+    /// strážca a najbližší krok strážcu (do 1 s) ho vráti. Nikdy neznižuje. `smie` = nebeží hybrid ani tepelný pokus.
+    /// Volať pred odoslaním klávesu Domovu; jadrá zapne [`Self::po_klavesoch`].
     pub fn clovek(&mut self, r: &mut Regulator, hw: &mut impl Hardver, smie: bool) {
-        let pred = r.uroven();
-        mensie(&mut self.s.takt_mhz, pred.takt_khz / 1000);
-        mensie(&mut self.s.jadier, pred.jadra);
+        let u = r.uroven();
+        let (jadra, takt) = hw.uplatnena().unwrap_or((u.jadra, u.takt_khz));
+        mensie(&mut self.s.takt_mhz, takt / 1000);
+        mensie(&mut self.s.jadier, jadra);
         if !smie {
             return;
         }
         let zaparkovane = r.zaparkovane();
         self.s.zaparkovane += u32::from(zaparkovane);
-        if r.clovek() {
-            hw.uplatni(&Uroven { jadra: pred.jadra, ..r.uroven() });
-            self.jadra_cakaju = true;
+        let _ = r.clovek();
+        let u = r.uroven();
+        let vyssia = Uroven { jadra: u.jadra.max(jadra), takt_khz: u.takt_khz.max(takt), ..u };
+        if !r.nudza() && (vyssia.jadra, vyssia.takt_khz) != (jadra, takt) {
+            hw.uplatni(&Uroven { jadra, ..vyssia });
+            self.jadra_cakaju = Some(vyssia);
             self.s.zdvihnute += 1;
         } else {
             self.s.nezdvihnute += u32::from(zaparkovane);
@@ -160,10 +166,10 @@ impl Spravca {
     }
 
     /// Klávesy sú odoslané – jadrá podľa úrovne, na ktorú sa krabička vrátila.
-    pub fn po_klavesoch(&mut self, r: &Regulator, hw: &mut impl Hardver) {
-        if std::mem::take(&mut self.jadra_cakaju) {
+    pub fn po_klavesoch(&mut self, hw: &mut impl Hardver) {
+        if let Some(u) = self.jadra_cakaju.take() {
             let t = Instant::now();
-            hw.uplatni(&r.uroven());
+            hw.uplatni(&u);
             self.s.zapnutie_jadier_ms = self.s.zapnutie_jadier_ms.max(Some(t.elapsed().as_millis() as u64));
         }
     }
@@ -217,6 +223,9 @@ mod skusky {
         fn uplatni(&mut self, u: &Uroven) {
             self.0.push((u.jadra, u.takt_khz));
         }
+        fn uplatnena(&self) -> Option<(u32, u32)> {
+            self.0.last().copied()
+        }
     }
 
     fn zaparkovany(teplota: f64) -> (Regulator, Uroven) {
@@ -242,15 +251,15 @@ mod skusky {
     #[test]
     fn h497_stlacenie_zdvihne_vykon() {
         let (mut r, pred) = zaparkovany(50.0);
-        let (mut s, mut hw) = (Spravca::default(), Doska::default());
+        let (mut s, mut hw) = (Spravca::default(), Doska(vec![(1, 1_000_000)]));
         s.clovek(&mut r, &mut hw, true);
-        assert_eq!(hw.0, [(1, pred.takt_khz)], "pred klávesom len takt");
-        s.po_klavesoch(&r, &mut hw);
+        assert_eq!(hw.0[1..], [(1, pred.takt_khz)], "pred klávesom len takt");
+        s.po_klavesoch(&mut hw);
         assert_eq!(hw.0.last(), Some(&(pred.jadra, pred.takt_khz)));
         assert!(pred.jadra > 1 && pred.takt_khz > 1_000_000);
         s.clovek(&mut r, &mut hw, true);
-        s.po_klavesoch(&r, &mut hw);
-        assert_eq!(hw.0.len(), 2, "druhé stlačenie nič nezapisuje");
+        s.po_klavesoch(&mut hw);
+        assert_eq!(hw.0.len(), 3, "druhé stlačenie nič nezapisuje");
         // pomalé listovanie (stlačenie za 2 s, vyťaženie pod 15 %) – výkon ostáva
         for _ in 0..20 {
             r.krok_s_vytazenim(50.0, 2.0, Some(0.05));
@@ -272,10 +281,10 @@ mod skusky {
             for _ in 0..30 {
                 r.krok_s_vytazenim(t, 4.0, Some(0.01));
             }
-            let (mut s, mut hw) = (Spravca::default(), Doska::default());
+            let (mut s, mut hw) = (Spravca::default(), Doska(vec![(1, 1_000_000)]));
             s.clovek(&mut r, &mut hw, true);
-            s.po_klavesoch(&r, &mut hw);
-            assert!(hw.0.is_empty() && r.uroven().jadra == 1, "{t} °C");
+            s.po_klavesoch(&mut hw);
+            assert!(hw.0.len() == 1 && r.uroven().jadra == 1, "{t} °C");
         }
         let (mut r, _) = zaparkovany(50.0);
         r.krok_s_vytazenim(58.0, 4.0, Some(0.01)); // +8 °C za 4 s – predpoveď nad cieľom
@@ -283,7 +292,30 @@ mod skusky {
         let (mut r, _) = zaparkovany(50.0);
         let (mut s, mut hw) = (Spravca::default(), Doska::default());
         s.clovek(&mut r, &mut hw, false);
-        assert!(hw.0.is_empty() && r.zaparkovane(), "film, hybrid, pokus");
+        assert!(hw.0.is_empty() && r.zaparkovane(), "hybrid, pokus");
+    }
+
+    /// Film v pauze: chladné prehrávanie drží 1 jadro a nízky takt, strážca dovoľuje viac – OK zdvihne výkon hneď;
+    /// film na plnom výkone stlačenie nikdy nezníži; pri núdzi pod stropom nič.
+    #[test]
+    fn h497_ok_v_pauze_filmu_zdvihne_vykon() {
+        let r0 = zaparkovany(50.0).0;
+        let mut r = r0.clone();
+        r.clovek();
+        let u = r.uroven();
+        let (mut s, mut hw) = (Spravca::default(), Doska(vec![(1, 1_000_000)]));
+        s.clovek(&mut r, &mut hw, true);
+        s.po_klavesoch(&mut hw);
+        assert_eq!(hw.0.last(), Some(&(u.jadra, u.takt_khz)));
+        let mut hw = Doska(vec![(4, 1_908_000)]);
+        s.clovek(&mut r0.clone(), &mut hw, true);
+        s.po_klavesoch(&mut hw);
+        assert_eq!(hw.0, [(4, 1_908_000)], "plný výkon filmu ostáva");
+        let mut hw = Doska(vec![(1, 1_000_000)]);
+        r.krok_s_vytazenim(69.5, 4.0, Some(0.5));
+        s.clovek(&mut r, &mut hw, true);
+        s.po_klavesoch(&mut hw);
+        assert_eq!(hw.0, [(1, 1_000_000)], "núdza");
     }
 
     /// Súhrn len po stláčaní, najviac raz za 10 min; bez stlačenia nikdy.

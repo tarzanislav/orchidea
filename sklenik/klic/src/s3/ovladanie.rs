@@ -106,8 +106,9 @@ impl RelaciaS3 {
         }
     }
 
-    /// Detail prišiel alebo sa nenačítal: hlásenie „Načítavam…“ preč. Vráti, či na obrazovke bolo.
+    /// Detail prišiel alebo sa nenačítal – už sa naň nečaká; hlásenie „Načítavam…“ preč. Vráti, či na obrazovke bolo.
     pub(super) fn koniec_nacitania(&mut self) -> bool {
+        self.novy_detail = false;
         self.detail_hned.ziadany = ZiadanyDetail::default();
         match &mut self.obrazovka {
             ObrazovkaS3::Domov(d) if d.hlasenie() == Some(NACITAVAM) => d.zrus_hlasenie(),
