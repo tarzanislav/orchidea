@@ -15,6 +15,9 @@
 //! - [`merac_ladenia`] – merač ladenia (kruhový priemer a histogram odchýlok vrcholov, spoľahlivosť) (L5);
 //! - [`uprava`] – úprava zvuku v prehrávaní: 432 Hz so zachovaním tempa, −18 LUFS, −1 dBTP ako `UpravaZvuku`
 //!   prehrávania `orchidea-media` (rovnako dlhý blok, pevný predstih 250 ms);
+//! - [`hudba`] – zvuk karty LÝRA v programe pre Windows: jeden zisk na skladbu, 432 Hz, obmedzovač a prechod medzi
+//!   skladbami bez medzery;
+//! - [`spektrum`] – 48 stĺpcov pre jej vizualizér;
 //! - [`vizualizacia`] – údaje pre okno merača a vizualizér: 19 pásiem, krivka, hladiny, počítadlo zábleskov
 //!   podľa ITU-R BT.1702 (L6, L7 – kreslí LÝRA).
 //!
@@ -24,11 +27,13 @@
 pub mod fft;
 pub mod film;
 pub mod hlasitost;
+pub mod hudba;
 pub mod kanaly;
 pub mod merac_ladenia;
 pub mod obmedzovac;
 pub mod prevzorkovanie;
 pub mod retaz;
+pub mod spektrum;
 pub mod uprava;
 pub mod vizualizacia;
 pub mod vokoder;

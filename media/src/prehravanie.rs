@@ -943,6 +943,32 @@ impl Prehravanie {
         self.uprava_zvuku = u;
     }
 
+    /// Úprava aj s rozpracovaným zvukom pre ďalšiu skladbu, ktorá ide bez medzery; táto potom hrá bez úpravy.
+    pub fn vezmi_upravu_zvuku(&mut self) -> Option<Box<dyn crate::zvuk::UpravaZvuku>> {
+        self.uprava_zvuku.take()
+    }
+
+    /// O koľko rámcov je zvuk za vstupom úpravy ([`crate::zvuk::UpravaZvuku::oneskorenie_ramcov`]).
+    pub fn oneskorenie_upravy(&self) -> usize {
+        self.uprava_zvuku.as_ref().map_or(0, |u| u.oneskorenie_ramcov())
+    }
+
+    /// Po konci súboru: posledný zvuk, ktorý úprava ešte drží. Raz; keď hneď nadväzuje ďalšia skladba, netreba.
+    pub fn zvysok_upravy(&mut self) -> Vysledok<Option<ZvukHdmi>> {
+        let (Some(u), Some(z)) = (self.uprava_zvuku.as_mut(), self.zvuk.as_mut()) else { return Ok(None) };
+        let n = u.oneskorenie_ramcov();
+        if n == 0 {
+            return Ok(None);
+        }
+        z.blok.ramcov = n;
+        z.blok.pts_ns = None;
+        z.blok.vzorky = VzorkyZvuku::F32(vec![0.0; z.blok.kanalov() * n]);
+        u.uprav(&mut z.blok);
+        let mut data = std::mem::take(&mut z.volny);
+        z.prevodnik.pcm_do(&z.blok, &mut data)?;
+        Ok(Some(ZvukHdmi { data, ramcov: n, pts_ns: None }))
+    }
+
     /// Je zapnutá úprava zvuku ([`Self::nastav_upravu_zvuku`])?
     pub fn ma_upravu_zvuku(&self) -> bool {
         self.uprava_zvuku.is_some()
