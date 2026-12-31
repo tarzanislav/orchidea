@@ -2051,6 +2051,7 @@ dependencies = [
 name = "orchidea-okno"
 version = "0.2.0"
 dependencies = [
+ "lyra-ladenie",
  "orchidea-jadro",
  "orchidea-media",
  "orchidea-prehravanie",

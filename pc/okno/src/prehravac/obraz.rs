@@ -183,6 +183,7 @@ impl System for Obraz {
                 plocha,
                 karta: karta.vie(),
                 na_hdr: if z.na_hdr { NaHdr::PodlaObrazovky } else { NaHdr::Nikdy },
+                hudba: z.hudba,
             };
             Ok(Prehravac::spusti(n, move |s| {
                 if s.karta_zlyhala.is_some() {
