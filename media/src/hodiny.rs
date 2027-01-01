@@ -196,6 +196,14 @@ impl HodinyPrehravania {
         }
     }
 
+    /// Zvuk zaznie o `o` ns inak než doteraz (úprava zvuku s oneskorením sa zapla alebo vypla): čas rámcov sa posunie
+    /// a hodiny ho dorovnajú spojito, bez skoku.
+    pub fn posun_zvuk(&mut self, o: i64) {
+        self.zaciatok_ns = self.zaciatok_ns.saturating_add(o);
+        // odhad priamky rovno s novým časom; inak by ho malý posun menil desiatky sekúnd
+        self.kotva.1 = self.kotva.1.saturating_add(o);
+    }
+
     /// Čas stojí (pauza; H111: pri hladovaní aj vtedy, keď ani obraz nemá čo ukázať).
     pub fn stoji(&self) -> bool {
         self.zastavene.is_some()
@@ -550,6 +558,31 @@ mod skusky {
         // bez zvuku
         let h = HodinyPrehravania::monotonne(7, 100);
         assert_eq!(h.cas_ns(1100), Some(1007));
+    }
+
+    /// Úprava zvuku s oneskorením sa uprostred filmu zapne: hodiny sa o 5 ms posunú spojito a bez hláseného skoku.
+    #[test]
+    fn oneskoreny_zvuk_hodiny_dorovnaju() {
+        let mut h = HodinyPrehravania::zo_zvuku(48_000, 0);
+        let (stvrt, o) = (250_000_000i64, 5_000_000i64);
+        let mut pred = 0;
+        for k in 0..60u64 {
+            if k == 20 {
+                h.posun_zvuk(-o);
+            }
+            let t = k as i64 * stvrt;
+            h.meranie(&meranie(k * 12_000 + 2000, 2000, t));
+            for c in (0..10).map(|i| h.cas_ns(t + i * 25_000_000).unwrap()) {
+                let krok = c - pred;
+                assert!(c == 0 || (24_500_000..25_500_000).contains(&krok), "{k}: {krok}");
+                pred = c;
+            }
+        }
+        let t = 60 * stvrt;
+        let rozdiel = h.cas_ns(t).unwrap() - t;
+        assert!((rozdiel + o).abs() < 300_000, "{rozdiel}");
+        assert_eq!(h.koniec_ns(48_000), 1_000_000_000 - o);
+        assert_eq!(h.skokov(), 0);
     }
 
     #[test]

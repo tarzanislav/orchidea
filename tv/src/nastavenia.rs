@@ -38,6 +38,9 @@
 //! keď ho hostiteľ ponúkne ([`UdajeSystemu::priestorovy_zvuk`] – televízor priechod podľa EDID vie); hostiteľ voľbu
 //! uloží ako `zvuk_vystup=` v SKLENIK.TXT ([`PrikazSystemu::PriestorovyZvuk`]).
 //!
+//! **Vyrovnanie hlasitosti filmov** (H504, skupina Zvuk): Vypnuté · Automaticky · Vždy; hudba v LÝRE má svoje. Keď
+//! smie ísť AC-3 priamo do televízora, poznámka povie, že ten sa nevyrovnáva.
+//!
 //! **Ostrosť rozhrania pri 4K** (H49, vlastník 6. 12. 16:47 – rozhranie dynamické pre FHD aj 4K): riadok v skupine
 //! Obraz, len keď ho hostiteľ ponúkne ([`UdajeSystemu::ostrost_4k`] – doska zvládne 4K a televízor ho ponúka).
 //! **Úsporná (1080p)** – rozhranie sa kreslí v 1920 × 1080 a na 3840 × 2160 ho zväčší obvod obrazu (4× menej bodov
@@ -81,6 +84,7 @@ use crate::s3::detail::skrat;
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
 use crate::vzhlad_obdobia::VolbaVzhladu;
+use lyra_ladenie::vyrovnanie_filmu::Rezim;
 use orchidea_lokalizacia::klavesnica::Rozlozenie;
 use orchidea_lokalizacia::{KalendarMien, cislo, datum_cislami};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
@@ -455,6 +459,8 @@ pub struct UdajeSystemu {
     /// **H331:** tretia voľba riadka „Priestorový zvuk do TV“ – „Vždy AC-3 do TV“ (`zvuk_vystup=priechod`: priechod
     /// aj do televízora s 2 reproduktormi); platí len s `priestorovy_zvuk: Some(false)`
     pub priechod_vzdy: bool,
+    /// **H504:** vyrovnanie hlasitosti filmov; `None` = riadok sa neukáže
+    pub vyrovnanie_filmov: Option<Rezim>,
     pub pripojenie: Pripojenie,
     /// adresa krabičky v domácej sieti (len na obrazovke, nezapisuje sa)
     pub adresa_ip: Option<String>,
@@ -536,6 +542,7 @@ impl Default for UdajeSystemu {
             vystup_zvuku: 0,
             priestorovy_zvuk: None,
             priechod_vzdy: false,
+            vyrovnanie_filmov: None,
             pripojenie: Pripojenie::Ziadne,
             adresa_ip: None,
             verzia: String::new(),
@@ -584,6 +591,8 @@ pub enum PrikazSystemu {
     /// **H331:** priestorový zvuk do TV – „Vždy AC-3 do TV“ (`zvuk_vystup=priechod`): priechod AC-3 a E-AC-3 aj do
     /// televízora, ktorý hlási len 2 reproduktory (automatika doň posiela stereo)
     PriestorovyZvukVzdy,
+    /// **H504:** vyrovnanie hlasitosti filmov – platí hneď
+    VyrovnanieFilmov(Rezim),
     /// otvoriť správu doplnkov LÝRY
     Doplnky,
     /// otvoriť zdroje IPTV
@@ -689,6 +698,8 @@ pub enum RiadokSystemu {
     VystupZvuku,
     /// H239: priestorový zvuk do TV (Automaticky / Len stereo)
     PriestorovyZvuk,
+    /// H504: vyrovnanie hlasitosti filmov (Vypnuté / Automaticky / Vždy)
+    VyrovnanieFilmov,
     /// pripojenie a adresa IP v jednom riadku (H174 po kontrole H183, D2 – skupina Sieť má jeden riadok)
     Pripojenie,
     Doplnky,
@@ -780,6 +791,7 @@ impl RiadokSystemu {
             RiadokSystemu::Televizor => "nastavenia.televizor",
             RiadokSystemu::VystupZvuku => "nastavenia.vystup_zvuku",
             RiadokSystemu::PriestorovyZvuk => "nastavenia.priestorovy_zvuk",
+            RiadokSystemu::VyrovnanieFilmov => "nastavenia.vyrovnanie_filmov",
             RiadokSystemu::Pripojenie => "nastavenia.pripojenie",
             RiadokSystemu::Doplnky => "nastavenia.doplnky",
             RiadokSystemu::ZdrojeIptv => "nastavenia.zdroje_iptv",
@@ -941,6 +953,24 @@ fn text_rezimu(j: Jazyk, r: &RezimObrazu) -> String {
     if r.odporucany { format!("{t} ({})", texty::text(j, "nastavenia.odporucany")) } else { t }
 }
 
+/// Voľba vyrovnania hlasitosti jedným slovom (riadok Nastavení, OSD prehrávača).
+pub(crate) fn kluc_vyrovnania(r: Rezim) -> &'static str {
+    match r {
+        Rezim::Vypnute => "nastavenia.vypnute",
+        Rezim::Automaticky => "nastavenia.vyrovnanie_filmov.automaticky",
+        Rezim::Vzdy => "nastavenia.vyrovnanie_filmov.vzdy",
+    }
+}
+
+/// Voľba vyrovnania hlasitosti s vysvetlením (ponuka výberu).
+fn opis_vyrovnania(r: Rezim) -> &'static str {
+    match r {
+        Rezim::Vypnute => "nastavenia.vypnute",
+        Rezim::Automaticky => "nastavenia.vyrovnanie_filmov.automaticky_opis",
+        Rezim::Vzdy => "nastavenia.vyrovnanie_filmov.vzdy_opis",
+    }
+}
+
 fn text_vystupu(j: Jazyk, v: &VystupZvuku) -> String {
     let druh = texty::text(
         j,
@@ -1084,7 +1114,7 @@ impl NastaveniaSystemu {
             Prvok::Riadok(R::VzhladObdobia),
             Prvok::Riadok(R::DniPocasia),
         ];
-        if self.vystup_na_vyber() || u.priestorovy_zvuk.is_some() {
+        if self.vystup_na_vyber() || u.priestorovy_zvuk.is_some() || u.vyrovnanie_filmov.is_some() {
             p.push(Prvok::Nadpis("nastavenia.skupina.zvuk"));
         }
         if self.vystup_na_vyber() {
@@ -1095,6 +1125,13 @@ impl NastaveniaSystemu {
         if u.priestorovy_zvuk.is_some() {
             p.push(Prvok::Riadok(R::PriestorovyZvuk));
             p.push(Prvok::Poznamka("nastavenia.priestorovy_zvuk.poznamka"));
+        }
+        // H504: pri AC-3 priamo do televízora krabička zvuk nedekóduje, teda ani nevyrovná
+        if u.vyrovnanie_filmov.is_some() {
+            p.push(Prvok::Riadok(R::VyrovnanieFilmov));
+            if u.priestorovy_zvuk == Some(true) || u.priechod_vzdy {
+                p.push(Prvok::Poznamka("nastavenia.vyrovnanie_filmov.poznamka"));
+            }
         }
         // šetrič obrazovky (vlastník 7. 12. – rodinný album): pri albume aj interval a H191 „Na obrázku“ (hodiny
         // a prelínanie v jednom riadku – návrh H185 §4.4)
@@ -1643,6 +1680,13 @@ impl NastaveniaSystemu {
                 }
                 None => (Vec::new(), 0),
             },
+            RiadokSystemu::VyrovnanieFilmov => match u.vyrovnanie_filmov {
+                Some(v) => (
+                    Rezim::VSETKY.iter().map(|r| texty::text(j, opis_vyrovnania(*r)).to_string()).collect(),
+                    Rezim::VSETKY.iter().position(|r| *r == v).unwrap_or(0),
+                ),
+                None => (Vec::new(), 0),
+            },
             // H422: „Vždy AC-3 do TV“ – Vypnuté / Zapnuté
             RiadokSystemu::PriechodVzdy => match u.priestorovy_zvuk {
                 Some(a) => (
@@ -1756,6 +1800,10 @@ impl NastaveniaSystemu {
         if r == RiadokSystemu::IptvPoloha {
             let kluc = if u.iptv_pamatat_polohu? { "nastavenia.zapnute" } else { "nastavenia.vypnute" };
             return Some(texty::text(j, kluc).to_string());
+        }
+        // H504: v riadku krátko, kedy sa zapne povie ponuka výberu
+        if r == RiadokSystemu::VyrovnanieFilmov {
+            return Some(texty::text(j, kluc_vyrovnania(u.vyrovnanie_filmov?)).to_string());
         }
         // H208: okraje automaticky podľa televízora, inak orezanie v bodoch
         if r == RiadokSystemu::OkrajeTv {
@@ -2029,11 +2077,17 @@ impl NastaveniaSystemu {
             RiadokSystemu::PriestorovyZvuk => {
                 u.priestorovy_zvuk = Some(i == 0);
                 u.priechod_vzdy = i == 2;
+                self.zostav(Some(r)); // poznámka vyrovnania hlasitosti
                 if i == 2 {
                     PrikazSystemu::PriestorovyZvukVzdy
                 } else {
                     PrikazSystemu::PriestorovyZvuk(i == 0)
                 }
+            }
+            RiadokSystemu::VyrovnanieFilmov => {
+                let v = Rezim::VSETKY[i.min(Rezim::VSETKY.len() - 1)];
+                u.vyrovnanie_filmov = Some(v);
+                PrikazSystemu::VyrovnanieFilmov(v)
             }
             // H241: import súkromného balíka do Albumu
             // H429: druhý úkon – fotky z telefónu v domácej sieti

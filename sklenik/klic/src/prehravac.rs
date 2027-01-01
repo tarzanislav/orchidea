@@ -1831,18 +1831,9 @@ fn prehraj_vnutro(
     {
         hlas(&r);
     }
-    // H261: štart priechodu – výstup (I2S: bit „nie PCM“ dáva ovládač HDMI s úpravou jadra NLPCM; podrámce IEC 60958:
-    // bit je v dátach), stav úpravy jadra, kodek a takt linky HDMI
-    if zvuk.is_some()
-        && let Some(z) = p.info().zvuk.as_ref().filter(|z| z.nastavenie.priechod.is_some())
-    {
-        let i2s = z.nastavenie.format != orchidea_media::r5::FormatVzoriekHdmi::Iec958PodramecLe;
-        hlas(&crate::cesta_zvuku::riadok_priechodu(
-            i2s,
-            podklad.jadro_nlpcm,
-            &z.kodek,
-            z.nastavenie.frekvencia,
-        ));
+    if zvuk.is_some() {
+        hlas_priechod(&p, podklad.jadro_nlpcm, hlas);
+        crate::vyrovnanie_filmov::vloz(&mut p);
     }
     hlas(&format!(
         "FILM verzia=1 subor={} kontajner={} tok={} video={vw}x{vh} fps={} dekoder={} rezim={}x{}@{:.3} \
@@ -2062,6 +2053,14 @@ fn prehraj_vnutro(
     r
 }
 
+/// H261: štart priechodu – výstup (I2S: bit „nie PCM“ dáva ovládač HDMI s úpravou jadra NLPCM; podrámce IEC 60958:
+/// bit je v dátach), stav úpravy jadra, kodek a takt linky HDMI.
+fn hlas_priechod(p: &Prehravanie, jadro_nlpcm: Option<bool>, hlas: &dyn Fn(&str)) {
+    let Some(z) = p.info().zvuk.as_ref().filter(|z| z.nastavenie.priechod.is_some()) else { return };
+    let i2s = z.nastavenie.format != orchidea_media::r5::FormatVzoriekHdmi::Iec958PodramecLe;
+    hlas(&crate::cesta_zvuku::riadok_priechodu(i2s, jadro_nlpcm, &z.kodek, z.nastavenie.frekvencia));
+}
+
 /// H81: `FILM_TEPLO cast=celok` za celý film a súhrn (takt, strážca, CPU) do `FILM_VYSLEDOK`.
 fn koniec_merania(
     m: &mut crate::meranie_filmu::MeranieFilmu,
@@ -2072,6 +2071,10 @@ fn koniec_merania(
     let (riadok, suhrn) = m.koniec(Instant::now(), p.praca(), pocty_filmu(p, v));
     hlas(&riadok);
     v.zataz = Some(suhrn);
+    // H504: čo robilo vyrovnanie hlasitosti (raz za film, bez názvu)
+    if let Some(r) = p.zaznam_upravy() {
+        hlas(&r);
+    }
 }
 
 /// **H146 (rozhodnutie vlastníka 9. 12. 2026, 08:53):** AAC 5.1 zmiešať na stereo pred bankou filtrov „iba pri
