@@ -82,7 +82,7 @@ export function prehravacProgramu() {
           zmen: (x) => { vypnutie = x; hra.posli('vypnut_o', x === 'diel' ? { po_dieli: true } : { min: x ? +x : null }) } },
       ],
       titulok: s.titulky.filter((x) => vyraz >= x.od_ms && vyraz < x.do_ms).map((x) => ({ text: x.text, hore: x.poloha === 'hore', kurziva: x.kurziva })), velkostTitulkov: app.stav?.titulky_velkost ?? 100,
-      zoznam: tv ? { nadpis: 'Stanice', tlacidlo: 'Stanice' } : s.co.druh === 'diel' ? { nadpis: 'Diely', tlacidlo: 'Diely' } : undefined, udaje: { riadky: udaje, otvor: () => void hra.nacitajUdaje() },
+      zoznam: tv ? { nadpis: 'Stanice', tlacidlo: 'Stanice' } : s.co.druh === 'diel' || s.co.druh === 'kn_diel' ? { nadpis: 'Diely', tlacidlo: 'Diely' } : undefined, udaje: { riadky: udaje, otvor: () => void hra.nacitajUdaje() },
       spat: hra.druha ? { nazov: hra.druha.nazov, ikona: tv ? 'film' : 'ziva', urob: hra.prehod } : undefined,
       cela: { je: s.cela_obrazovka, prepni: () => hra.posli('cela_obrazovka', { ano: !s.cela_obrazovka }) }, zmensi: hra.zmensi,
     }

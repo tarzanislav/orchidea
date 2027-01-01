@@ -3,11 +3,13 @@ import type Bok from '../komponenty/Bok.svelte'
 import { stavStahovania, type Karta, type Kategoria } from '../komponenty/kostra'
 import type { DruhVod } from './most'
 import { MOJ, S_ARCHIVOM, VSETKY, vyber } from './stanice.svelte'
-import { CASTI, app, castStranky, chod, otvorCast, type Stranka } from './stav.svelte'
+import { casti, app, castStranky, chod, otvorCast, type Stranka } from './stav.svelte'
 import { hladanie } from './hladanie.svelte'
+import { kn } from './kn.svelte'
+import { hladanieKn } from './knStrany.svelte'
 import { mojeTituly, pocetVod, vod, vyberKategoriu } from './vod.svelte'
 /* Skutočné údaje pre spoločnú kostru okna (src/komponenty/Kostra.svelte). */
-export const karty = (): Karta[] => CASTI.map((c) => ({ id: c.id, text: c.text, ikona: c.ikona, je: castStranky(app.stranka) === c, otvor: () => otvorCast(c) }))
+export const karty = (): Karta[] => casti().map((c) => ({ id: c.id, text: c.text, ikona: c.ikona, je: castStranky(app.stranka) === c, otvor: () => otvorCast(c) }))
 export const vrade = () => (app.stav?.v_rade ?? 0) + (app.stav?.navrh ?? 0)
 const druhStranky = (s: Stranka): DruhVod | null => (s === 'filmy' ? 'film' : s === 'serialy' ? 'serial' : null)
 
@@ -32,14 +34,17 @@ function kategorie(druh: DruhVod | null): Kategoria[] {
 export function bok(): ComponentProps<typeof Bok> | undefined {
   const c = castStranky(app.stranka)
   if (!c) return undefined
+  const kinovna = c.id === 'kinovna'
+  /* Kým Kinovna nie je pripojená, nie je ani čo vyberať. */
+  if (kinovna && (!kn.je || kn.prave)) return undefined
   const druh = druhStranky(app.stranka), ulohy = app.stahovanie?.ulohy ?? [], bezia = ulohy.filter((u) => u.stav === 'bezi')
-  const pocet = (s: Stranka) => { const d = druhStranky(s); return d ? pocetVod(d) : s === 'ziva' ? app.stanice.length : s === 'pozriet' ? app.stav?.zhliadnutie : null }
+  const pocet = (s: Stranka) => { const d = druhStranky(s); return d ? pocetVod(d) : s === 'ziva' ? app.stanice.length : s === 'pozriet' ? app.stav?.zhliadnutie : s === 'knfilmy' ? kn.stav?.filmov : s === 'knserialy' ? kn.stav?.serialov : null }
   /* Bez IPTV nie sú filmy, Môj program ani čo prehrávať. */
   const ma = (s: Stranka) => (druhStranky(s) ? !!app.stav?.vod : s === 'oblubene' || s === 'historia' ? !!app.stav?.ucet : true)
   const stranky = c.stranky.filter(([id]) => ma(id))
   return {
     popis: `Ponuka ${c.text}`,
-    hladanie: { popis: app.stav?.vod ? 'Hľadať v televízii' : 'Hľadať stanicu', text: app.hladane, zmen: hladanie.zmen, potvrd: hladanie.potvrd },
+    hladanie: kinovna ? { popis: 'Hľadať v Kinovni', text: app.hladane.kinovna, zmen: hladanieKn.zmen, potvrd: hladanieKn.potvrd } : { popis: app.stav?.vod ? 'Hľadať v televízii' : 'Hľadať stanicu', text: app.hladane.tv, zmen: hladanie.zmen, potvrd: hladanie.potvrd },
     casti: [...new Set(stranky.map((s) => s[3]))].map((nadpis) => ({ nadpis, polozky: stranky.filter((s) => s[3] === nadpis).map(([id, text, ikona]) => ({ id, text, ikona, pocet: pocet(id), je: app.stranka === id || (id === 'program' && app.stranka === 'mojprogram'), otvor: () => chod(id) })) })),
     kategorie: kategorie(druh),
     stav: stavStahovania({ bezi: bezia.length, mbs: bezia.reduce((a, u) => a + u.bajtov_s, 0) / 1e6, podiel: bezia.length ? bezia.reduce((a, u) => a + (u.podiel ?? 0), 0) / bezia.length : 0, caka: ulohy.filter((u) => u.stav === 'caka' || u.stav === 'pozastavena').length, front: app.stahovanie?.navrh.length }),

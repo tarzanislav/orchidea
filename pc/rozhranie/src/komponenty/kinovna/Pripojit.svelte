@@ -4,10 +4,10 @@
   let { ako = $bindable('kod'), kod, plati, pripojene, chyba = '', kopiruj, prehliadac, prihlas, hotovo, adresa }: {
     ako?: 'kod' | 'heslo'; /** `null` = kód ešte neprišiel */ kod: string | null; /** ešte koľko minút */ plati?: number | null; pripojene: boolean; chyba?: string
     kopiruj: () => void; /** otvorí stránku servera */ prehliadac?: () => void; prihlas?: (meno: string, heslo: string) => void; hotovo: () => void
-    /** server; `treba` = bez adresy sa kód nedá vypýtať */ adresa: { treba: boolean; uloz: (a: string) => void }
+    /** server; `treba` = bez adresy sa kód nedá vypýtať, `zmen` = vráti sa k adrese a kód zruší */ adresa: { treba: boolean; uloz: (a: string) => void; meno?: string | null; zmen?: () => void }
   } = $props()
   let ina = $state(false), text = $state(''), meno = $state(''), heslo = $state('')
-  const uloz = (e: SubmitEvent) => { e.preventDefault(); if (text.trim()) { adresa.uloz(text.trim()); ina = false; text = '' } }
+  const uloz = (e: SubmitEvent) => { e.preventDefault(); if (text.trim()) { adresa.uloz(text.trim()); if (ina) text = ''; ina = false } }
   const prihlasit = (e: SubmitEvent) => { e.preventDefault(); prihlas!(meno, heslo); heslo = '' }
 </script>
 
@@ -34,7 +34,7 @@
       </form>
     {/if}
     {#if chyba}<p class="chyba" role="alert">{chyba}</p>{/if}
-    {#if !adresa.treba && !pripojene}<form class="server" onsubmit={uloz}>{#if ina}{@render server()}<button class="tl" disabled={!text.trim()}>Uložiť</button>{:else}<span>Pripája sa na server Kinovna.</span><button type="button" class="odkaz" onclick={() => (ina = true)}>Mám vlastný server</button>{/if}</form>{/if}
+    {#if adresa.zmen && !adresa.treba && !pripojene}<div class="server"><span>{adresa.meno ? `Pripája sa na ${adresa.meno}.` : 'Kód je pre server, ktorého adresu si zadal.'}</span><button type="button" class="odkaz" onclick={adresa.zmen}>Zmeniť server</button></div>{:else if !adresa.treba && !pripojene}<form class="server" onsubmit={uloz}>{#if ina}{@render server()}<button class="tl" disabled={!text.trim()}>Uložiť</button>{:else}<span>Pripája sa na server Kinovna.</span><button type="button" class="odkaz" onclick={() => (ina = true)}>Mám vlastný server</button>{/if}</form>{/if}
   </div>
 </div>
 

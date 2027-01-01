@@ -86,11 +86,16 @@ class Hra {
 
   /* ---- príkazy ---- */
   posli(urob: string, v: Record<string, unknown> = {}) { void prikaz('prehravac', { urob, ...v }).catch((e: Error) => oznam(e.message)) }
+  #pustene = { co: '', kedy: -1e9 }
   /** názov, ktorý stránka pozná skôr než motor */
   nazov = $state('')
   /** `panel` = zoznam v prehrávači ostane otvorený */
   pust(co: CoPrehrat, z: { nazov?: string; velky?: boolean; od_ms?: number; od_relacie_ms?: number; panel?: boolean } = {}) {
     const { velky = true, panel = false, nazov = '', ...odkial } = z, bolo = this.s
+    /* Druhé kliknutie na to isté server neobťažuje. */
+    const toto = JSON.stringify([co, odkial]), dvakrat = toto === this.#pustene.co && teraz() - this.#pustene.kedy < 1000
+    this.#pustene = { co: toto, kedy: teraz() }
+    if (dvakrat) return void (app.velky = velky)
     this.nazov = nazov
     if (bolo?.co && !jeStrih(bolo.co) && druhDiela(bolo.co) !== druhDiela(co)) this.posledne = { ...this.posledne, [druhDiela(bolo.co)]: { co: bolo.co, nazov: this.#meno(bolo) } }
     clearTimeout(this.#neskor)

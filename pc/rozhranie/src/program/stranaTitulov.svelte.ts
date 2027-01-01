@@ -1,8 +1,9 @@
 import { tick } from 'svelte'
 import { plynule } from '../lib/prechod'
-import type { VodTitul } from './most'
+import type { KnTitul, VodTitul } from './most'
 import { app, obnov } from './stav.svelte'
 /** Stránka s titulmi, z ktorej sa otvárajú podrobnosti a ktorá sa potom vráti presne tam, kde bola. */
+export type StranaTitulov = ReturnType<typeof stranaTitulov>
 export function stranaTitulov(z: () => { posun: number; zastaralo: () => void }) {
   let plocha: HTMLElement | undefined, prelet = $state('')
   /* Počas prechodu prehliadač posun nehlási, preto ho mriežkam ohlási sama. */
@@ -20,7 +21,7 @@ export function stranaTitulov(z: () => { posun: number; zastaralo: () => void })
       p?.addEventListener('scroll', posun, { passive: true })
       return { destroy() { p?.removeEventListener('scroll', posun) } }
     },
-    otvor(t: VodTitul) {
+    otvor(t: VodTitul | KnTitul) {
       const y = plocha?.scrollTop ?? 0
       prelet = t.kluc
       plynule(async () => { await tick(); prelet = ''; z().posun = y; app.titul = t; await tick(); plocha?.scrollTo(0, 0) })

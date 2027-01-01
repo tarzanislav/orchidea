@@ -76,7 +76,7 @@
 </script>
 
 <div bind:this={koren}>
-  {#if app.titul}{#key app.titul.kluc}<Titul zaklad={app.titul} {spat} />{/key}
+  {#if app.titul}{#key app.titul.kluc}<Titul zaklad={app.titul as VodTitul} {spat} />{/key}
   {:else}
     <div class="stranka" class:s-pismenami={k.pismena.length > 1}>
       <div class="hlava"><h1>{nadpis}</h1><span class="tlmene cisla">{k.celkom !== null && !k.nacitava ? cislo(k.celkom) : ''}</span><span class="volno"></span>

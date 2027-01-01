@@ -5,12 +5,13 @@
   import { onMount } from 'svelte'
   import InePocitace from './InePocitace.svelte'
   import { prikaz, type Kinovna, type Nastavenia } from './most'
-  import { app, obnov, oznam, testovaciRezim, urob, vzhlad } from './stav.svelte'
+  import { kn } from './kn.svelte'
+  import { app, chod, obnov, oznam, testovaciRezim, urob, vzhlad } from './stav.svelte'
   const JAZYKY: Record<string, string> = { slk: 'Slovenčina', ces: 'Čeština', eng: 'Angličtina', deu: 'Nemčina', hun: 'Maďarčina', pol: 'Poľština', fra: 'Francúzština', spa: 'Španielčina', ita: 'Taliančina', sk: 'Slovenčina', cs: 'Čeština', en: 'Angličtina', de: 'Nemčina', hu: 'Maďarčina', pl: 'Poľština' }
   let n = $state<Nastavenia | null>(null)
   let prepina = $state(false)
   const test = $derived(!!app.stav?.testovaci)
-  let tmdb = $state(''), histra = $state(''), adresa = $state('')
+  let tmdb = $state(''), histra = $state(''), odpaja = $state(false)
   const jazyky = $derived(n ? n.jazyky.split(/[ ,]+/).filter(Boolean) : [])
   async function nacitaj() { n = await prikaz<Nastavenia>('nastavenia') }
   /* Okno zberača meraní sa ponúka len na počítači, kde je zberač nastavený. */
@@ -44,14 +45,14 @@
   <div class="riadok"><span><b>{nazov}</b><small>{n![id] ? moje : vsetky}</small></span><div class="segment" role="group" aria-label={nazov}>{#each [[false, 'Všetky jazyky'], [true, 'Len moje jazyky']] as const as [h, t] (t)}<button aria-pressed={n![id] === h} onclick={() => nastav(id, h)}>{t}</button>{/each}</div></div>
 {/snippet}
 {#snippet kinovna(k: Kinovna)}
-  <form class="riadok" onsubmit={(e) => { e.preventDefault(); void urob('kinovna_sparuj', { adresa }) }}><span><b><i class="svetlo" class:ok={k.sparovana}></i>Kinovna</b>
-      {#if k.kod}<small>V Kinovni na webe alebo v telefóne potvrď nové zariadenie týmto kódom</small>
-      {:else if k.sparovana}<small class="ma"><Ikona meno="fajka" v={15} />Spárovaná, {k.server}</small>{#if k.nacitava}<small class="cisla">Načítavam zoznam titulov, zatiaľ {(k.filmov + k.serialov).toLocaleString('sk')}</small>{/if}
-      {:else}<small>V TV programe uvidíš, ktoré filmy a seriály už máš</small>{/if}
+  <div class="riadok"><span><b><i class="svetlo" class:ok={k.sparovana}></i>Kinovna</b>
+      {#if k.sparovana}<small class="ma"><Ikona meno="fajka" v={15} />Pripojená, {k.server}</small><small class="cisla">{k.nacitava ? 'Načítavam zoznam titulov, zatiaľ ' : ''}{k.filmov.toLocaleString('sk')} filmov · {k.serialov.toLocaleString('sk')} seriálov</small>
+      {:else}<small>Filmy a seriály z tvojho servera. V TV programe uvidíš, ktoré už máš.</small>{/if}
       {#if k.sprava}<small class="chyba" role="alert">{k.sprava}</small>{/if}</span>
-    <div class="kluc">{#if k.kod}<output class="kod">{k.kod}</output><button type="button" class="tl" onclick={() => urob('kinovna_zrus')}>Zrušiť</button>
-      {:else if k.sparovana}<button type="button" class="tl" onclick={() => urob('kinovna_odhlas')}>Odhlásiť</button>
-      {:else}<input id="kinovna" bind:value={adresa} placeholder="Adresa servera" aria-label="Adresa servera Kinovny" autocomplete="off" spellcheck="false" /><button class="tl hlavne" disabled={!adresa.trim()}>Spárovať</button>{/if}</div></form>
+    <div class="kluc">{#if !k.sparovana}<button class="tl hlavne" onclick={() => chod('prehlad')}>{k.kod ? 'Ukázať kód' : 'Pripojiť'}</button>
+      {:else if odpaja}<button class="tl hlavne" onclick={() => { odpaja = false; void kn.odpoj() }}>Áno, odpojiť</button><button class="tl" onclick={() => (odpaja = false)}>Nechať</button>
+      {:else}<button class="tl" onclick={() => (odpaja = true)}>Odpojiť</button>{/if}</div></div>
+  <div class="riadok"><span><small class="ostava"><strong>Čo ostáva v tomto počítači:</strong> zoznam titulov, otvorené podrobnosti a plagáty, aby sa program servera nepýtal dookola. Názvy v týchto súboroch nie sú zašifrované, prečíta ich každý, kto sa dostane k tvojmu účtu vo Windows. Prihlásenie a adresa servera zašifrované sú. Odpojiť Kinovnu všetko zmaže.</small></span></div>
 {/snippet}
 {#snippet sluzba(meno: 'tmdb' | 'histra', nazov: string, opis: string, ma: boolean, stav: string, hodnota: string, zmen: (h: string) => void)}
   <form class="riadok" onsubmit={(e) => { e.preventDefault(); void kluc(meno, hodnota) }}><span><b><i class="svetlo" class:ok={ma}></i>{nazov}</b><small>{opis}</small>{#if ma}<small class="ma"><Ikona meno="fajka" v={15} />Kľúč je uložený{stav ? `, ${stav}` : ''}</small>{/if}</span>
@@ -111,7 +112,8 @@
 
 <style>
   .cesta { user-select: text; overflow-wrap: anywhere; } .verzia { margin-top: 26px; font-size: 13.5px; color: var(--text-3); }
-  small.ma { display: flex; align-items: center; gap: 5px; color: var(--dobre); font-weight: 650; } .kod { font: 800 24px var(--pismo-titul); letter-spacing: 0.08em; user-select: text; } small.chyba { color: var(--zle); font-weight: 650; }
+  .ostava { max-width: 78ch; line-height: 1.5; } .ostava strong { color: var(--text-2); }
+  .riadok small.ma { display: flex; align-items: center; gap: 5px; color: var(--dobre); font-weight: 650; } .riadok small.chyba { color: var(--zle); font-weight: 650; }
   .pridat { color: var(--text-2); } .pridat select { flex: 1; height: 100%; border: 0; background: none; font-weight: 600; cursor: pointer; } .pridat option { background: var(--plocha); color: var(--text); }
   .kluc { display: flex; gap: 8px; } .kluc input { width: 210px; height: 38px; padding: 0 13px; border: 1.5px solid var(--ciara-2); border-radius: 10px; background: var(--plocha); } .tl:disabled { opacity: 0.45; }
   @media (max-width: 760px) { .kluc { flex-wrap: wrap; } }
