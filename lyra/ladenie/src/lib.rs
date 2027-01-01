@@ -12,6 +12,8 @@
 //! - [`obmedzovac`] – obmedzovač skutočnej špičky so stropom −1 dBTP a plynulé prechody (L4);
 //! - [`vyrovnanie`] – vyrovnanie hlasitosti na −18 LUFS, najviac 1 dB/s, nahor len po rezervu špičky (L4);
 //! - [`film`] – vyrovnanie hlasitosti filmov a televízie: tiché dialógy nahlas, výbuchy potichu, zosilnenie nad 100 %;
+//! - [`vyrovnanie_filmu`] – jeho voľba Vypnuté · Automaticky · Vždy a poistka tepla;
+//! - [`vykyv`] – kedy film vyrovnanie potrebuje (veľký výkyv hlasitosti, EBU R 128);
 //! - [`merac_ladenia`] – merač ladenia (kruhový priemer a histogram odchýlok vrcholov, spoľahlivosť) (L5);
 //! - [`uprava`] – úprava zvuku v prehrávaní: 432 Hz so zachovaním tempa, −18 LUFS, −1 dBTP ako `UpravaZvuku`
 //!   prehrávania `orchidea-media` (rovnako dlhý blok, pevný predstih 250 ms);
@@ -32,7 +34,9 @@ pub mod retaz;
 pub mod uprava;
 pub mod vizualizacia;
 pub mod vokoder;
+pub mod vykyv;
 pub mod vyrovnanie;
+pub mod vyrovnanie_filmu;
 
 #[cfg(test)]
 mod skusky_vokodera;

@@ -1738,7 +1738,8 @@ impl FilmS3 {
             let titulky = udaje.titulky_vybrane.and_then(|i| udaje.titulky.get(i)).map(|t| t.id.clone());
             // H208: OSD a titulky v ploche s okrajmi TV, ktoré platia v Domove (premenná od procesu TV)
             let st = crate::nastavenia_tv::stupnica_prehravaca();
-            let osd = OsdS3::z_udajov(st, udaje);
+            let mut osd = OsdS3::z_udajov(st, udaje);
+            osd.nastav_vyrovnanie(crate::vyrovnanie_filmov::ponuka(p));
             let mut tit = TitulkyS3::nove(st);
             let velkost = VelkostTitulkov::VSETKY[usize::from(self.uloha.velkost_titulkov.min(2))];
             tit.udalost(UdalostTitulkov::Velkost(velkost));
@@ -1804,6 +1805,7 @@ impl FilmS3 {
                 s.zvuk = prud;
                 println!("FILM_OSD zvuk={n} doplnene=ano (H449)");
             }
+            s.osd.nastav_vyrovnanie(crate::vyrovnanie_filmov::ponuka(p));
         }
         // H450: titulky HLS – doplniť do OSD a predvolené zvoliť, keď je jazyk zvuku známy
         self.kolo_titulkov_hls(p, s);
@@ -2061,6 +2063,7 @@ impl FilmS3 {
                         riadok_zmeny_titulkov(poloha_ms, s.zvuk, s.titulky.as_deref(), false, zdroj)
                     );
                 }
+                Some(PrikazOsd::Vyrovnanie(r)) => crate::vyrovnanie_filmov::zvol_v_prehravaci(r),
                 // H478: aj predchádzajúci diel – hostiteľ ho pozná z pamäte detailu seriálu
                 Some(d @ (PrikazOsd::DalsiDiel | PrikazOsd::PredoslyDiel)) => {
                     println!("{}", if d == PrikazOsd::DalsiDiel { RIADOK_DALSI } else { RIADOK_PREDOSLY });

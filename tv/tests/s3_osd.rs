@@ -1386,3 +1386,65 @@ fn h478_predchadzajuci_diel() {
         assert_ne!(orchidea_tv::texty::text(j, "s3.osd.predosly_diel"), "s3.osd.predosly_diel");
     }
 }
+
+/// **H504:** Vyrovnať zvuk je posledný riadok stĺpca zvuku – OK prepína tri voľby a okno ostane otvorené; bez
+/// ponuky od prehrávača (AC-3 priamo do televízora) riadok nie je. Text a voľba sa na 02 zmestia v každom jazyku.
+#[test]
+fn h504_vyrovnat_hlasitost() {
+    use lyra_ladenie::vyrovnanie_filmu::Rezim;
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    assert_eq!(o.nastav_vyrovnanie(Some(Rezim::Vypnute)), None, "skryté OSD sa neprekreslí");
+    k(&mut o, Kluc::Hore);
+    for _ in 0..5 {
+        k(&mut o, Kluc::Dole);
+    }
+    assert_eq!(o.zameranie_zt(), (false, 3), "tri stopy a pod nimi vyrovnanie");
+    for r in [Rezim::Automaticky, Rezim::Vzdy, Rezim::Vypnute, Rezim::Automaticky] {
+        let odozva = o.udalost(UdalostOsd::Kluc(Kluc::Ok));
+        assert_eq!(odozva.prikaz, Some(PrikazOsd::Vyrovnanie(r)));
+        assert!(odozva.prekresli.is_some() && o.viditelne());
+    }
+    assert_eq!(o.nastav_vyrovnanie(Some(Rezim::Automaticky)), None, "bez zmeny");
+    k(&mut o, Kluc::Hore);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Zvuk(Some(4))), "stopy ako predtým");
+    // ponuka zmizne pri otvorenom okne: zameranie ostane na stope
+    k(&mut o, Kluc::Hore);
+    k(&mut o, Kluc::Dole);
+    assert!(o.nastav_vyrovnanie(None).is_some());
+    assert_eq!(o.zameranie_zt(), (false, 2));
+    // film s jediným zvukom a bez titulkov: okno je dostupné, tlačidlá sa nemenia
+    let u = UdajeOsd { nazov: "Film".into(), dlzka_ms: 1000, ..Default::default() };
+    let mut o = OsdS3::z_udajov(StupnicaTv::REFERENCNA, u);
+    assert!(!o.ma_zvuk_a_titulky());
+    let tlacidla = o.tlacidla();
+    o.nastav_vyrovnanie(Some(Rezim::Vzdy));
+    assert!(o.ma_zvuk_a_titulky() && o.tlacidla() == tlacidla);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Vyrovnanie(Rezim::Vypnute)));
+    let volby = [
+        (Rezim::Vypnute, "nastavenia.vypnute"),
+        (Rezim::Automaticky, "s3.osd.vyrovnanie.automaticky"),
+        (Rezim::Vzdy, "nastavenia.vyrovnanie_filmov.vzdy"),
+    ];
+    for velkost in VelkostPisma::VSETKY {
+        for (jazyk, (rezim, hodnota)) in Jazyk::VSETKY.iter().flat_map(|j| volby.map(|v| (*j, v))) {
+            let mut o = osd(stupnica(velkost));
+            o.nastav_vyrovnanie(Some(rezim));
+            k(&mut o, Kluc::Hore);
+            let vz = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk };
+            merat_kontrast(true);
+            let mut kr = o.kresli(&vz, 1.0, 0);
+            merat_kontrast(false);
+            let m = kr.merania.take().unwrap_or_default();
+            for kluc in ["s3.osd.vyrovnanie", hodnota] {
+                let text = orchidea_tv::texty::text(jazyk, kluc);
+                let x = m.iter().find(|x| x.co == text);
+                assert!(
+                    x.is_some(),
+                    "{velkost:?} {jazyk:?}: „{text}“ nie je celý – {:?}",
+                    m.iter().map(|x| &x.co).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+}

@@ -79,6 +79,8 @@ fn udaje(plne: bool) -> UdajeSystemu {
         } else {
             Default::default()
         },
+        // H504: vyrovnanie hlasitosti filmov – v skúške H504
+        vyrovnanie_filmov: None,
         // H240: stav balíkov šetriča s fotkami
         stav_balikov: plne.then(|| "Slovensko 120 · Zem z vesmíru 87".to_string()),
         // H241: výsledok importu súkromného balíka do Albumu
@@ -1364,6 +1366,83 @@ fn h239_priestorovy_zvuk_do_tv() {
         }
     }
     assert!(zle.is_empty(), "Nastavenia na 02:\n{}", zle.join("\n"));
+}
+
+/// **H504:** Vyrovnanie hlasitosti filmov v skupine Zvuk – tri voľby, v riadku krátko, v ponuke s vysvetlením;
+/// poznámka o AC-3 len vtedy, keď smie ísť priamo do televízora. Na 02 je pri zameraní celé v ploche.
+#[test]
+fn h504_vyrovnanie_hlasitosti_filmov() {
+    use RiadokSystemu as R;
+    use lyra_ladenie::vyrovnanie_filmu::Rezim;
+    let texty_obrazovky = |n: &NastaveniaSystemu, jazyk: Jazyk| {
+        merat_kontrast(true);
+        let mut kr = n.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk }, 1.0);
+        merat_kontrast(false);
+        kr.merania.take().unwrap_or_default().into_iter().map(|x| x.co).collect::<Vec<_>>()
+    };
+    let poznamka = |j| orchidea_tv::texty::text(j, "nastavenia.vyrovnanie_filmov.poznamka").to_string();
+    // jediný výstup zvuku a televízor bez AC-3: skupina Zvuk je aj tak, bez poznámky
+    let u = UdajeSystemu { vyrovnanie_filmov: Some(Rezim::Vypnute), ..udaje(false) };
+    let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u);
+    na(&mut n, R::VyrovnanieFilmov);
+    assert_eq!(n.stranka(), StrankaSystemu::Zakladne);
+    let t = texty_obrazovky(&n, Jazyk::Sk);
+    assert!(
+        t.iter().any(|x| x == "Vyrovnanie hlasitosti filmov") && !t.contains(&poznamka(Jazyk::Sk)),
+        "{t:?}"
+    );
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::VyrovnanieFilmov, 0));
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VyrovnanieFilmov(Rezim::Automaticky)));
+    assert!(texty_obrazovky(&n, Jazyk::Sk).iter().any(|x| x == "Automaticky"));
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VyrovnanieFilmov(Rezim::Vzdy)));
+    // televízor s priechodom: poznámka sa ukáže a pri Len stereo hneď zmizne
+    let u = UdajeSystemu {
+        priestorovy_zvuk: Some(true),
+        vyrovnanie_filmov: Some(Rezim::Automaticky),
+        ..udaje(true)
+    };
+    let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, u.clone());
+    na(&mut n, R::VyrovnanieFilmov);
+    assert!(texty_obrazovky(&n, Jazyk::Sk).contains(&poznamka(Jazyk::Sk)));
+    na(&mut n, R::PriestorovyZvuk);
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PriestorovyZvuk(false)));
+    assert_eq!(n.zameranie(), Some(R::PriestorovyZvuk));
+    na(&mut n, R::VyrovnanieFilmov);
+    assert!(!texty_obrazovky(&n, Jazyk::Sk).contains(&poznamka(Jazyk::Sk)));
+    let mut zle = Vec::new();
+    for vp in VelkostPisma::VSETKY {
+        for jazyk in Jazyk::VSETKY {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp))
+                .s_okrajmi(OkrajeTv::standardne(1920.0));
+            let mut n = NastaveniaSystemu::nove(st, UdajeSystemu { jazyk, ..u.clone() });
+            for z in mimo_pri_zamerani(&mut n) {
+                zle.push(format!("{vp:?} {jazyk:?}: {z}"));
+            }
+            na(&mut n, R::VyrovnanieFilmov);
+            let t = texty_obrazovky(&n, jazyk);
+            if !t.contains(&poznamka(jazyk)) {
+                zle.push(format!("{vp:?} {jazyk:?}: poznámka nie je celá v jednom riadku – {t:?}"));
+            }
+            // ponuka výberu s vysvetlením celá
+            k(&mut n, Kluc::Ok);
+            let t = texty_obrazovky(&n, jazyk);
+            for kl in
+                ["nastavenia.vyrovnanie_filmov.automaticky_opis", "nastavenia.vyrovnanie_filmov.vzdy_opis"]
+            {
+                let co = orchidea_tv::texty::text(jazyk, kl);
+                if !t.iter().any(|x| x == co) {
+                    zle.push(format!("{vp:?} {jazyk:?}: „{co}“ sa nezmestí – {t:?}"));
+                }
+            }
+        }
+    }
+    assert!(zle.is_empty(), "{}", zle.join("\n"));
 }
 
 /// **H240 (vlastník 12. 12. 09:09):** šetriče s fotkami – „Fotky – Slovensko“ a „Fotky – Zem z vesmíru“ v riadku

@@ -97,8 +97,21 @@ pub enum VzorkyZvuku {
 pub trait UpravaZvuku: Send + std::fmt::Debug {
     /// Upraví blok na mieste (frekvencia a rozloženie sa môžu medzi blokmi zmeniť – úprava sa prispôsobí).
     fn uprav(&mut self, blok: &mut BlokZvuku);
+    /// Má úprava s ďalším blokom čo robiť? `false` = blok ide ďalej nedotknutý, ani sa neprevedie na plávajúce vzorky.
+    fn treba(&mut self) -> bool {
+        true
+    }
+    /// O koľko neskôr za úpravou zvuk zaznie (ns), keď sa má započítať do synchronizácie s obrazom. Úprava, ktorá sa
+    /// používa len bez obrazu, nemusí hlásiť nič.
+    fn oneskorenie_ns(&self) -> i64 {
+        0
+    }
     /// Posun alebo prerušenie: zabudnúť rozpracované vzorky (nový začiatok bez dozvuku starého miesta).
     fn prerusenie(&mut self);
+    /// Riadok do záznamu na konci filmu ([`crate::prehravanie::Prehravanie::zaznam_upravy`]).
+    fn zaznam(&self) -> Option<String> {
+        None
+    }
     /// ReplayGain súboru (značky ID3 TXXX, Vorbis, iTunes, Matroska – [`crate::znacky::Znacky::replaygain`]) pri
     /// zapnutí úpravy; `None` = súbor ich nemá (živý prúd, rádio). Predvolene nič.
     fn replaygain(&mut self, _rg: Option<&crate::znacky::ReplayGain>) {}
