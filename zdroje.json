@@ -606,6 +606,14 @@
       "posudenie_charty": "verejná norma bez vojenského účelu; patenty z portfólia MPEG-4 Visual vypršali, v Európe 9. 4. 2021, posledný (Brazília) 19. 7. 2026"
     },
     {
+      "meno": "RFC 6386 – VP8 Data Format and Decoding Guide",
+      "trieda": "B",
+      "licencia": "dokument IETF, voľne dostupný; text nie je v repozitári. Časť 20 (zdrojový kód referenčného dekodéra, BSD-3-Clause) sa nečítala ani nepreberala",
+      "kde": "nie je v repozitári ani v programe – vlastným kódom je napísaný formaty/src/webp/vp8.rs (obrázok WebP) a formaty/src/webp/vp8/film.rs (film, B); prevzaté sú len normatívne tabuľky (pravdepodobnosti, stromy, váhy filtra, kvantizácia)",
+      "ucel": "obraz súborov WebM s VP8. Overuje ho libvpx ako nezávislý rozhodca na filmoch aj na náhodných tokoch so všetkými prvkami normy (nastroje/vp8_rozhodca.py); v repozitári sú 2 malé výstupy kodéra libvpx a 3 vlastné náhodné toky (formaty/tests/data/vp8, ≈ 50 kB) ako skúšobné dáta",
+      "posudenie_charty": "verejný dokument bez vojenského účelu; patenty Googlu k VP8 sú bezplatne licencované každému"
+    },
+    {
       "meno": "DirectX Video Acceleration Specification for H.264/AVC Decoding (Microsoft, december 2007, úprava 2010) a DirectX Video Acceleration Specification for HEVC (Microsoft)",
       "trieda": "B",
       "licencia": "dokumenty Microsoftu, voľne na stiahnutie; smú slúžiť ako pomôcka pri návrhu programu pre Windows, nesmú sa kopírovať ani dávať ďalej a neudeľujú patentové práva – nič sa neprevzalo (len význam polí a dohodnuté hodnoty)",

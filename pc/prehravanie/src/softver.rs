@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! **Dekódovanie procesorom** vlastnými dekodérmi: H.264, keď to grafická karta nevie alebo jej ovládač chýba,
-//! a MPEG-2, MPEG-1, MPEG-4 časť 2 (DivX, Xvid) a Motion JPEG vždy, lebo je to pre procesor málo práce (MPEG-2 1080i asi 7 ms na
-//! snímku).
+//! a MPEG-2, MPEG-1, MPEG-4 časť 2 (DivX, Xvid), VP8 a Motion JPEG vždy, lebo je to pre procesor málo práce (MPEG-2
+//! 1080i asi 7 ms, VP8 1080p asi 12 ms na snímku).
 //!
 //! HEVC tu nie je: softvérový dekodér HEVC má v projekte výnimku len pre krabičky (R214).
 
 use crate::dekodovanie::Dekodovac;
 use orchidea_formaty::jpeg::film as mjpeg;
 use orchidea_formaty::obraz::Limity;
+use orchidea_formaty::webp::vp8::film as vp8;
 use orchidea_h264::Sps;
 use orchidea_h264::nal::typ;
 use orchidea_h264::rozsah::over_sps;
@@ -153,6 +154,19 @@ impl Dekodovac for SoftverH264 {
     }
 }
 
+/// Tri roviny (údaje a krok riadkov) ako NV12; farba má v každom riadku `krok / 2` vzoriek.
+fn z_rovin(jas: &mut [u8], farba: &mut [u8], krok: usize, sirka: usize, [y, u, v]: [(&[u8], usize); 3]) {
+    for (c, z) in jas.chunks_mut(krok).zip(y.0.chunks_exact(y.1)) {
+        c[..sirka].copy_from_slice(&z[..sirka]);
+    }
+    let farby = u.0.chunks_exact(u.1).zip(v.0.chunks_exact(v.1));
+    for (c, (b, r)) in farba.chunks_mut(krok).zip(farby) {
+        for (c, (b, r)) in c.as_chunks_mut::<2>().0.iter_mut().zip(b.iter().zip(r)) {
+            *c = [*b, *r];
+        }
+    }
+}
+
 /// Motion JPEG: každý paket je samostatná snímka (staré fotoaparáty a webkamery).
 #[derive(Default)]
 pub struct SoftverMjpeg {
@@ -160,8 +174,8 @@ pub struct SoftverMjpeg {
     skryte: Vec<u64>,
 }
 
-/// Najväčšia snímka: 8K, spolu s koeficientmi do 512 MB.
-const NAJVIAC_MJPEG: Limity = Limity { pixelov: 8_192 * 4_608, bajtov: 512 << 20, metadat: 1 << 20 };
+/// Najväčšia snímka Motion JPEG a VP8: 8K, spolu s koeficientmi do 512 MB.
+const NAJVIAC_OBRAZ: Limity = Limity { pixelov: 8_192 * 4_608, bajtov: 512 << 20, metadat: 1 << 20 };
 
 impl Dekodovac for SoftverMjpeg {
     type Snimka = SnimkaPamate;
@@ -178,7 +192,7 @@ impl Dekodovac for SoftverMjpeg {
         von: &mut Vec<(u64, SnimkaPamate)>,
     ) -> Result<(), String> {
         // poškodená alebo prázdna snímka (fotoaparát ju vynechal): ostane vidno predošlú
-        let snimka = if len_prechod { None } else { mjpeg::citaj(data, &NAJVIAC_MJPEG).ok() };
+        let snimka = if len_prechod { None } else { mjpeg::citaj(data, &NAJVIAC_OBRAZ).ok() };
         let Some(s) = snimka else {
             self.skryte.push(id);
             return Ok(());
@@ -188,15 +202,8 @@ impl Dekodovac for SoftverMjpeg {
         let polovica = s.sirka.div_ceil(2);
         let hotova =
             SnimkaPamate::nova(&self.zasoba, (s.sirka, s.vyska), popis, s.polia, |jas, farba, krok| {
-                for (c, z) in jas.chunks_mut(krok).zip(s.roviny[0].chunks_exact(s.sirka)) {
-                    c[..s.sirka].copy_from_slice(z);
-                }
-                let farby = s.roviny[1].chunks_exact(polovica).zip(s.roviny[2].chunks_exact(polovica));
-                for (c, (b, r)) in farba.chunks_mut(krok).zip(farby) {
-                    for (c, (b, r)) in c.as_chunks_mut::<2>().0.iter_mut().zip(b.iter().zip(r)) {
-                        *c = [*b, *r];
-                    }
-                }
+                let [y, u, v] = &s.roviny;
+                z_rovin(jas, farba, krok, s.sirka, [(y, s.sirka), (u, polovica), (v, polovica)]);
                 Ok(())
             });
         von.extend(hotova.map(|h| (id, h)));
@@ -212,6 +219,62 @@ impl Dekodovac for SoftverMjpeg {
     }
 
     fn posun(&mut self) {}
+}
+
+/// VP8: staršie súbory WebM.
+pub struct SoftverVp8 {
+    dekoder: vp8::Dekoder,
+    zasoba: Arc<Zasoba>,
+    skryte: Vec<u64>,
+}
+
+impl Default for SoftverVp8 {
+    fn default() -> Self {
+        Self { dekoder: vp8::Dekoder::novy(NAJVIAC_OBRAZ), zasoba: Arc::default(), skryte: Vec::new() }
+    }
+}
+
+impl Dekodovac for SoftverVp8 {
+    type Snimka = SnimkaPamate;
+
+    fn volno(&self) -> bool {
+        Arc::strong_count(&self.zasoba) <= NAJVIAC_SNIMOK
+    }
+
+    fn paket(
+        &mut self,
+        data: &[u8],
+        id: u64,
+        len_prechod: bool,
+        von: &mut Vec<(u64, SnimkaPamate)>,
+    ) -> Result<(), String> {
+        // chybný paket: ostane vidno predošlú snímku; skrytá snímka je len predloha ďalších
+        let Some(s) = self.dekoder.dekoduj(data).ok().filter(|(_, ukazat)| *ukazat && !len_prechod) else {
+            self.skryte.push(id);
+            return Ok(());
+        };
+        let s = s.0;
+        // norma pozná len BT.601 v obmedzenom rozsahu
+        let popis = PopisObrazu::nove(Some((1, 1, 6)), false, None);
+        let hotova = SnimkaPamate::nova(&self.zasoba, (s.sirka, s.vyska), popis, None, |jas, farba, krok| {
+            z_rovin(jas, farba, krok, s.sirka, [(&s.y, s.y_krok), (&s.u, s.uv_krok), (&s.v, s.uv_krok)]);
+            Ok(())
+        });
+        von.extend(hotova.map(|h| (id, h)));
+        Ok(())
+    }
+
+    fn koniec(&mut self, _: &mut Vec<(u64, SnimkaPamate)>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn skryte(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.skryte)
+    }
+
+    fn posun(&mut self) {
+        self.dekoder.reset();
+    }
 }
 
 /// MPEG-2 a MPEG-1: staršie stanice, DVD a súbory MPG.
@@ -347,6 +410,44 @@ mod skusky {
         }
         assert_eq!(nase, priamo);
         assert!(s.zasoba.lock().unwrap().len() <= priamo.len(), "pamäť sa používa znova");
+    }
+
+    /// VP8 s nepárnym rozmerom a skrytými snímkami: každý paket sa ohlási raz, po posune sa čaká na kľúčovú snímku.
+    #[test]
+    fn vp8_snimky_a_skryte() {
+        let ivf = include_bytes!("../../../formaty/tests/data/vp8/nahodny_0.ivf");
+        let mut pakety = Vec::new();
+        let mut d = &ivf[32..];
+        while let Some((h, po)) = d.split_first_chunk::<12>() {
+            let (p, dalej) = po.split_at(u32::from_le_bytes([h[0], h[1], h[2], h[3]]) as usize);
+            pakety.push(p);
+            d = dalej;
+        }
+        let mut priamo = vp8::Dekoder::novy(NAJVIAC_OBRAZ);
+        let mut s = SoftverVp8::default();
+        for (i, p) in pakety.iter().enumerate() {
+            let (o, ukazat) = priamo.dekoduj(p).unwrap();
+            let mut von = Vec::new();
+            s.paket(p, i as u64, false, &mut von).unwrap();
+            assert_eq!((von.len(), s.skryte().len()), if ukazat { (1, 0) } else { (0, 1) });
+            let Some((_, n)) = von.pop() else { continue };
+            assert_eq!((n.sirka, n.vyska, n.krok()), (31, 29, 32));
+            for y in 0..29 {
+                assert_eq!(n.jas()[y * 32..][..31], o.y[y * o.y_krok..][..31]);
+            }
+            for (i, c) in n.farba().as_chunks::<2>().0.iter().enumerate() {
+                let j = i / 16 * o.uv_krok + i % 16;
+                assert_eq!(*c, [o.u[j], o.v[j]]);
+            }
+        }
+        s.posun();
+        let mut von = Vec::new();
+        s.paket(pakety[1], 1, false, &mut von).unwrap();
+        s.paket(pakety[0], 2, true, &mut von).unwrap();
+        assert!(von.is_empty());
+        assert_eq!(s.skryte(), [1, 2]);
+        s.paket(pakety[1], 3, false, &mut von).unwrap();
+        assert_eq!(von.len() + s.skryte().len(), 1);
     }
 
     /// Film s 10 bitmi (H.264 High 10) dekodér nerobí; prehrávač sa to musí dozvedieť hneď.

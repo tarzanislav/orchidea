@@ -11,6 +11,8 @@ Zapísané v `zdroje.json`. Naše dekodéry ich musia prečítať rovnako ako re
 | `stratovy_*.png` | výstup dekodéra libjxl pre `stratovy_*.jxl` (referencia, odchýlka najviac 1) | BSD-3-Clause |
 | `bezstratovy_*.webp` | libwebp 1.6.0 (cez Pillow), bezstratový režim (VP8L), metóda 0, 4 a 6; paleta s 2, 4, 16 a 200 farbami, priehľadnosť, kontajner VP8X s ICC a Exif – vyrába `nastroje/webp_skusobne.py` (vypíše aj CRC-32 výstupu libwebp) | BSD-3-Clause |
 | `stratovy_*.webp` | libwebp 1.6.0 (cez Pillow), stratový režim (VP8), kvalita 10–100, metódy 0–6, priehľadnosť ALPH bez kompresie aj s ňou a s vodorovným filtrom; CRC-32 rovín YUV(A) z dekodéra FFmpeg (rozhodca) – `nastroje/webp_skusobne.py` | BSD-3-Clause |
+| `vp8/film_*.ivf` | libvpx (cez FFmpeg) z umelého obrazca `testsrc2`, verzia VP8 0 a 3; CRC-32 rovín z dekodéra libvpx (rozhodca) | BSD-3-Clause |
+| `vp8/nahodny_*.ivf` | vlastný generátor `nastroje/vp8_rozhodca.py` (náhodné platné hlavičky a údaje), CRC-32 rovín z dekodéra libvpx | vlastné |
 
 ## Regresné vstupy (`regresia/`)
 
