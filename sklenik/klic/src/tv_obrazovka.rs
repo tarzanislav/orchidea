@@ -10882,6 +10882,8 @@ mod skusky {
     fn riadky_prehravaca_s3_do_zaznamu() {
         assert!(riadok_prehravaca_do_zaznamu("FILM subor=s3 sirka=1920"));
         assert!(riadok_prehravaca_do_zaznamu("S3_PRIEBEH udalost=start poloha_ms=1000"));
+        // H504: že film potrebuje vyrovnať hlasitosť, sa do denníka nepíše
+        assert!(!riadok_prehravaca_do_zaznamu(crate::vyrovnanie_filmov::RIADOK_VYKYV));
         assert!(riadok_prehravaca_do_zaznamu("S3_NOVA_ADRESA poloha_ms=60000"));
         assert!(!riadok_prehravaca_do_zaznamu("S3_ADRESA https://s/x?sig=1"));
         assert!(!riadok_prehravaca_do_zaznamu("S3_ULOHA verzia=1 hls=0"));
