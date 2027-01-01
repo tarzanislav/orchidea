@@ -42,6 +42,8 @@ pub mod oznacenia_s3;
 pub mod pocasie;
 /// H505: dvojitý podpis balíkov pre domáce krabičky, server zberača a zberač na PC.
 pub mod podpis_balika;
+/// H508: podpis obrazu karty – zberač po stiahnutí, Zapisovač pred zápisom.
+pub mod podpis_obrazu;
 /// H337: miesto domácnosti (`_poloha.txt`) pre počasie Domova – samostatná cesta zberač → krabička, odtlačok BLAKE3.
 mod pole;
 pub mod poloha;

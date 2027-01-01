@@ -8,6 +8,9 @@
 //! - `--domace-over <priečinok>` skontroluje súbory stiahnuté z vydania na GitHube (`.tar.gz` a `.podpis`) presne tou
 //!   istou funkciou ako server ([`stahovanie::over_archiv`]).
 //!
+//! **H508:** rovnako sa podpisuje obraz karty – `popis-obrazu.txt` v priečinku s balíkmi (artefakt behu CI), podpis je
+//! `popis-obrazu.podpis` vo vydaní `obraz-skusobny`. Pri kontrole vydania sa overí aj veľkosť a SHA-256 zipu.
+//!
 //! Podpis sa vždy hneď overí verejnými kľúčmi zostavenými v programe: iný tajný kľúč = chyba a nič sa nezapíše. Tak sa
 //! ešte pred nasadením zistí, že krabičky podpisy vlastníka prijmú.
 
@@ -15,11 +18,14 @@ use crate::stahovanie::{self, KLIC, Vydanie, ZAVADZANIE, ZBERAC_WINDOWS};
 use crate::{kluce, unix_s};
 use orchidea_kryptografia::dvojpodpis::{TajneKluce, VerejneKluce};
 use sklenik_korene::aktualizacia::{Balik, POPIS};
-use sklenik_korene::podpis_balika;
+use sklenik_korene::{podpis_balika, podpis_obrazu};
 use std::path::Path;
 
 /// Balíky, ktoré server sťahuje z GitHubu a vlastník ich podpisuje.
 const BALIKY: [Vydanie; 3] = [KLIC, ZAVADZANIE, ZBERAC_WINDOWS];
+
+/// Značka vydania obrazu karty, ktorú vlastník podpisuje.
+const OBRAZ: &str = "obraz-skusobny";
 
 pub fn prikaz(prikaz: &str, arg: &[String]) -> Result<(), String> {
     prikaz_s(prikaz, arg, sklenik_korene::kanal::VEREJNY_KLUC, &kluce::SYSTEM)
@@ -91,6 +97,53 @@ fn veta(v: &Vydanie, b: &Balik) -> String {
     format!("{} {} ({} súborov, čas zostavenia {})", v.priecinok, b.verzia, b.subory.len(), b.cas)
 }
 
+/// Podpíše popis obrazu karty v priečinku `baliky` (`None` = nie je tam); vráti podpis a riadok pre človeka.
+fn podpis_popisu_obrazu(
+    tajne: &TajneKluce,
+    commit: &str,
+    baliky: &Path,
+    verejne: &VerejneKluce<'_>,
+) -> Result<Option<(String, String)>, String> {
+    let cesta = baliky.join(podpis_obrazu::VO_VYDANI[0]);
+    if !cesta.is_file() {
+        return Ok(None);
+    }
+    let chyba = |e: String| format!("obraz karty: {e} – nepodpisujem nič");
+    let popis = std::fs::read_to_string(&cesta).map_err(|e| chyba(e.to_string()))?;
+    let o = podpis_obrazu::rozober(&popis).map_err(chyba)?;
+    if o.commit != commit || o.verzia != commit[..7] {
+        return Err(chyba(format!("popis je z commitu {}, nie {}", o.verzia, &commit[..7])));
+    }
+    match sklenik_merania::obrazy::rozober_popis(&popis) {
+        Some(p) if p.cas_s <= unix_s() + 3600 => {}
+        Some(_) => return Err(chyba("čas commitu je v budúcnosti".into())),
+        None => return Err(chyba("popis sa nedá prečítať".into())),
+    }
+    let text = podpis_obrazu::podpisany_text(&popis).map_err(chyba)?;
+    let t = tajne
+        .podpis(podpis_obrazu::KONTEXT, text.as_bytes(), &kluce::nahoda()?)
+        .ok_or("podpis sa nepodaril")?;
+    podpis_obrazu::over(popis.as_bytes(), t.as_bytes(), verejne)
+        .map_err(|e| chyba(format!("podpis nesedí s verejným kľúčom v programe ({e}) – iný tajný kľúč?")))?;
+    Ok(Some((t, format!("podpísané: obraz karty {} ({} B)", o.verzia, o.subor.velkost))))
+}
+
+/// Skontroluje obraz karty z vydania v priečinku `d` ako zberač na PC (`None` = vydanie obraz nemá).
+fn over_obraz(d: &Path, verejne: &VerejneKluce<'_>) -> Result<Option<String>, String> {
+    let [popis, podpis] = podpis_obrazu::VO_VYDANI;
+    let Ok(text) = std::fs::read(d.join(popis)) else { return Ok(None) };
+    let podpis = std::fs::read(d.join(podpis)).map_err(|e| format!("{podpis}: {e}"))?;
+    let o = podpis_obrazu::over(&text, &podpis, verejne).map_err(|e| format!("{popis}: {e}"))?;
+    if o.subor.meno.contains(['/', '\\', ':']) {
+        return Err(format!("{popis}: zlé meno súboru"));
+    }
+    let zip = std::fs::read(d.join(&o.subor.meno)).map_err(|e| format!("{}: {e}", o.subor.meno))?;
+    if zip.len() as u64 != o.subor.velkost || crate::obrazy::sha256_hex(&zip) != o.subor.sha256 {
+        return Err(format!("{} nesedí s popisom", o.subor.meno));
+    }
+    Ok(Some(format!("vydanie je v poriadku, zberač ho prijme: obraz karty {}", o.verzia)))
+}
+
 /// Podpíše balíky commitu `commit` v priečinku `baliky`; vráti riadky pre človeka.
 fn podpis(
     tajne: &TajneKluce,
@@ -131,7 +184,8 @@ fn podpis(
         let b = over_ako_server(&subory, &v, t.as_bytes(), verejne).map_err(chyba)?;
         hotove.push((v, b, t));
     }
-    if hotove.is_empty() {
+    let obraz = podpis_popisu_obrazu(tajne, commit, baliky, verejne)?;
+    if hotove.is_empty() && obraz.is_none() {
         return Err(format!("v {} nie je žiadny balík na podpis", baliky.display()));
     }
     let mut riadky = Vec::new();
@@ -140,6 +194,14 @@ fn podpis(
         std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
         std::fs::write(d.join(v.podpis), t).map_err(|e| format!("{}: {e}", v.podpis))?;
         riadky.push(format!("podpísané: {}", veta(v, b)));
+    }
+    if let Some((t, riadok)) = obraz {
+        let d = von.join(OBRAZ);
+        let subor = d.join(podpis_obrazu::VO_VYDANI[1]);
+        std::fs::create_dir_all(&d)
+            .and_then(|()| std::fs::write(&subor, t))
+            .map_err(|e| format!("{}: {e}", subor.display()))?;
+        riadky.push(riadok);
     }
     if hotove.iter().any(|(v, ..)| *v == KLIC) && !hotove.iter().any(|(v, ..)| *v == ZAVADZANIE) {
         riadky.push("POZOR: balík krabičiek je bez zavádzacích súborov (jadier) – tie ostanú staré".into());
@@ -158,6 +220,7 @@ fn over(d: &Path, verejne: &VerejneKluce<'_>) -> Result<Vec<String>, String> {
         let b = over_ako_server(&subory, &v, &podpis, verejne).map_err(chyba)?;
         riadky.push(format!("vydanie je v poriadku, server ho prijme: {}", veta(&v, &b)));
     }
+    riadky.extend(over_obraz(d, verejne)?);
     if riadky.is_empty() {
         return Err(format!("v {} nie je žiadny balík vydania", d.display()));
     }
@@ -208,6 +271,45 @@ mod skusky {
         // podpisy dvoch balíkov prehodené
         std::fs::copy(vydanie.join(KLIC.podpis), vydanie.join(ZAVADZANIE.podpis)).unwrap();
         assert!(over(&vydanie, &SKUSOBNE_KLUCE).unwrap_err().contains("neplatí"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// H508: obraz karty – podpis popisu z behu CI a kontrola zipu z vydania; cudzí commit a zmenený zip nie.
+    #[test]
+    fn h508_podpis_obrazu_karty() {
+        let d = docasny("domace-obraz");
+        let (baliky, von) = (d.join("baliky"), d.join("von"));
+        std::fs::create_dir_all(&baliky).unwrap();
+        let tajne = TajneKluce::z_nahody(&SKUSOBNE_SEMENO);
+        let zip = b"PK obraz";
+        let popis = |commit: &str, cas: &str| {
+            format!(
+                "druh=A-OFICIALNY-S3\nkanal=skusobny\nverzia={}\ncommit={commit}\ncas_commitu={cas}\n\
+                 subor=sklenik-rpi.zip {} sha256:{}\nobraz=obraz/sklenik-rpi.img 9 sha256:{}\n",
+                &commit[..7],
+                zip.len(),
+                crate::obrazy::sha256_hex(zip),
+                "0".repeat(64)
+            )
+        };
+        let daj = |t: &str| std::fs::write(baliky.join("popis-obrazu.txt"), t).unwrap();
+        let podpis = || podpis(&tajne, COMMIT, &baliky, &von, &SKUSOBNE_KLUCE);
+        daj(&popis(&COMMIT.replace("abc", "abd"), "2026-12-16T06:00:00Z"));
+        assert!(podpis().unwrap_err().contains("nie abc1234"));
+        daj(&popis(COMMIT, "2126-12-16T06:00:00Z"));
+        assert!(podpis().unwrap_err().contains("v budúcnosti"));
+        assert!(!von.exists());
+        let t = popis(COMMIT, "2026-12-16T06:00:00Z");
+        daj(&t);
+        assert_eq!(podpis().unwrap().len(), 1);
+        let vydanie = von.join(OBRAZ);
+        std::fs::write(vydanie.join("popis-obrazu.txt"), &t).unwrap();
+        std::fs::write(vydanie.join("sklenik-rpi.zip"), b"PK obrax").unwrap();
+        assert!(over(&vydanie, &SKUSOBNE_KLUCE).unwrap_err().contains("nesedí s popisom"));
+        std::fs::write(vydanie.join("sklenik-rpi.zip"), zip).unwrap();
+        assert_eq!(over(&vydanie, &SKUSOBNE_KLUCE).unwrap().len(), 1);
+        std::fs::remove_file(vydanie.join("popis-obrazu.podpis")).unwrap();
+        assert!(over(&vydanie, &SKUSOBNE_KLUCE).is_err(), "bez podpisu");
         let _ = std::fs::remove_dir_all(&d);
     }
 

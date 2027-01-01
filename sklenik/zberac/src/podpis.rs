@@ -18,9 +18,14 @@ use std::sync::Mutex;
 /// Balík `b` s platným podpisom sa prijal – podpis je odteraz povinný a starší balík už neplatí. Chyba zápisu prijatie
 /// nezastaví (zapíše sa pri ďalšom balíku).
 pub fn prijmi(akt: &Path, b: &Balik) {
+    prijmi_cas(akt, &b.druh, &b.arch, b.cas);
+}
+
+/// [`prijmi`] pre obraz karty (H508).
+pub fn prijmi_cas(akt: &Path, druh: &str, arch: &str, cas: u64) {
     let mut s = Stav::citaj(akt);
-    s.prijmi(b);
-    let _ = s.zapis(akt);
+    s.prijmi_cas(druh, arch, cas);
+    let _ = std::fs::create_dir_all(akt).and_then(|()| s.zapis(akt));
 }
 
 /// Riadok o stave podpisov do denníka – po štarte a potom len pri zmene.

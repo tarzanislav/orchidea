@@ -111,9 +111,14 @@ impl Stav {
 
     /// Balík `b` **s platným podpisom** sa prijal: podpis je odteraz povinný a čas nikdy neklesne.
     pub fn prijmi(&mut self, b: &Balik) {
+        self.prijmi_cas(&b.druh, &b.arch, b.cas);
+    }
+
+    /// [`Stav::prijmi`] pre podpísanú vec, ktorá nie je balík (obraz karty, H508).
+    pub fn prijmi_cas(&mut self, druh: &str, arch: &str, cas: u64) {
         self.povinny = true;
-        let cas = self.casy.entry(format!("{}-{}", b.druh, b.arch)).or_default();
-        *cas = b.cas.max(*cas);
+        let c = self.casy.entry(format!("{druh}-{arch}")).or_default();
+        *c = cas.max(*c);
     }
 
     fn riadky(&self) -> String {
