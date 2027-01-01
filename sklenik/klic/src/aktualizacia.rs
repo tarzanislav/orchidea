@@ -505,6 +505,29 @@ fn pripoj(n: &zaznam::Nosic) -> Result<(), String> {
     pripoj_s(n, 0)
 }
 
+/// **H510:** odstupy ďalších pokusov o odpojenie [`BOD`] (ms).
+const ODPOJENIE_ZNOVA_MS: [u64; 4] = [20, 50, 100, 200];
+
+/// **H510:** odpojí bod cez `bezne`; keď je na chvíľu obsadený (proces, ktorý sa práve spúšťa, drží kópiu otvoreného
+/// súboru), skúsi to znova a nakoniec `lenivo` – bod sa uvoľní hneď. Inak by oddiel ostal na bode pripojený a každé
+/// ďalšie pripojenie by do reštartu zlyhalo (`EBUSY`). Vráti chybu, pre ktorú sa odpájalo lenivo.
+fn odpoj_z(
+    bezne: &mut dyn FnMut() -> std::io::Result<()>,
+    lenivo: &mut dyn FnMut() -> std::io::Result<()>,
+    cakaj: &mut dyn FnMut(Duration),
+) -> Option<std::io::Error> {
+    for ms in ODPOJENIE_ZNOVA_MS {
+        match bezne() {
+            Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => cakaj(Duration::from_millis(ms)),
+            // odpojené, alebo nebolo čo odpojiť
+            _ => return None,
+        }
+    }
+    let e = bezne().err().filter(|e| e.kind() == std::io::ErrorKind::ResourceBusy)?;
+    let _ = lenivo();
+    Some(e)
+}
+
 /// Má nosič priečinok aktualizácie? Pozrie sa len na čítanie – na cudzí oddiel (napr. vnútorná pamäť TV
 /// krabičky) sa nič nezapíše.
 fn ma_aktualizaciu(n: &zaznam::Nosic) -> bool {
@@ -522,7 +545,11 @@ fn ma_subor(n: &zaznam::Nosic, cesta: &Path) -> bool {
 }
 
 fn odpoj() {
-    let _ = sys::odpoj(BOD);
+    let obsadeny =
+        odpoj_z(&mut || sys::odpoj(BOD), &mut || sys::odpoj_s(BOD, true), &mut |d| std::thread::sleep(d));
+    if let Some(e) = obsadeny {
+        hlas(&format!("aktualizácia (H510): bod karty ostal obsadený ({e}) – odpojený lenivo"));
+    }
     sys::zapis_vyrovnavacie();
 }
 
@@ -1142,19 +1169,58 @@ fn skus_potvrdit() {
     {
         return;
     }
-    let _ = std::thread::Builder::new().name("potvrdenie".into()).spawn(move || match potvrd(&verzia) {
-        Ok(()) => {
-            oznam_potvrdenie(&verzia);
-            let udaje = crate::posledna_sanca::zamkni(&ZDRAVIE_UDAJE).clone();
-            let zdravie = if udaje.is_empty() { String::new() } else { format!("; zdravá: {udaje}") };
-            let preco = if bez_zberaca { "bez zberača (H350, H487)" } else { "zberač odpovedá" };
-            hlas(&format!("aktualizácia (R264): verzia {verzia} potvrdená – {preco}{zdravie}"));
+    let _ =
+        std::thread::Builder::new().name("potvrdenie".into()).spawn(move || match potvrd_vytrvalo(&verzia) {
+            Ok(()) => {
+                oznam_potvrdenie(&verzia);
+                let udaje = crate::posledna_sanca::zamkni(&ZDRAVIE_UDAJE).clone();
+                let zdravie = if udaje.is_empty() { String::new() } else { format!("; zdravá: {udaje}") };
+                let preco = if bez_zberaca { "bez zberača (H350, H487)" } else { "zberač odpovedá" };
+                hlas(&format!("aktualizácia (R264): verzia {verzia} potvrdená – {preco}{zdravie}"));
+                crate::zber::hlasenie(&format!(
+                    "aktualizácia {verzia} potvrdená (beží, zberač odpovedá{zdravie})"
+                ));
+            }
+            Err(e) => {
+                hlas(&format!("aktualizácia (R264): potvrdenie verzie {verzia} sa nedá zapísať – {e}"));
+                crate::zber::hlasenie(&format!(
+                    "aktualizácia {verzia}: potvrdenie sa nedá zapísať na kartu – {e} (H510)"
+                ));
+            }
+        });
+}
+
+/// **H510:** odstupy ďalších pokusov o zápis potvrdenia (s); posledný sa opakuje.
+const POTVRDENIE_ZNOVA_S: [u64; 5] = [2, 10, 30, 60, 300];
+/// **H510:** najviac pokusov o zápis potvrdenia (≈ 1 h).
+const POTVRDENIE_POKUSOV: usize = 16;
+
+/// **H510 (05 RPi 400, 1. 1. 2027):** [`potvrd`] s opakovaním. Jediný neúspešný zápis doteraz znamenal, že sa verzia
+/// do reštartu nepotvrdí a nikto sa to nedozvie – prvý neúspech ide zberaču.
+fn potvrd_vytrvalo(verzia: &str) -> Result<(), String> {
+    opakuj_potvrdenie(&mut || potvrd(verzia), &mut |n, e| {
+        if n == 0 {
             crate::zber::hlasenie(&format!(
-                "aktualizácia {verzia} potvrdená (beží, zberač odpovedá{zdravie})"
+                "aktualizácia {verzia}: zápis potvrdenia na kartu sa nepodaril ({e}) – skúša sa znova (H510)"
             ));
         }
-        Err(e) => hlas(&format!("aktualizácia (R264): potvrdenie verzie {verzia} sa nedá zapísať – {e}")),
-    });
+        hlas(&format!("aktualizácia (H510): zápis potvrdenia, pokus {} – {e}", n + 1));
+        std::thread::sleep(Duration::from_secs(POTVRDENIE_ZNOVA_S[n.min(POTVRDENIE_ZNOVA_S.len() - 1)]));
+    })
+}
+
+/// Jadro [`potvrd_vytrvalo`]: `po_chybe` dostane poradie neúspešného pokusu a dôvod a počká.
+fn opakuj_potvrdenie(
+    potvrd: &mut dyn FnMut() -> Result<(), String>,
+    po_chybe: &mut dyn FnMut(usize, &str),
+) -> Result<(), String> {
+    for n in 0..POTVRDENIE_POKUSOV - 1 {
+        match potvrd() {
+            Ok(()) => return Ok(()),
+            Err(e) => po_chybe(n, &e),
+        }
+    }
+    potvrd()
 }
 
 /// **H487:** krabičku reštartuje človek (Reštartovať alebo Nainštalovať teraz) a verzia sa ešte overuje – overenie sa
@@ -2896,6 +2962,59 @@ mod skusky {
         // v skúškach (KLÍČ z karty) sa nič nečíta a Domov sa nevyžaduje
         nacitaj_stav_pred();
         assert!(!domov_bezal_pred());
+    }
+
+    /// **H510:** obsadený bod karty sa vždy uvoľní a neúspešný zápis potvrdenia sa zopakuje.
+    #[test]
+    fn h510_bod_karty_a_potvrdenie_znova() {
+        let busy = || std::io::Error::from(std::io::ErrorKind::ResourceBusy);
+        let skus = |zlych: usize| {
+            let (mut n, mut lenivo, mut cakani) = (0, 0, 0);
+            let e = odpoj_z(
+                &mut || {
+                    n += 1;
+                    if n <= zlych { Err(busy()) } else { Ok(()) }
+                },
+                &mut || {
+                    lenivo += 1;
+                    Ok(())
+                },
+                &mut |_| cakani += 1,
+            );
+            (e.is_some(), n, lenivo, cakani)
+        };
+        assert_eq!(skus(0), (false, 1, 0, 0));
+        assert_eq!(skus(2), (false, 3, 0, 2));
+        assert_eq!(skus(99), (true, 5, 1, 4));
+        let mut lenivo = 0;
+        let e = odpoj_z(
+            &mut || Err(std::io::ErrorKind::InvalidInput.into()),
+            &mut || {
+                lenivo += 1;
+                Ok(())
+            },
+            &mut |_| panic!("nepripojený bod nečaká"),
+        );
+        assert!(e.is_none() && lenivo == 0);
+
+        let (mut pokusov, mut chyb) = (0, Vec::new());
+        let r = opakuj_potvrdenie(
+            &mut || {
+                pokusov += 1;
+                if pokusov < 3 { Err("Resource busy".into()) } else { Ok(()) }
+            },
+            &mut |n, _| chyb.push(n),
+        );
+        assert_eq!((r, pokusov, chyb), (Ok(()), 3, vec![0, 1]));
+        let mut pokusov = 0;
+        let r = opakuj_potvrdenie(
+            &mut || {
+                pokusov += 1;
+                Err("karta".into())
+            },
+            &mut |_, _| {},
+        );
+        assert!(r.is_err() && pokusov == POTVRDENIE_POKUSOV);
     }
 
     /// **H350, H487:** potvrdenie bez zberača – hneď po posudku „zdravá“; bez posudku po 15 min behu skúšky; so
