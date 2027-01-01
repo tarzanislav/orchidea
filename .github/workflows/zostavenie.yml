@@ -1695,7 +1695,9 @@ jobs:
         run: rustup toolchain install && rustup show
       - name: Rozhodcovia (libpng, libjpeg-turbo, libtiff, libjxl, OpenEXR cez imagecodecs; Pillow; ExifTool; jpegtran)
         run: |
-          python3 -m pip install --user --break-system-packages numpy Pillow imagecodecs tifffile OpenEXR
+          # verzie rozhodcu pevné: imagecodecs 2027.1.1 (1. 1. 2027) vracia pri JPEG XL aj kanály navyše (CMYK, priama
+          # farba) a porovnanie tvaru zlyhá; posledná zelená dvojica
+          python3 -m pip install --user --break-system-packages numpy Pillow imagecodecs==2026.11.11 tifffile==2026.12.12 OpenEXR
           sh nastroje/balicky.sh libimage-exiftool-perl libjpeg-turbo-progs
       - name: Zostavenie
         run: cargo build --locked --release -p orchidea-formaty --example formaty
