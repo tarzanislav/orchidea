@@ -116,7 +116,7 @@ mod procesy {
             verzia: Verzia { cas, commit: "aaaaaaa" },
             kluce: &SKUSOBNE_KLUCE,
             zdroj: Box::new(ZPriecinka(d.join("vydania"))),
-            ticho: Box::new(|| true),
+            ticho: Box::new(|_| true),
             udalost: Box::new(|_| {}),
             casy: Casy { po_spusteni: Duration::ZERO, ..Casy::default() },
         });
@@ -171,7 +171,7 @@ mod procesy {
             fs::write(dom.exe().with_file_name(ODINSTALATOR), "u").unwrap();
             fs::write(dom.0.join("STAHOVAC/nastavenia.txt"), "moje").unwrap();
             let data = verzia(2000);
-            let v = Vydanie::nove("abc1234", 2000, 0, &data).unwrap();
+            let v = Vydanie::nove(false, "abc1234", 2000, 0, &data).unwrap();
             let t = TajneKluce::z_nahody(&SKUSOBNE_SEMENO);
             let vydania = dom.0.join("vydania");
             // spustiteľný súbor (Linux), inak ako stiahnutý

@@ -1,7 +1,8 @@
 name: ORCHIDEA pre Windows – rýchle zostavenie
 
 # Program pre vlastníka do pár minút (celé „Zostavenie a skúšky“ trvá vyše hodiny). Púšťa sa len na pracovných vetvách
-# aplikácie; vydanie ide ďalej z úplného zostavenia.
+# aplikácie. Z tohto behu sa aj vydáva: PODPISAT-WINDOWS.bat u vlastníka vezme inštalátor z úspešného behu presne zadaného
+# commitu (preto musí byť na niektorej z vetiev nižšie), podpíše ho a nahrá. CI samo nič nevydáva a kľúče nemá.
 on:
   push:
     branches:
@@ -150,6 +151,8 @@ jobs:
       - name: V ostrom programe nie sú skúšobné kľúče
         shell: pwsh
         run: |
+          # v inštalátore sa dá hľadať len preto, že je bez kompresie ("compression": "none" v tauri.conf.json); druhý text
+          # overuje, že to stále platí
           foreach ($f in @('pc/okno/target/release/ORCHIDEA.exe') + (Get-ChildItem pc/okno/target/release/bundle/nsis/*-setup.exe).FullName) {
             $t = [IO.File]::ReadAllText((Resolve-Path $f), [Text.Encoding]::GetEncoding(28591))
             if ($t.Contains('ORCHIDEA_SKUSOBNA_ZOSTAVA_NEVYDAVAT')) { throw "$f je skúšobná zostava" }

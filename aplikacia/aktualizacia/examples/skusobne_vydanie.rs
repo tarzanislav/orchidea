@@ -21,7 +21,7 @@ fn main() -> Result<(), String> {
     if !data.windows(znak.len()).any(|w| w == znak) {
         return Err("inštalátor nie je zo skúšobnej zostavy".into());
     }
-    let v = Vydanie::nove(verzia, cas.parse().map_err(|_| "zlý čas")?, 0, &data)?;
+    let v = Vydanie::nove(false, verzia, cas.parse().map_err(|_| "zlý čas")?, 0, &data)?;
     let stav = podpis(&TajneKluce::z_nahody(&SKUSOBNE_SEMENO), &v, &[7; 16]).ok_or("podpis zlyhal")?;
     let mena = [(instalator(verzia), data), (SUBOR.to_string(), stav.into_bytes())];
     let l =

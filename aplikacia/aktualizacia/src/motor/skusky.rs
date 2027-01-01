@@ -17,13 +17,19 @@ fn data() -> Vec<u8> {
 }
 
 fn podpisane(cas: u64) -> Vec<u8> {
-    static P: Mutex<Option<HashMap<u64, Vec<u8>>>> = Mutex::new(None);
+    podpisane_pre(false, cas)
+}
+
+fn podpisane_pre(skuska: bool, cas: u64) -> Vec<u8> {
+    type Podpisane = HashMap<(bool, u64), Vec<u8>>;
+    static P: Mutex<Option<Podpisane>> = Mutex::new(None);
     let mut p = P.lock().unwrap();
     p.get_or_insert_default()
-        .entry(cas)
+        .entry((skuska, cas))
         .or_insert_with(|| {
             let t = TajneKluce::z_nahody(&SKUSOBNE_SEMENO);
-            vydanie::podpis(&t, &nove_vydanie(cas, &data()), &[1; 16]).unwrap().into_bytes()
+            let v = Vydanie { skuska, ..nove_vydanie(cas, &data()) };
+            vydanie::podpis(&t, &v, &[1; 16]).unwrap().into_bytes()
         })
         .clone()
 }
@@ -97,7 +103,7 @@ impl Dom {
             verzia: Verzia { cas: 1000, commit: "aaaaaaa" },
             kluce: &SKUSOBNE_KLUCE,
             zdroj: Box::new(Siet(self.server.clone())),
-            ticho: Box::new(move || t.load(Ordering::Relaxed)),
+            ticho: Box::new(move |_| t.load(Ordering::Relaxed)),
             udalost: Box::new(|_| {}),
             casy: Casy {
                 po_spusteni: Duration::from_secs(3600),
@@ -143,7 +149,7 @@ fn skontroluj(m: &Motor) -> String {
     while pocet() == Stav::Necinne && od.elapsed() < Duration::from_millis(400) {
         std::thread::sleep(Duration::from_millis(1));
     }
-    cakaj(|| !matches!(pocet(), Stav::Kontroluje | Stav::Caka | Stav::Stahuje(_)));
+    cakaj(|| !matches!(pocet(), Stav::Kontroluje | Stav::Caka(_) | Stav::Stahuje(_)));
     stav(m)
 }
 
@@ -274,6 +280,81 @@ fn bez_instalatora_len_povie() {
     assert!(!d.koren.join(crate::zaznam::SUBOR).exists(), "záznam nainštalovaného programu sa nemení");
 }
 
+/// Po troch dňoch čakania sa to povie a pamätá sa to aj cez zavretie programu.
+#[test]
+fn caka_uz_dlho() {
+    let d = Dom::novy(true);
+    fs::create_dir_all(&d.koren).unwrap();
+    d.ticho.store(false, Ordering::Relaxed);
+    Zaznam { caka_od: crate::teraz() - DLHO + 2, ..Zaznam::default() }.uloz(&d.koren).unwrap();
+    let m = d.motor();
+    povedz(&m, r#"{"urob":"skontroluj"}"#).unwrap();
+    cakaj(|| stav(&m) == "caka");
+    cakaj(|| povedz(&m, "{}").unwrap().contains(r#""dlho":true"#));
+    assert!(povedz(&m, "{}").unwrap().contains("niekoľko dní"));
+    d.ticho.store(true, Ordering::Relaxed);
+    cakaj(|| stav(&m) == "pripravene");
+    assert_eq!(d.zaznam().caka_od, 0);
+}
+
+/// Skúšobné vydanie na stabilnom kanáli neplatí a vyššie číslo skúšobnej verzie stabilnú neblokuje.
+#[test]
+fn skusobne_a_stabilne() {
+    let d = Dom::novy(true);
+    let m = d.motor();
+    *d.server.stav.lock().unwrap() = Some(podpisane_pre(true, 3000));
+    assert_eq!(skontroluj(&m), "chyba");
+    assert_eq!((d.zaznam().najvyssi, d.zaznam().najvyssi_skuska), (0, 0));
+    m.s.zmen(|v| v.zaznam.skuska = true);
+    assert_eq!(skontroluj(&m), "pripravene");
+    assert_eq!((d.zaznam().ciel, d.zaznam().najvyssi_skuska), (3000, 3000));
+    // späť na stabilné: pripravená skúšobná sa zahodí a ponúkne sa stabilná
+    *d.server.stav.lock().unwrap() = Some(podpisane(2000));
+    m.s.zmen(|v| v.zaznam.skuska = false);
+    assert_eq!(skontroluj(&m), "pripravene");
+    assert_eq!((d.zaznam().ciel, d.zaznam().najvyssi), (2000, 2000));
+}
+
+/// Verzia, ktorú sa nedarilo nainštalovať, sa sama pár dní neskúša; človek smie.
+#[test]
+fn odlozena_verzia() {
+    let d = Dom::novy(true);
+    fs::create_dir_all(&d.koren).unwrap();
+    Zaznam { odklad: Some((2000, crate::teraz() + 1000)), ..Zaznam::default() }.uloz(&d.koren).unwrap();
+    let m = d.motor();
+    assert!(m.s.skontroluj(false).is_ok());
+    assert_eq!((stav(&m).as_str(), d.server.ziadosti.lock().unwrap().len()), ("chyba", 1));
+    assert_eq!(skontroluj(&m), "pripravene");
+    assert_eq!(d.zaznam().odklad, None);
+    // odklad vypršal
+    let d = Dom::novy(true);
+    fs::create_dir_all(&d.koren).unwrap();
+    Zaznam { odklad: Some((2000, 1)), ..Zaznam::default() }.uloz(&d.koren).unwrap();
+    let m = d.motor();
+    assert!(m.s.skontroluj(false).is_ok());
+    assert_eq!(stav(&m), "pripravene");
+}
+
+/// Kým strážca čaká na koniec programu, vlákno spí; keď to strážca vzdá, program pokračuje.
+#[test]
+#[cfg(target_os = "linux")]
+fn strazca_to_vzdal() {
+    let d = Dom::novy(true);
+    let m = d.motor();
+    assert_eq!(skontroluj(&m), "pripravene");
+    // „program“, ktorý sa ohlási ako strážca a o chvíľu skončí
+    fs::write(&d.exe, "#!/bin/sh\necho pripraveny\nsleep 1\n").unwrap();
+    let mut prava = fs::metadata(&d.exe).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut prava, 0o755);
+    fs::set_permissions(&d.exe, prava).unwrap();
+    assert_eq!(povedz(&m, r#"{"urob":"nainstaluj"}"#).unwrap(), "zavri");
+    assert_eq!(stav(&m), "instaluje");
+    assert!(m.s.skontroluj(false).is_err(), "kontrola počas inštalácie nesmie ísť hneď znova");
+    cakaj(|| stav(&m) == "pripravene");
+    assert!(povedz(&m, "{}").unwrap().contains(r#""druh":"nepodarilo""#));
+    assert_eq!(d.zaznam().faza, Faza::Pripravene);
+}
+
 #[test]
 fn vypinac_a_kanal() {
     let d = Dom::novy(true);
@@ -283,7 +364,10 @@ fn vypinac_a_kanal() {
     assert!(d.server.ziadosti.lock().unwrap().is_empty());
     povedz(&m, r#"{"urob":"skusobne","ano":true}"#).unwrap();
     cakaj(|| stav(&m) == "pripravene");
-    assert!(d.server.ziadosti.lock().unwrap()[0].starts_with("windows-skuska/"));
+    assert!(
+        d.server.ziadosti.lock().unwrap()[0].starts_with("windows-skuska/"),
+        "stabilné vydanie platí aj tu"
+    );
     assert!(d.zaznam().skuska);
     // vypnuté: pri zavretí sa nič nespustí
     m.pri_zavreti();

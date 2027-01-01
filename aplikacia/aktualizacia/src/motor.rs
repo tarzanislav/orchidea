@@ -24,9 +24,15 @@ const DEN: u64 = 24 * 3600;
 const RYCHLOST: u64 = 4 << 20;
 const KUS: usize = 128 << 10;
 
+/// Po takom dlhom čakaní na ticho sa to človeku povie (sekundy).
+const DLHO: u64 = 3 * DEN;
+/// Medzi dvoma samočinnými kontrolami vždy aspoň toľko, nech sa stane čokoľvek.
+const ODSTUP: Duration = Duration::from_secs(600);
+
 const NEPODPISANE: &str = "Nová verzia nemá platný podpis, preto som ju nepoužil.";
 const ZABLOKOVANE: &str =
     "Aktualizáciu zastavil antivírus alebo Windows. Ostáva doterajšia verzia, všetko funguje ďalej.";
+const ODLOZENA: &str = "Novú verziu sa nepodarilo nainštalovať. O pár dní to skúsim znova sám.";
 const PLNY_DISK: &str = "Na disku nie je miesto na novú verziu.";
 
 /// Časy, ktoré si skúšky skrátia.
@@ -45,6 +51,15 @@ impl Default for Casy {
     }
 }
 
+/// Načo má byť ticho.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Naco {
+    /// stiahnuť novú verziu: nesmie spomaliť to, čo hrá alebo sa sťahuje
+    Stahovat,
+    /// zavrieť program: nesmie sa stratiť nič, k čomu sa človek chce vrátiť
+    Zavriet,
+}
+
 /// Čo motor dostane od okna.
 pub struct Nastavenie {
     pub koren: PathBuf,
@@ -53,8 +68,8 @@ pub struct Nastavenie {
     pub verzia: Verzia,
     pub kluce: &'static VerejneKluce<'static>,
     pub zdroj: Box<dyn Zdroj>,
-    /// Nič sa neprehráva ani nesťahuje? Nesmie dlho trvať.
-    pub ticho: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Je ticho? Nesmie dlho trvať.
+    pub ticho: Box<dyn Fn(Naco) -> bool + Send + Sync>,
     /// udalosť pre stránku (JSON)
     pub udalost: Box<dyn Fn(String) + Send + Sync>,
     pub casy: Casy,
@@ -71,8 +86,8 @@ impl std::fmt::Debug for Nastavenie {
 enum Stav {
     Necinne,
     Kontroluje,
-    /// stiahne sa, keď sa dohrá alebo dosťahuje
-    Caka,
+    /// stiahne sa, keď sa dohrá alebo dosťahuje; `true` = čaká už niekoľko dní
+    Caka(bool),
     Stahuje(u8),
     Pripravene,
     Instaluje,
@@ -183,9 +198,15 @@ impl Spolocne {
             }
             Stav::Necinne => ("najnovsia", "Máš najnovšiu verziu.".into(), None),
             Stav::Kontroluje => ("kontroluje", "Pozerám, či je nová verzia…".into(), None),
-            Stav::Caka => {
+            Stav::Caka(false) => {
                 ("caka", "Je nová verzia. Stiahnem ju, keď sa dohrá a dosťahuje.".to_string(), None)
             }
+            Stav::Caka(true) => (
+                "caka",
+                "Nová verzia čaká už niekoľko dní. Nechaj ORCHIDEU chvíľu otvorenú bez prehrávania a sťahovania."
+                    .into(),
+                None,
+            ),
             Stav::Stahuje(p) => ("stahuje", "Sťahujem novú verziu…".into(), Some(*p)),
             Stav::Pripravene if z.zapnute => {
                 ("pripravene", "Nová verzia je pripravená. Nainštaluje sa, keď program zavrieš.".into(), None)
@@ -200,6 +221,9 @@ impl Spolocne {
                 Vysledok::Aktualizovane => "ORCHIDEA je aktualizovaná.",
                 Vysledok::Vratene => "Nová verzia nenabehla, vrátil som predošlú. Nastavenia ostali.",
                 Vysledok::VrateneClovekom => "Vrátil som predošlú verziu. Táto nová sa už neponúkne.",
+                Vysledok::Nevratene => {
+                    "Nová verzia nenabehla a predošlú sa nepodarilo vrátiť. Skúsim to pri ďalšom spustení."
+                }
                 Vysledok::Nepodarilo => "Novú verziu sa nepodarilo nainštalovať. Ostáva doterajšia.",
                 Vysledok::Zablokovane => ZABLOKOVANE,
             };
@@ -213,6 +237,7 @@ impl Spolocne {
                 ("skusobne", z.skuska.into()),
                 ("cas", cas(self.n.verzia.cas)),
                 ("commit", self.n.verzia.commit.into()),
+                ("dlho", matches!(v.stav, Stav::Caka(true)).into()),
                 ("nova_cas", v.nova.map_or(Json::Null, cas)),
                 ("pokrok", pokrok.map_or(Json::Null, |p| u64::from(p).into())),
                 ("kontrola_cas", cas(z.kontrola)),
@@ -262,7 +287,8 @@ impl Spolocne {
     }
 
     fn program<'a>(&self, z: &'a Zaznam) -> Program<'a> {
-        Program { cas: self.n.verzia.cas, najvyssi: z.najvyssi, zlyhane: &z.zlyhane }
+        let najvyssi = z.najvyssi_pre_kanal();
+        Program { cas: self.n.verzia.cas, skuska: z.skuska, najvyssi, zlyhane: &z.zlyhane }
     }
 
     /// Stiahnuté vydanie, ktoré čaká na inštaláciu (súbor ešte raz overí strážca).
@@ -282,7 +308,7 @@ impl Spolocne {
     fn skontroluj(&self, rucne: bool) -> Result<(), ()> {
         let pred = self.v().stav.clone();
         if pred == Stav::Instaluje {
-            return Ok(());
+            return Err(());
         }
         self.stav(Stav::Kontroluje);
         let znacka = vydanie::znacka(self.v().zaznam.skuska);
@@ -304,7 +330,7 @@ impl Spolocne {
             None | Some(Posudok::Nic(_)) => {
                 self.sklad.zahod();
                 self.zmen(|v| {
-                    v.zaznam.kontrola = crate::teraz();
+                    (v.zaznam.kontrola, v.zaznam.caka_od) = (crate::teraz(), 0);
                     if v.zaznam.faza == Faza::Pripravene {
                         v.zaznam.ukonci_fazu();
                     }
@@ -317,6 +343,7 @@ impl Spolocne {
                 Err(())
             }
             Some(Posudok::Rucne(n)) => {
+                self.sklad.zahod();
                 self.prijmi(&n, Stav::Rucne);
                 Ok(())
             }
@@ -326,7 +353,13 @@ impl Spolocne {
             }
             Some(Posudok::Nova(n)) => {
                 let hotova = self.pripravena(&self.v().zaznam).is_some_and(|p| p == n);
-                self.prijmi(&n, if hotova { Stav::Pripravene } else { Stav::Caka });
+                let odlozena =
+                    self.v().zaznam.odklad.is_some_and(|(c, dokedy)| c == n.cas && crate::teraz() < dokedy);
+                if odlozena && !rucne && !hotova {
+                    self.prijmi(&n, Stav::Chyba(ODLOZENA.into()));
+                    return Ok(());
+                }
+                self.prijmi(&n, if hotova { Stav::Pripravene } else { Stav::Caka(false) });
                 if hotova || !(rucne || self.v().zaznam.zapnute) {
                     return Ok(());
                 }
@@ -338,7 +371,7 @@ impl Spolocne {
     fn prijmi(&self, n: &Vydanie, stav: Stav) {
         self.zmen(|v| {
             v.zaznam.kontrola = crate::teraz();
-            v.zaznam.najvyssi = v.zaznam.najvyssi.max(n.cas);
+            v.zaznam.prijmi(n.skuska, n.cas);
             (v.stav, v.nova) = (stav, Some(n.cas));
         });
     }
@@ -356,9 +389,14 @@ impl Spolocne {
         if crate::win::volne_miesto(&self.sklad.koren).is_some_and(|m| m < n.velkost.saturating_mul(4)) {
             return Err(PLNY_DISK.into());
         }
+        let od = Instant::now();
         while !self.cast(n)? {
-            self.stav(Stav::Caka);
-            while !(self.n.ticho)() {
+            while !(self.n.ticho)(Naco::Stahovat) {
+                self.cakam();
+                // medzitým mohla vyjsť ďalšia verzia, raz za deň sa treba pozrieť znova
+                if od.elapsed() > Duration::from_secs(DEN) {
+                    return Ok(());
+                }
                 std::thread::sleep(self.n.casy.ticho);
             }
         }
@@ -373,16 +411,28 @@ impl Spolocne {
         self.sklad.prijmi_stiahnute().map_err(disk)?;
         self.zmen(|v| {
             (v.zaznam.faza, v.zaznam.ciel) = (Faza::Pripravene, n.cas);
-            (v.zaznam.pokusy, v.zaznam.starty) = (0, 0);
+            (v.zaznam.pokusy, v.zaznam.starty, v.zaznam.caka_od) = (0, 0, 0);
+            v.zaznam.odklad = None;
             v.stav = Stav::Pripravene;
         });
         Ok(())
     }
 
+    /// Nová verzia čaká na ticho; pamätá si odkedy, aj cez zavretie programu.
+    fn cakam(&self) {
+        self.zmen(|v| {
+            let teraz = crate::teraz();
+            if v.zaznam.caka_od == 0 || v.zaznam.caka_od > teraz {
+                v.zaznam.caka_od = teraz;
+            }
+            v.stav = Stav::Caka(teraz - v.zaznam.caka_od >= DLHO);
+        });
+    }
+
     /// Sťahuje, kým je ticho. `true` = súbor je celý.
     fn cast(&self, n: &Vydanie) -> Result<bool, String> {
         const PRERUSENE: &str = "Sťahovanie novej verzie sa prerušilo. Neskôr bude pokračovať.";
-        if !(self.n.ticho)() {
+        if !(self.n.ticho)(Naco::Stahovat) {
             return Ok(false);
         }
         let mut f = std::fs::OpenOptions::new()
@@ -406,7 +456,7 @@ impl Spolocne {
         let (mut kus, od, zaciatok) = (vec![0u8; KUS], Instant::now(), je);
         while je < n.velkost {
             self.stav(Stav::Stahuje((je * 100 / n.velkost) as u8));
-            if !(self.n.ticho)() {
+            if !(self.n.ticho)(Naco::Stahovat) {
                 return Ok(false);
             }
             let k = match telo.read(&mut kus) {
@@ -425,7 +475,7 @@ impl Spolocne {
     // ---- inštalácia ----
 
     /// Urobí kópiu programu a spustí ju ako strážcu.
-    fn spusti_strazcu(&self, ako: Ako) -> Result<(), Nespusteny> {
+    fn spusti_strazcu(self: &Arc<Self>, ako: Ako) -> Result<(), Nespusteny> {
         let chyba = |_| Nespusteny::Zablokovany;
         let mut z = self.v().zaznam.clone();
         if matches!(ako, Ako::Vrat | Ako::VratSam) {
@@ -438,14 +488,32 @@ impl Spolocne {
         let v = strazca::spusti_strazcu(&self.kopia(), ako);
         let mut vnutro = self.v();
         match v {
-            Ok(()) => vnutro.odovzdane = true,
+            Ok(strazca) => {
+                vnutro.odovzdane = true;
+                drop(vnutro);
+                let s = self.clone();
+                std::thread::spawn(move || s.ked_to_vzda(strazca));
+                return Ok(());
+            }
             // späť, čo bolo; kópia ostáva, ak ju antivírus nechal
             Err(_) if matches!(ako, Ako::Vrat | Ako::VratSam) => {
                 let _ = vnutro.zaznam.uloz(&self.sklad.koren);
             }
             Err(_) => vnutro.zaznam = z,
         }
-        v
+        v.map(drop)
+    }
+
+    /// Strážca skončil, a tento program ešte beží: nezavrel sa včas a nič sa nenainštalovalo.
+    fn ked_to_vzda(&self, mut strazca: std::process::Child) {
+        let _ = strazca.wait();
+        self.zmen(|v| {
+            v.odovzdane = false;
+            v.zaznam.vysledok = Some(Vysledok::Nepodarilo);
+            v.stav = if self.pripravena(&v.zaznam).is_some() { Stav::Pripravene } else { Stav::Necinne };
+            // strážcovi sa záznam mohol upraviť, platí zasa náš
+            let _ = v.zaznam.uloz(&self.sklad.koren);
+        });
     }
 
     fn nevyslo(&self, e: &Nespusteny) -> String {
@@ -488,7 +556,7 @@ fn slucka(s: &Spolocne, prijmi: &Receiver<Uloha>) {
             Err(RecvTimeoutError::Timeout) => false,
         };
         if s.skontroluj(rucne).is_ok() {
-            chyb = 0;
+            (chyb, dalsia) = (0, Instant::now() + ODSTUP);
         } else {
             // počítač sa možno práve prebral a sieť ešte nemá: o 10 minút, 20, 40… najviac o deň
             dalsia = Instant::now() + Duration::from_secs((600u64 << chyb.min(8)).min(DEN));
@@ -562,14 +630,14 @@ impl Motor {
     }
 
     fn skontroluj(&self) {
-        if !matches!(self.s.v().stav, Stav::Kontroluje | Stav::Stahuje(_) | Stav::Caka) {
+        if !matches!(self.s.v().stav, Stav::Kontroluje | Stav::Stahuje(_) | Stav::Caka(_)) {
             let _ = self.posli.send(Uloha::Skontroluj);
         }
     }
 
     fn odovzdaj(&self, ako: Ako) -> Result<Odpoved, String> {
         let s = &self.s;
-        if !(s.n.ticho)() {
+        if !(s.n.ticho)(Naco::Zavriet) {
             return Err("Najprv zastav prehrávanie a sťahovanie.".into());
         }
         let pred = s.v().stav.clone();
@@ -632,6 +700,11 @@ impl Motor {
                 s.zmen(|v| v.zaznam.ukonci_fazu());
             }
         }
+        // kto program medzitým otváral, čakal na strážcu; ten nebeží, tak ho otvorí tento
+        if !s.v().odovzdane && s.sklad.ziadost().exists() {
+            zmaz(&s.sklad.ziadost());
+            strazca::otvor_program(&s.n.exe);
+        }
     }
 }
 
@@ -650,12 +723,20 @@ pub enum Zaciatok {
     Skonci,
 }
 
+/// Beží strážca? Ak áno, zapíše, že človek chce program; strážca ho po inštalácii otvorí.
+pub fn instaluje_sa(koren: &Path) -> bool {
+    let sklad = Sklad::novy(koren.to_path_buf());
+    let ano = sklad.prebieha();
+    if ano {
+        let _ = zapis(&sklad.ziadost(), b"ano\n");
+    }
+    ano
+}
+
 /// Volá sa pred oknom pri obyčajnom spustení. Kým beží strážca, program sa neotvorí – inak by ho inštalátor zavrel
 /// alebo by sa nedal prepísať. Nová verzia, ktorá sa opakovane spustila a nikdy nenabehla, sa vráti.
 pub fn zaciatok(koren: &Path, exe: &Path, cas: u64) -> Zaciatok {
-    let sklad = Sklad::novy(koren.to_path_buf());
-    if sklad.prebieha() {
-        let _ = zapis(&sklad.ziadost(), b"ano\n");
+    if instaluje_sa(koren) {
         return Zaciatok::Skonci;
     }
     if !crate::nainstalovany(exe) {

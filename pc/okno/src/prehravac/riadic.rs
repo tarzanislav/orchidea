@@ -261,10 +261,15 @@ impl Riadic {
         }
     }
 
-    /// Prehráva sa niečo? Aj pozastavené – človek sa k tomu vráti.
+    /// Prehráva sa niečo? Pozastavený film sa neráta: miesto v ňom je uložené. Pozastavené živé vysielanie áno, po
+    /// zavretí by sa k nemu vrátiť nedalo.
     pub fn hra(&self) -> bool {
-        let faza = zamok(&self.spolocne.ohlasene).stav.faza.clone();
-        matches!(faza, Faza::Hra | Faza::Pozastavene | Faza::Nacitava)
+        let o = zamok(&self.spolocne.ohlasene);
+        match o.stav.faza {
+            Faza::Hra | Faza::Nacitava => true,
+            Faza::Pozastavene => o.zivo(),
+            _ => false,
+        }
     }
 
     /// V rade skladieb má po hrajúcej hrať niečo iné ako doteraz.

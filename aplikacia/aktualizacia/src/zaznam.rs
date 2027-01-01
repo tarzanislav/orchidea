@@ -9,8 +9,10 @@ use std::io;
 use std::path::Path;
 
 pub const SUBOR: &str = "zaznam.txt";
-/// Po toľkých nevydarených pokusoch sa verzia sama už neinštaluje.
+/// Po toľkých nevydarených pokusoch si verzia dá na [`ODKLAD`] pokoj; toľko je aj spustení novej verzie bez potvrdenia.
 pub const POKUSOV: u32 = 3;
+/// Koľko sekúnd sa verzia, ktorú sa nedarí nainštalovať, sama neskúša. Príčina býva v počítači a pominie.
+pub const ODKLAD: u64 = 3 * 24 * 3600;
 /// Najviac zlyhaných verzií v zázname (najstaršie vypadnú – novšiu verziu aj tak stráži najvyšší čas).
 const ZLYHANYCH: usize = 32;
 
@@ -45,16 +47,19 @@ pub enum Vysledok {
     Vratene,
     /// predošlú verziu si vrátil človek
     VrateneClovekom,
+    /// predošlá verzia sa nedala vrátiť na miesto (súbor niečo držalo)
+    Nevratene,
     /// inštalátor nič nezmenil
     Nepodarilo,
     /// kópia programu sa nedala spustiť alebo zmizla (antivírus)
     Zablokovane,
 }
 
-const VYSLEDKY: [(&str, Vysledok); 5] = [
+const VYSLEDKY: [(&str, Vysledok); 6] = [
     ("aktualizovane", Vysledok::Aktualizovane),
     ("vratene", Vysledok::Vratene),
     ("vratene-clovekom", Vysledok::VrateneClovekom),
+    ("nevratene", Vysledok::Nevratene),
     ("nepodarilo", Vysledok::Nepodarilo),
     ("zablokovane", Vysledok::Zablokovane),
 ];
@@ -79,8 +84,13 @@ pub struct Zaznam {
     pub skuska: bool,
     /// posledná vydarená kontrola (sekundy od 1970)
     pub kontrola: u64,
-    /// najvyšší čas zostavenia z platne podpísaného vydania; nikdy neklesne
+    /// najvyšší čas zostavenia z platne podpísaného stabilného a skúšobného vydania; nikdy neklesne
     pub najvyssi: u64,
+    pub najvyssi_skuska: u64,
+    /// odkedy nová verzia čaká na stiahnutie; 0 = nečaká
+    pub caka_od: u64,
+    /// verzia, ktorú sa nepodarilo nainštalovať, a dokedy sa sama neskúša
+    pub odklad: Option<(u64, u64)>,
     /// časy verzií, ktoré tu nenabehli alebo ich človek vrátil
     pub zlyhane: Vec<u64>,
     pub faza: Faza,
@@ -100,6 +110,9 @@ impl Default for Zaznam {
             skuska: false,
             kontrola: 0,
             najvyssi: 0,
+            najvyssi_skuska: 0,
+            caka_od: 0,
+            odklad: None,
             zlyhane: Vec::new(),
             faza: Faza::Ziadna,
             ciel: 0,
@@ -117,11 +130,13 @@ impl Zaznam {
         let zlyhane: Vec<String> = self.zlyhane.iter().map(u64::to_string).collect();
         let faza = FAZY.iter().find(|f| f.1 == self.faza).map_or("", |f| f.0);
         let mut t = format!(
-            "zapnute={}\nskusobne={}\nkontrola_cas={}\nnajvyssi={}\nzlyhane={}\nfaza={faza}\nciel={}\npokusy={}\nstarty={}\n",
+            "zapnute={}\nskusobne={}\nkontrola_cas={}\nnajvyssi={}\nnajvyssi_skuska={}\ncaka_od={}\nzlyhane={}\nfaza={faza}\nciel={}\npokusy={}\nstarty={}\n",
             ano(self.zapnute),
             ano(self.skuska),
             self.kontrola,
             self.najvyssi,
+            self.najvyssi_skuska,
+            self.caka_od,
             zlyhane.join(" "),
             self.ciel,
             self.pokusy,
@@ -129,6 +144,9 @@ impl Zaznam {
         );
         if let Some(p) = &self.predosla {
             t += &format!("predosla={} {}\n", p.cas, p.blake3.sestnastkovo());
+        }
+        if let Some((c, d)) = self.odklad {
+            t += &format!("odklad={c} {d}\n");
         }
         if let Some(v) = self.vysledok {
             t += &format!("vysledok={}\n", v.slovo());
@@ -155,6 +173,12 @@ impl Zaznam {
             skuska: pole("skusobne") == Some("ano"),
             kontrola: cislo("kontrola_cas"),
             najvyssi: cislo("najvyssi"),
+            najvyssi_skuska: cislo("najvyssi_skuska"),
+            caka_od: cislo("caka_od"),
+            odklad: pole("odklad").and_then(|h| {
+                let (c, d) = h.split_once(' ')?;
+                Some((c.parse().ok()?, d.parse().ok()?))
+            }),
             zlyhane: pole("zlyhane")?.split(' ').filter_map(|c| c.parse().ok()).collect(),
             faza: FAZY.iter().find(|f| Some(f.0) == pole("faza")).map_or(Faza::Ziadna, |f| f.1),
             ciel: cislo("ciel"),
@@ -171,6 +195,18 @@ impl Zaznam {
 
     pub fn uloz(&self, koren: &Path) -> io::Result<()> {
         zapis(&koren.join(SUBOR), self.do_textu().as_bytes())
+    }
+
+    /// Najvyšší prijatý čas pre kanál, ktorý si človek zvolil. Kto sa zo skúšobných verzií vráti k stabilným, na ne
+    /// nemusí čakať, kým predbehnú skúšobné.
+    pub fn najvyssi_pre_kanal(&self) -> u64 {
+        if self.skuska { self.najvyssi.max(self.najvyssi_skuska) } else { self.najvyssi }
+    }
+
+    /// Prijaté platne podpísané vydanie.
+    pub fn prijmi(&mut self, skuska: bool, cas: u64) {
+        let n = if skuska { &mut self.najvyssi_skuska } else { &mut self.najvyssi };
+        *n = cas.max(*n);
     }
 
     /// Verzia s týmto časom sa už neponúkne.
@@ -233,6 +269,9 @@ mod skusky {
             skuska: true,
             kontrola: 5,
             najvyssi: 2000,
+            najvyssi_skuska: 2100,
+            caka_od: 7,
+            odklad: Some((2000, 9000)),
             zlyhane: vec![1500, 1600],
             faza: Faza::Skusa,
             ciel: 2000,
@@ -276,6 +315,17 @@ mod skusky {
         // štvrté spustenie bez potvrdenia vráti predošlú
         assert_eq!(po(z(Faza::PrveSpustenie, 2000, 2), 2000), (Pokracuj, Faza::PrveSpustenie, 3));
         assert_eq!(po(z(Faza::PrveSpustenie, 2000, 3), 2000).0, Vrat);
+    }
+
+    #[test]
+    fn najvyssi_podla_kanala() {
+        let mut z = Zaznam { skuska: true, ..Zaznam::default() };
+        z.prijmi(true, 2000);
+        z.prijmi(false, 1500);
+        z.prijmi(true, 1000);
+        assert_eq!(z.najvyssi_pre_kanal(), 2000);
+        z.skuska = false;
+        assert_eq!(z.najvyssi_pre_kanal(), 1500);
     }
 
     #[test]

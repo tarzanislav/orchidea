@@ -9,7 +9,7 @@
 
 use crate::sklad::{self, Sklad, Zamknuty, zmaz};
 use crate::zaloha;
-use crate::zaznam::{Faza, POKUSOV, Predosla, Vysledok, Zaznam};
+use crate::zaznam::{Faza, ODKLAD, POKUSOV, Predosla, Vysledok, Zaznam};
 use crate::{KOPIA, OKNO, PARAMETER, PROGRAM, SKUSKA};
 use orchidea_kryptografia::dvojpodpis::VerejneKluce;
 use sklenik_korene::vydanie_windows::{self as vydanie, Posudok, Program, Vydanie};
@@ -136,7 +136,8 @@ impl Strazca<'_> {
             return Ok(Pripravene { vydanie: None, instalator: None, zaznam });
         }
         let subor = std::fs::read(s.vydanie()).map_err(|_| "stiahnuté vydanie chýba")?;
-        let p = Program { cas: self.cas, najvyssi: zaznam.najvyssi, zlyhane: &zaznam.zlyhane };
+        let najvyssi = zaznam.najvyssi_pre_kanal();
+        let p = Program { cas: self.cas, skuska: zaznam.skuska, najvyssi, zlyhane: &zaznam.zlyhane };
         let v = match vydanie::posud(&subor, self.kluce, &p) {
             Posudok::Nova(v) => v,
             Posudok::Rucne(_) => return Err("na túto verziu sa nedá prejsť priamo".into()),
@@ -196,8 +197,13 @@ impl Strazca<'_> {
         (z.faza, z.ciel) = (Faza::Instaluje, v.cas);
         z.pokusy = z.pokusy.saturating_add(1);
         let odlozene = zaloha::odloz(&self.miesta.nastavenia, &s.nastavenia()).is_ok();
+        if !odlozene || z.uloz(&s.koren).is_err() {
+            // plný disk alebo zamknutý súbor: verzia za to nemôže, pokus sa neráta
+            z.pokusy -= 1;
+            return self.nepodarilo(z, okno);
+        }
         // tesne pred spustením ešte raz, ten istý otvorený súbor
-        if !odlozene || z.uloz(&s.koren).is_err() || i.over(v).is_err() {
+        if i.over(v).is_err() {
             return self.nepodarilo(z, okno);
         }
         zmaz(&s.zije());
@@ -239,19 +245,18 @@ impl Strazca<'_> {
             }
             Skuska::Nenabehla => {
                 self.vrat_predoslu(z, v.cas, true);
-                z.vysledok = Some(Vysledok::Vratene);
                 s.zahod();
                 okno
             }
         }
     }
 
-    /// Inštalátor nič nezmenil; verzia za to nemusí môcť, preto sa skúsi znova, ale nie donekonečna.
+    /// Inštalátor nič nezmenil; verzia za to nemusí môcť, preto sa skúsi znova. Po niekoľkých pokusoch až o pár dní.
     fn nepodarilo(&mut self, z: &mut Zaznam, okno: bool) -> bool {
         z.faza = Faza::Pripravene;
         z.vysledok = Some(Vysledok::Nepodarilo);
         if z.pokusy >= POKUSOV {
-            z.zakaz(z.ciel);
+            z.odklad = Some((z.ciel, crate::teraz() + ODKLAD));
             z.ukonci_fazu();
             self.miesta.sklad.zahod();
         }
@@ -295,27 +300,36 @@ impl Strazca<'_> {
         if self.pocitac.vypina_sa() || !self.pockaj_na_volny() {
             return true;
         }
-        let sam = ako == Ako::VratSam;
+        // zlyhaný návrat niečo držalo; program sa aj tak otvorí a povie to
         // cieľ je verzia, z ktorej sa odchádza – zapísala ho ona sama. Nastavenia, ktoré si človek v novej verzii menil,
         // sa pri jeho návrate neprepíšu.
-        self.vrat_predoslu(z, z.ciel, sam);
-        z.vysledok = Some(if sam { Vysledok::Vratene } else { Vysledok::VrateneClovekom });
+        self.vrat_predoslu(z, z.ciel, ako == Ako::VratSam);
         self.miesta.sklad.zahod();
         true
     }
 
-    /// Vráti program, zlú verziu zakáže a pri samočinnom návrate vráti aj nastavenia spred nej.
-    fn vrat_predoslu(&mut self, z: &mut Zaznam, zla: u64, aj_nastavenia: bool) {
-        let s = &self.miesta.sklad;
+    /// Vráti program, zlú verziu zakáže a pri samočinnom návrate (`sam`) vráti aj nastavenia spred nej. Keď sa program
+    /// vrátiť nedá, samočinný návrat ostane rozrobený a skúsi sa pri ďalšom spustení.
+    fn vrat_predoslu(&mut self, z: &mut Zaznam, zla: u64, sam: bool) {
         self.pocitac.spi(KROK);
-        z.zakaz(zla);
+        let vratene = self.vrat_program();
         z.ukonci_fazu();
+        if !vratene {
+            z.vysledok = Some(Vysledok::Nevratene);
+            if sam {
+                z.zakaz(zla);
+                (z.faza, z.ciel, z.starty) = (Faza::PrveSpustenie, zla, POKUSOV);
+            }
+            return;
+        }
+        z.zakaz(zla);
+        z.vysledok = Some(if sam { Vysledok::Vratene } else { Vysledok::VrateneClovekom });
+        let s = &self.miesta.sklad;
         // čo zapísala nová verzia, sa nestratí
         let odlozene = zaloha::odloz(&self.miesta.nastavenia, &s.nastavenia_novsie()).is_ok();
-        if aj_nastavenia && odlozene {
+        if sam && odlozene {
             let _ = zaloha::vrat(&s.nastavenia(), &self.miesta.nastavenia);
         }
-        self.vrat_program();
     }
 
     fn vrat_program_ak_treba(&mut self, z: &Zaznam) {
@@ -325,15 +339,17 @@ impl Strazca<'_> {
         }
     }
 
-    fn vrat_program(&mut self) {
+    /// Predošlý program späť na miesto; `false` = ani po pol minúte sa to nedalo.
+    fn vrat_program(&mut self) -> bool {
         let (kopia, exe) = (self.miesta.kopia(), self.miesta.exe());
-        for _ in 0..25 {
+        for _ in 0..150 {
             // na plnom disku sa kópia vedľa nezmestí, vtedy priamo cez zlú verziu
             if sklad::kopia_programu(&kopia, &exe).is_ok() || std::fs::copy(&kopia, &exe).is_ok() {
-                return;
+                return true;
             }
             self.pocitac.spi(KROK);
         }
+        false
     }
 }
 
@@ -419,7 +435,7 @@ pub(crate) fn vypina_sa() -> bool {
 pub fn hlavny(ako: Ako, miesta: Miesta, cas: u64, kluce: &VerejneKluce<'_>) {
     let mut von = std::io::stdout();
     let mut povedz = |t: &str| drop(writeln!(von, "{t}").and_then(|()| von.flush()));
-    let zamok = match miesta.sklad.zamkni() {
+    let zamok = match miesta.sklad.zaloz().and_then(|()| miesta.sklad.zamkni()) {
         Ok(Some(z)) => z,
         _ => return povedz("aktualizácia už beží"),
     };
@@ -455,8 +471,9 @@ pub enum Nespusteny {
 }
 
 /// Spustí kópiu programu ako strážcu a počká, kým všetko overí. Po úspechu musí program skončiť – strážca čaká na to,
-/// že sa zavrie rúra, ktorú tento proces drží až do konca.
-pub fn spusti_strazcu(kopia: &Path, ako: Ako) -> Result<(), Nespusteny> {
+/// že sa zavrie rúra, ktorú tento proces drží až do konca. Vrátený proces skončí skôr ako tento, len keď to strážca
+/// vzdal.
+pub fn spusti_strazcu(kopia: &Path, ako: Ako) -> Result<Child, Nespusteny> {
     let v = kopia.parent().ok_or(Nespusteny::Zablokovany)?;
     let mut d = Command::new(kopia)
         .args([PARAMETER, ako.slovo()])
@@ -478,7 +495,7 @@ pub fn spusti_strazcu(kopia: &Path, ako: Ako) -> Result<(), Nespusteny> {
     match rx.recv_timeout(NA_PRIPRAVU).unwrap_or_default().trim() {
         PRIPRAVENY => {
             std::mem::forget(d.stdin.take());
-            Ok(())
+            Ok(d)
         }
         t => {
             let _ = d.kill();
@@ -489,6 +506,13 @@ pub fn spusti_strazcu(kopia: &Path, ako: Ako) -> Result<(), Nespusteny> {
                 Nespusteny::Odmietol(t.into())
             })
         }
+    }
+}
+
+/// Otvorí program ako po dvojkliku.
+pub(crate) fn otvor_program(exe: &Path) {
+    if let Some(v) = exe.parent() {
+        let _ = spusti(exe, v, |_| {});
     }
 }
 

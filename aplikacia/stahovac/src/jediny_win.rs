@@ -13,6 +13,7 @@ const ERROR_ALREADY_EXISTS: u32 = 183;
 unsafe extern "system" {
     fn CreateMutexW(bezpecnost: *const c_void, vlastnit: i32, meno: *const u16) -> isize;
     fn GetLastError() -> u32;
+    fn CloseHandle(h: isize) -> i32;
 }
 
 #[link(name = "user32")]
@@ -43,23 +44,46 @@ pub fn smie_bezat(titulok: &str) -> bool {
     jedine_okno(MENO_ZAMKU, titulok)
 }
 
+/// Čo bráni spusteniu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zamok {
+    /// nič, zámok je odteraz náš
+    Nas,
+    /// program má otvorené okno; ukázalo sa
+    Okno,
+    /// program beží bez okna: práve sa spúšťa alebo zatvára
+    BezOkna,
+}
+
+/// Nový pokus o zámok programu po [`smie_bezat`].
+pub fn skus_znova(titulok: &str) -> Zamok {
+    zamkni(MENO_ZAMKU, titulok)
+}
+
 /// Beží s týmto zámkom len jedno okno: druhé spustenie ukáže to otvorené. Vlastný zámok má aj okno zberača, ktoré
 /// s účtom ani frontou nepracuje a smie byť otvorené popri programe.
 pub fn jedine_okno(zamok: &str, titulok: &str) -> bool {
+    zamkni(zamok, titulok) == Zamok::Nas
+}
+
+fn zamkni(zamok: &str, titulok: &str) -> Zamok {
     let (meno, nase) = (w(zamok), w(titulok));
     // SAFETY: všetky texty sú UTF-16 zakončené nulou a žijú počas volaní; zámok drží proces až do konca
     unsafe {
-        CreateMutexW(std::ptr::null(), 0, meno.as_ptr());
+        let drzadlo = CreateMutexW(std::ptr::null(), 0, meno.as_ptr());
         if GetLastError() != ERROR_ALREADY_EXISTS {
-            return true;
+            return Zamok::Nas;
         }
+        // vlastné držadlo by zámok udržalo aj po skončení toho druhého programu
+        CloseHandle(drzadlo);
         let okno = FindWindowW(std::ptr::null(), nase.as_ptr());
         if okno != 0 {
             // 9 = obnoviť z lišty
             ShowWindow(okno, 9);
             SetForegroundWindow(okno);
+            return Zamok::Okno;
         }
-        false
+        Zamok::BezOkna
     }
 }
 

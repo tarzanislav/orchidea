@@ -251,7 +251,7 @@ pub(crate) mod skusky {
     }
 
     pub fn vydanie(cas: u64, data: &[u8]) -> Vydanie {
-        Vydanie::nove("abc1234", cas, 0, data).unwrap()
+        Vydanie::nove(false, "abc1234", cas, 0, data).unwrap()
     }
 
     fn pripraveny(d: &Docasny, data: &[u8]) -> Sklad {

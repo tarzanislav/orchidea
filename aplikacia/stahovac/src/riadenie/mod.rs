@@ -600,9 +600,10 @@ impl Riadenie {
         self.ziadost.take()
     }
 
-    /// Sťahuje sa niečo, alebo to čaká v rade?
-    pub fn stahuje(&self) -> bool {
-        self.rad.snimka().iter().any(|u| matches!(u.stav, StavUlohy::Bezi | StavUlohy::Caka))
+    /// Sťahuje sa niečo? S `aj_caka` sa ráta aj to, čo v rade len čaká.
+    pub fn stahuje(&self, aj_caka: bool) -> bool {
+        let ano = |s: &StavUlohy| *s == StavUlohy::Bezi || aj_caka && *s == StavUlohy::Caka;
+        self.rad.snimka().iter().any(|u| ano(&u.stav))
     }
 
     /// Titulok okna (pri sťahovaní s percentami).

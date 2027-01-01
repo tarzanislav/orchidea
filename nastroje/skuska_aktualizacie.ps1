@@ -2,7 +2,8 @@
 # z tohto počítača. Stará verzia sa nainštaluje a potom:
 #   1. nová verzia nenabehne  -> vráti sa stará a nová sa už neponúkne,
 #   2. program sa zavrie      -> nainštaluje sa potichu, prvé spustenie ju potvrdí,
-#   3. „Nainštalovať teraz“   -> program sa zavrie a otvorí nová verzia.
+#   3. „Nainštalovať teraz“   -> program sa zavrie a otvorí nová verzia,
+#   4. dvojklik hneď po zavretí -> nezabudne sa naň, otvorí sa nová verzia.
 param([Parameter(Mandatory)][string]$Stary, [Parameter(Mandatory)][string]$Novy, [Parameter(Mandatory)][long]$CasStary,
   [Parameter(Mandatory)][long]$CasNovy, [Parameter(Mandatory)][string]$Vydavac, [Parameter(Mandatory)][string]$Kam)
 $ErrorActionPreference = 'Stop'
@@ -93,6 +94,19 @@ try {
   $env:ORCHIDEA_SKUSKA_HNED = $CasStary
   Start-Process $exe
   Cakaj 'nová verzia beží v okne' { (Zaznam 'vysledok=aktualizovane') -and (Zaznam 'faza=ziadna') } 300
+  if ((Odtlacok) -eq $staryOdtlacok) { throw 'program sa nevymenil' }
+  Zavri
+  Cakaj 'nič nebeží' { (Bezi) -eq 0 }
+  Cisto
+
+  Write-Host '4. dvojklik hneď po zavretí'
+  Nainstaluj $Stary
+  Start-Process $exe
+  Cakaj 'nová verzia je pripravená' { Zaznam 'faza=pripravene' }
+  Zavri
+  Start-Sleep -Milliseconds 400
+  Start-Process $exe
+  Cakaj 'nová verzia sa nainštalovala a otvorila' { (Zaznam 'vysledok=aktualizovane') -and (Zaznam 'faza=ziadna') } 300
   if ((Odtlacok) -eq $staryOdtlacok) { throw 'program sa nevymenil' }
   Zavri
   Cakaj 'nič nebeží' { (Bezi) -eq 0 }

@@ -1,9 +1,9 @@
 //! **H507 – podpis vydania programu ORCHIDEA pre Windows** (len počítač vlastníka, volá ho `PODPISAT-WINDOWS.bat`):
 //!
-//! - `--windows-vydanie <priečinok KLUCE> <commit> <priečinok z behu CI> <výstup>` – v priečinku z behu CI je
+//! - `--windows-vydanie <priečinok KLUCE> <commit> <priečinok z behu CI> <výstup> <skuska|stabilne>` – v priečinku z behu CI je
 //!   [`INSTALATOR`] a [`POPIS`]. Popis musí byť presne z commitu, ktorý zadal vlastník. Vo výstupe je inštalátor pod menom
 //!   vydania a podpísaný súbor vydania (`sklenik_korene::vydanie_windows`);
-//! - `--windows-over <priečinok>` – posúdi súbory vydania (výstup alebo stiahnuté z GitHubu) tak ako program u používateľa.
+//! - `--windows-over <priečinok> <skuska|stabilne>` – posúdi súbory vydania (výstup alebo stiahnuté z GitHubu) tak ako program u používateľa.
 //!
 //! Nepodpíše: iný commit, čas v budúcnosti, súbor, ktorý nie je program pre Windows, zostavu so skúšobnými kľúčmi, ani
 //! nič, čo by program s verejnými kľúčmi v tomto zberači neprijal.
@@ -49,8 +49,9 @@ fn prikaz_s(
         return Err(kluce::PROGRAM_BEZ_KLUCOV.into());
     }
     match (prikaz, arg) {
-        ("--windows-vydanie", [k, commit, ci, von]) => {
-            let (v, data) = z_behu(commit, Path::new(ci), teraz)?;
+        ("--windows-vydanie", [k, commit, ci, von, kanal]) => {
+            let skuska = kanal_z(kanal)?;
+            let (v, data) = z_behu(skuska, commit, Path::new(ci), teraz)?;
             let tajne = kluce::nacitaj(Path::new(k), ochrana)?;
             let subor = vydanie::podpis(&tajne, &v, &kluce::nahoda()?).ok_or("podpis sa nepodaril")?;
             // ešte pred zápisom: iný tajný kľúč, než ktorého verejná časť je v programe
@@ -67,19 +68,23 @@ fn prikaz_s(
             }
             fs::write(von.join(vydanie::instalator(&v.verzia)), data).map_err(chyba)?;
             fs::write(von.join(vydanie::SUBOR), subor).map_err(chyba)?;
-            over(von, verejne)
+            over(von, skuska, verejne)
         }
-        ("--windows-over", [d]) => over(Path::new(d), verejne),
+        ("--windows-over", [d, kanal]) => over(Path::new(d), kanal_z(kanal)?, verejne),
         _ => Err(
             "použitie: orchidea-zberac --windows-vydanie <priečinok KLUCE> <commit> <priečinok z behu CI> \
-                  <výstup> | --windows-over <priečinok vydania>"
+                  <výstup> <skuska|stabilne> | --windows-over <priečinok vydania> <skuska|stabilne>"
                 .into(),
         ),
     }
 }
 
+fn kanal_z(t: &str) -> Result<bool, String> {
+    vydanie::je_skuska(t).ok_or_else(|| format!("kanál „{t}“: má byť skuska alebo stabilne"))
+}
+
 /// Vydanie z toho, čo zostavil beh CI; nič mimo zadaného commitu.
-fn z_behu(commit: &str, ci: &Path, teraz: u64) -> Result<(Vydanie, Vec<u8>), String> {
+fn z_behu(skuska: bool, commit: &str, ci: &Path, teraz: u64) -> Result<(Vydanie, Vec<u8>), String> {
     if commit.len() != 40 || !vydanie::platna_verzia(commit) {
         return Err("commit má byť celý odtlačok, 40 malých šestnástkových číslic".into());
     }
@@ -102,18 +107,30 @@ fn z_behu(commit: &str, ci: &Path, teraz: u64) -> Result<(Vydanie, Vec<u8>), Str
     if ma(ZNAK_SKUSOBNEJ_ZOSTAVY.as_bytes()) {
         return Err("toto je skúšobná zostava so skúšobnými kľúčmi – tá sa nesmie vydať".into());
     }
-    Ok((Vydanie::nove(&commit[..VERZIA_ZNAKOV], cas, najstarsi, &data)?, data))
+    // znak skúšobnej zostavy sa dá nájsť len v inštalátore bez kompresie; čitateľnosť dokazuje text, ktorý má každý program
+    if !ma(vydanie::ZNACKA.as_bytes()) {
+        return Err("do inštalátora sa nedá nazrieť (kompresia?) – nedá sa vylúčiť skúšobná zostava".into());
+    }
+    Ok((Vydanie::nove(skuska, &commit[..VERZIA_ZNAKOV], cas, najstarsi, &data)?, data))
 }
 
-fn over(d: &Path, verejne: &VerejneKluce<'_>) -> Result<String, String> {
+fn over(d: &Path, skuska: bool, verejne: &VerejneKluce<'_>) -> Result<String, String> {
     let subor = fs::read(d.join(vydanie::SUBOR)).map_err(|e| format!("{}: {e}", vydanie::SUBOR))?;
     let v = vydanie::over(&subor, verejne)?;
+    if v.skuska != skuska {
+        return Err(format!("vydanie je podpísané pre iný kanál ({})", vydanie::kanal(v.skuska)));
+    }
     let meno = vydanie::instalator(&v.verzia);
     let data = fs::read(d.join(&meno)).map_err(|e| format!("{meno}: {e}"))?;
     if !v.sedi(data.len() as u64, &sklenik_korene::aktualizacia::odtlacok(&data)) {
         return Err(format!("{meno} nesedí s podpísaným vydaním"));
     }
-    Ok(format!("v poriadku: {meno} ({} B), čas zostavenia {}, oba podpisy platia", v.velkost, v.cas))
+    Ok(format!(
+        "v poriadku: {meno} ({} B), kanál {}, čas zostavenia {}, oba podpisy platia",
+        v.velkost,
+        vydanie::kanal(skuska),
+        v.cas
+    ))
 }
 
 #[cfg(test)]
@@ -139,7 +156,7 @@ mod skusky {
         };
         let text = |p: &Path| p.display().to_string();
         let vydaj = |von: &str, verejne: &VerejneKluce<'_>| {
-            let a = [text(&k), COMMIT.into(), text(&ci), text(&d.join(von))];
+            let a = [text(&k), COMMIT.into(), text(&ci), text(&d.join(von)), "skuska".into()];
             prikaz_s("--windows-vydanie", &a, verejne, &OCHRANA, 10_000)
         };
         let odmietne = |preco: &str| {
@@ -147,7 +164,8 @@ mod skusky {
             assert!(e.contains(preco), "{e}");
             assert!(!d.join("zle").exists(), "{preco}");
         };
-        let program = |t: &[u8]| fs::write(ci.join(INSTALATOR), [b"MZ program ", t].concat()).unwrap();
+        let program =
+            |t: &[u8]| fs::write(ci.join(INSTALATOR), [b"MZ program windows-stabilne ", t].concat()).unwrap();
 
         program(b"1");
         popis(COMMIT, 5_000);
@@ -157,8 +175,13 @@ mod skusky {
             "{t}"
         );
         assert!(vydaj("von", &SKUSOBNE_KLUCE).unwrap_err().contains("neprepisujem"));
-        let over = |v: &str| prikaz_s("--windows-over", &[text(&d.join(v))], &SKUSOBNE_KLUCE, &OCHRANA, 0);
+        let over_k = |v: &str, kanal: &str| {
+            prikaz_s("--windows-over", &[text(&d.join(v)), kanal.into()], &SKUSOBNE_KLUCE, &OCHRANA, 0)
+        };
+        let over = |v: &str| over_k(v, "skuska");
         over("von").unwrap();
+        assert!(over_k("von", "stabilne").unwrap_err().contains("iný kanál"));
+        assert!(over_k("von", "ine").unwrap_err().contains("má byť"));
         fs::write(d.join("von").join(vydanie::instalator("0123456789ab")), b"MZ program 2").unwrap();
         assert!(over("von").unwrap_err().contains("nesedí"));
 
@@ -174,6 +197,8 @@ mod skusky {
         popis(COMMIT, 5_000);
         program(ZNAK_SKUSOBNEJ_ZOSTAVY.as_bytes());
         odmietne("skúšobná zostava");
+        fs::write(ci.join(INSTALATOR), b"MZ zbalene").unwrap();
+        odmietne("nedá nazrieť");
         fs::write(ci.join(INSTALATOR), b"PK").unwrap();
         odmietne("nie je program");
         fs::remove_file(ci.join(INSTALATOR)).unwrap();

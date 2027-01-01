@@ -7,6 +7,15 @@ use orchidea_zberac_okno::system::Zberac;
 use std::path::{Path, PathBuf};
 use tauri::WebviewWindow;
 
+/// Čo bráni spusteniu druhého programu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zamok {
+    Nas,
+    Okno,
+    /// program beží bez okna: práve sa spúšťa alebo zatvára
+    BezOkna,
+}
+
 #[cfg(windows)]
 mod vyber {
     use super::*;
@@ -20,6 +29,15 @@ mod vyber {
 
     pub fn smie_bezat(nazov: &str) -> bool {
         jediny_win::smie_bezat(nazov)
+    }
+
+    /// Ďalší pokus, keď [`smie_bezat`] povedalo nie.
+    pub fn skus_znova(nazov: &str) -> Zamok {
+        match jediny_win::skus_znova(nazov) {
+            jediny_win::Zamok::Nas => Zamok::Nas,
+            jediny_win::Zamok::Okno => Zamok::Okno,
+            jediny_win::Zamok::BezOkna => Zamok::BezOkna,
+        }
     }
 
     /// Okno zberača má vlastný zámok, smie byť otvorené popri programe.
@@ -78,6 +96,10 @@ mod vyber {
 
     pub fn smie_bezat(_nazov: &str) -> bool {
         true
+    }
+
+    pub fn skus_znova(_nazov: &str) -> Zamok {
+        Zamok::Nas
     }
 
     pub fn smie_bezat_zberac(_nazov: &str) -> bool {

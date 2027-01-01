@@ -197,7 +197,7 @@ impl Ohlasene {
     }
 
     /// Vysielanie bez konca, v ktorom sa nedá posúvať.
-    fn zivo(&self) -> bool {
+    pub fn zivo(&self) -> bool {
         let bez_konca = !self.stav.stopy.is_empty() && self.stav.trvanie_ns.is_none();
         self.povod == Povod::Zive || self.povod == Povod::Siet && bez_konca
     }

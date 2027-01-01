@@ -3,8 +3,11 @@
 //! spustení, kedy je ticho, potvrdenie, že program naozaj beží, a zavretie pred inštaláciou. Postup je
 //! v `docs/windows-aktualizacie.md`.
 
-use crate::{OKNO, Program, system};
-use orchidea_aktualizacia::motor::{Casy, Motor, Nastavenie, Odpoved, Zaciatok, potvrd, zaciatok};
+use crate::system::{self, Zamok};
+use crate::{OKNO, Program};
+use orchidea_aktualizacia::motor::{
+    Casy, Motor, Naco, Nastavenie, Odpoved, Zaciatok, instaluje_sa, potvrd, zaciatok,
+};
 use orchidea_aktualizacia::siet::Github;
 use orchidea_aktualizacia::sklad::Sklad;
 use orchidea_aktualizacia::strazca::{self, Ako, Miesta};
@@ -53,6 +56,31 @@ pub enum Rezim {
     Skuska,
 }
 
+const KROK: Duration = Duration::from_millis(250);
+/// Predošlý program sa po zavretí okna ešte ukladá a pripravuje aktualizáciu.
+const KROKOV: u32 = 180;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Pockane {
+    Nas,
+    /// okno sa ukázalo, alebo program po inštalácii otvorí strážca
+    Vybavene,
+    Nedockane,
+}
+
+/// Program beží, ale okno nemá: počká, čím sa to vyrieši, aby dvojklik neostal bez odpovede.
+fn pockaj(skus: impl Fn() -> Zamok, instaluje_sa: impl Fn() -> bool, spi: impl Fn()) -> Pockane {
+    for _ in 0..KROKOV {
+        match skus() {
+            Zamok::Nas => return Pockane::Nas,
+            Zamok::Okno => return Pockane::Vybavene,
+            Zamok::BezOkna if instaluje_sa() => return Pockane::Vybavene,
+            Zamok::BezOkna => spi(),
+        }
+    }
+    Pockane::Nedockane
+}
+
 /// Prvé, čo program urobí. `None` = vybavené, skonči.
 pub fn po_spusteni(arg: &[String]) -> Option<Rezim> {
     if ma_zlyhat(VERZIA.cas) {
@@ -81,7 +109,15 @@ pub fn po_spusteni(arg: &[String]) -> Option<Rezim> {
         _ => {}
     }
     if !system::smie_bezat(crate::NAZOV) {
-        return None;
+        let sa_instaluje = || koren.as_deref().is_some_and(instaluje_sa);
+        match pockaj(|| system::skus_znova(crate::NAZOV), sa_instaluje, || thread::sleep(KROK)) {
+            Pockane::Nas => {}
+            Pockane::Vybavene => return None,
+            Pockane::Nedockane => {
+                system::sprava("ORCHIDEA sa ešte zatvára. Skús ju otvoriť o chvíľu.");
+                return None;
+            }
+        }
     }
     // samotest sa aktualizácií netýka
     if let (true, Some(k), Some(e)) = (arg.is_empty(), koren, exe)
@@ -113,15 +149,15 @@ pub fn spusti(app: &AppHandle, hostitel: &Hostitel, udalost: impl Fn(String) + S
     let (Some(koren), Ok(exe)) = (priecinok(), std::env::current_exe()) else { return };
     let (a, h) = (app.clone(), hostitel.clone());
     // pri sťahovaní sa pýta mnohokrát za sekundu, odpoveď platí chvíľu
-    let naposledy: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
-    let ticho = move || {
+    let naposledy: Mutex<Option<(Instant, Naco, bool)>> = Mutex::new(None);
+    let ticho = move |naco: Naco| {
         let mut n = naposledy.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match *n {
-            Some((kedy, ano)) if kedy.elapsed() < Duration::from_secs(1) => ano,
+            Some((kedy, n, ano)) if n == naco && kedy.elapsed() < Duration::from_secs(1) => ano,
             _ => {
                 let hra = a.state::<Program>().prehravac.get().is_some_and(|p| p.hra());
-                let ano = !hra && !h.stahuje();
-                *n = Some((Instant::now(), ano));
+                let ano = !hra && !h.stahuje(naco == Naco::Zavriet);
+                *n = Some((Instant::now(), naco, ano));
                 ano
             }
         }
@@ -201,6 +237,24 @@ pub fn prikaz(app: &AppHandle, m: &Motor, j: &Json) -> Result<Json, String> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn dvojklik_pocas_zatvarania() {
+        use std::cell::Cell;
+        let n = Cell::new(0);
+        let po = |kolko: u32, potom: Zamok| {
+            n.set(0);
+            let skus = || if n.get() < kolko { Zamok::BezOkna } else { potom };
+            pockaj(skus, || false, || n.set(n.get() + 1))
+        };
+        assert_eq!(po(0, Zamok::Okno), Pockane::Vybavene);
+        assert_eq!(po(5, Zamok::Nas), Pockane::Nas);
+        assert_eq!(po(u32::MAX, Zamok::Nas), Pockane::Nedockane);
+        // strážca sa rozbehol až po chvíli
+        n.set(0);
+        let v = pockaj(|| Zamok::BezOkna, || n.get() == 3, || n.set(n.get() + 1));
+        assert_eq!((v, n.get()), (Pockane::Vybavene, 3));
+    }
 
     #[test]
     fn cas_zo_zostavenia() {

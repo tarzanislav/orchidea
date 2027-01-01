@@ -38,6 +38,8 @@ struct Vymysleny {
     inst: Inst,
     nova: Nova,
     drzany: bool,
+    /// program sa po inštalácii nedá prepísať (drží ho antivírus)
+    zamkni: bool,
     vypina: bool,
     /// čo sa spustilo
     dennik: Vec<String>,
@@ -79,6 +81,10 @@ impl Pocitac for Vymysleny {
             Inst::Vymeni => fs::write(self.m.exe(), NOVY).unwrap(),
             Inst::Napoly => fs::write(self.m.exe(), b"prog").unwrap(),
             _ => {}
+        }
+        if self.zamkni {
+            // kópia, ktorá sa nedá prečítať, má na návrat rovnaký účinok ako držaný program
+            fs::rename(self.m.kopia(), self.m.kopia().with_extension("inde")).unwrap();
         }
         match self.inst {
             Inst::Vymeni | Inst::Nic => beh(Some(0)),
@@ -153,7 +159,7 @@ impl Dom {
             ..Zaznam::default()
         };
         z.uloz(&m.sklad.koren).unwrap();
-        let p = Vymysleny { m, inst, nova, drzany: false, vypina: false, dennik: Vec::new() };
+        let p = Vymysleny { m, inst, nova, drzany: false, zamkni: false, vypina: false, dennik: Vec::new() };
         Dom { _d: d, p }
     }
 
@@ -234,7 +240,8 @@ fn instalator_nevymenil() {
             assert_eq!(d.p.dennik.last().unwrap(), "program 1000 okno");
             let koniec = pokus == POKUSOV;
             assert_eq!(z.faza, if koniec { Faza::Ziadna } else { Faza::Pripravene });
-            assert_eq!(z.zlyhane.is_empty(), !koniec);
+            assert_eq!(z.odklad.is_some_and(|o| o.0 == 2000), koniec);
+            assert!(z.zlyhane.is_empty(), "za počítač verzia nemôže, natrvalo sa nezakáže");
         }
         assert!(d.urob(Ako::Okno).is_err());
         assert_eq!(d.nastavenia(), "po starom");
@@ -266,8 +273,27 @@ fn nevhodna_chvila() {
     d.p.vypina = false;
     fs::create_dir_all(&d.p.m.sklad.koren).unwrap();
     fs::write(d.p.m.sklad.nastavenia().with_extension("nova"), "prekáža").unwrap();
-    d.urob(Ako::Ticho).unwrap();
+    for _ in 0..POKUSOV + 2 {
+        let z = d.urob(Ako::Ticho).unwrap();
+        assert_eq!((z.faza, z.pokusy, z.odklad), (Faza::Pripravene, 0, None), "taký pokus sa neráta");
+    }
     assert!(d.p.dennik.is_empty() && d.exe() == STARY);
+}
+
+/// Predošlá verzia sa nedala vrátiť: nepredstiera sa to, skúsi sa to pri ďalšom spustení.
+#[test]
+fn navrat_sa_nepodaril() {
+    let mut d = Dom::novy(Inst::Vymeni, Nova::Padne);
+    d.p.zamkni = true;
+    let mut z = d.urob(Ako::Okno).unwrap();
+    assert_eq!((d.exe().as_slice(), z.vysledok), (NOVY, Some(Vysledok::Nevratene)));
+    assert_eq!(d.nastavenia(), "po novom", "staré nastavenia patria k starej verzii");
+    assert_eq!(z.zlyhane, [2000]);
+    assert_eq!(z.pri_spusteni(2000), crate::zaznam::PriSpusteni::Vrat);
+    fs::rename(d.p.m.kopia().with_extension("inde"), d.p.m.kopia()).unwrap();
+    let z = d.urob(Ako::VratSam).unwrap();
+    assert_eq!((d.exe().as_slice(), z.vysledok, z.faza), (STARY, Some(Vysledok::Vratene), Faza::Ziadna));
+    assert_eq!(d.nastavenia(), "po starom");
 }
 
 #[test]

@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! vydanie=orchidea-windows-1
+//! kanal=<skuska alebo stabilne>
 //! verzia=<začiatok odtlačku commitu, 7 až 40 malých šestnástkových číslic>
 //! cas=<čas zostavenia, sekundy od 1970>
 //! velkost=<bajty inštalátora>
@@ -15,6 +16,9 @@
 //!
 //! Riadky sú v tomto poradí, každý ukončený jedným 0x0A. Za nimi smú byť ďalšie riadky `kľúč=hodnota` (novšie vydania);
 //! sú podpísané tiež a staršie programy ich preskočia. Podpisujú sa všetky bajty pred podpisom v kontexte [`KONTEXT`].
+//!
+//! **Kanál je podpísaný:** skúšobné vydanie program na stabilnom kanáli odmietne, aj keby ho tam niekto nahral. Overená
+//! skúšobná verzia sa pre všetkých podpisuje znova, s kanálom `stabilne`.
 //!
 //! Meno inštalátora vo vydaní sa skladá z overenej verzie ([`instalator`]), zo súboru sa žiadne meno ani cesta neberie.
 
@@ -27,7 +31,7 @@ pub const KONTEXT: &str = dvojpodpis::KONTEXT_WINDOWS;
 pub const SUBOR: &str = "stav-windows.txt";
 /// Značka vydania pre všetkých.
 pub const ZNACKA: &str = "windows-stabilne";
-/// Značka skúšobného vydania. Súbory sú tie isté; overená verzia sa do stabilného vydania len prenesie.
+/// Značka skúšobného vydania.
 pub const ZNACKA_SKUSKA: &str = "windows-skuska";
 /// Najväčší súbor vydania (ochrana pamäte).
 pub const NAJVIAC_STAV_B: usize = 64 << 10;
@@ -41,6 +45,8 @@ const TVAR: &str = "orchidea-windows-1";
 /// Jedno vydanie programu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vydanie {
+    /// len pre tých, čo si zapli skúšobné verzie
+    pub skuska: bool,
     pub verzia: String,
     /// čas zostavenia (sekundy od 1970)
     pub cas: u64,
@@ -53,6 +59,16 @@ pub struct Vydanie {
 /// Meno inštalátora vo vydaní. Každá verzia má vlastné, takže počas nahrávania sa starý s novým nepomieša.
 pub fn instalator(verzia: &str) -> String {
     format!("ORCHIDEA-instalator-{verzia}.exe")
+}
+
+/// Hodnota podpísaného riadku `kanal=`.
+pub fn kanal(skuska: bool) -> &'static str {
+    if skuska { "skuska" } else { "stabilne" }
+}
+
+/// Opak [`kanal`]; iné slovo nie je kanál.
+pub fn je_skuska(kanal: &str) -> Option<bool> {
+    [true, false].into_iter().find(|s| self::kanal(*s) == kanal)
 }
 
 /// Značka vydania podľa voľby človeka.
@@ -73,8 +89,15 @@ fn cislo(t: &str) -> Option<u64> {
 
 impl Vydanie {
     /// Vydanie pre inštalátor `data`.
-    pub fn nove(verzia: &str, cas: u64, najstarsi: u64, data: &[u8]) -> Result<Vydanie, String> {
+    pub fn nove(
+        skuska: bool,
+        verzia: &str,
+        cas: u64,
+        najstarsi: u64,
+        data: &[u8],
+    ) -> Result<Vydanie, String> {
         let v = Vydanie {
+            skuska,
             verzia: verzia.into(),
             cas,
             velkost: data.len() as u64,
@@ -86,7 +109,8 @@ impl Vydanie {
 
     pub fn do_textu(&self) -> String {
         format!(
-            "vydanie={TVAR}\nverzia={}\ncas={}\nvelkost={}\nblake3={}\nnajstarsi={}\n",
+            "vydanie={TVAR}\nkanal={}\nverzia={}\ncas={}\nvelkost={}\nblake3={}\nnajstarsi={}\n",
+            kanal(self.skuska),
             self.verzia,
             self.cas,
             self.velkost,
@@ -97,9 +121,9 @@ impl Vydanie {
 
     /// Prísny rozbor stavu; volať až po overení podpisu.
     pub fn z_textu(t: &str) -> Result<Vydanie, String> {
-        const POLIA: [&str; 6] = ["vydanie", "verzia", "cas", "velkost", "blake3", "najstarsi"];
+        const POLIA: [&str; 7] = ["vydanie", "kanal", "verzia", "cas", "velkost", "blake3", "najstarsi"];
         let telo = t.strip_suffix('\n').ok_or("stav vydania nie je celý")?;
-        let mut hodnoty = [""; 6];
+        let mut hodnoty = [""; 7];
         for (i, r) in telo.split('\n').enumerate() {
             let (k, h) = r.split_once('=').ok_or("stav vydania má riadok bez „=“")?;
             match POLIA.iter().position(|p| *p == k) {
@@ -108,7 +132,7 @@ impl Vydanie {
                 _ => return Err(format!("stav vydania: nečakaný riadok {}", i + 1)),
             }
         }
-        let [tvar, verzia, cas, velkost, blake3, najstarsi] = hodnoty;
+        let [tvar, kanal, verzia, cas, velkost, blake3, najstarsi] = hodnoty;
         if tvar != TVAR {
             return Err("stav vydania má iný tvar".into());
         }
@@ -117,6 +141,7 @@ impl Vydanie {
         }
         let malymi = blake3.len() == 64 && !blake3.bytes().any(|b| b.is_ascii_uppercase());
         let v = Vydanie {
+            skuska: je_skuska(kanal).ok_or("stav vydania: neznámy kanál")?,
             verzia: verzia.into(),
             cas: cislo(cas).filter(|c| *c > 0).ok_or("stav vydania: neplatný čas")?,
             velkost: cislo(velkost)
@@ -163,7 +188,9 @@ pub fn over(subor: &[u8], kluce: &VerejneKluce<'_>) -> Result<Vydanie, String> {
 pub struct Program<'a> {
     /// čas zostavenia bežiaceho programu
     pub cas: u64,
-    /// najvyšší čas, aký už tento počítač prijal
+    /// berie skúšobné verzie?
+    pub skuska: bool,
+    /// najvyšší čas, aký už tento počítač na tomto kanáli prijal
     pub najvyssi: u64,
     /// časy zostavenia verzií, ktoré tu nenabehli alebo ich človek vrátil
     pub zlyhane: &'a [u64],
@@ -187,7 +214,9 @@ pub fn posud(subor: &[u8], kluce: &VerejneKluce<'_>, p: &Program<'_>) -> Posudok
         Ok(v) => v,
         Err(e) => return Posudok::Odmietnute(e),
     };
-    if p.cas == 0 {
+    if v.skuska && !p.skuska {
+        Posudok::Odmietnute("skúšobné vydanie na stabilnom kanáli".into())
+    } else if p.cas == 0 {
         Posudok::Nic("vývojové zostavenie bez času")
     } else if v.cas <= p.cas {
         Posudok::Nic("nie je novšia ako bežiaca")
@@ -210,7 +239,7 @@ mod skusky {
     const DATA: &[u8] = b"MZ skusobny instalator";
 
     fn vydanie(cas: u64, najstarsi: u64) -> Vydanie {
-        Vydanie::nove("abc1234", cas, najstarsi, DATA).unwrap()
+        Vydanie::nove(false, "abc1234", cas, najstarsi, DATA).unwrap()
     }
 
     fn tajne() -> TajneKluce {
@@ -233,6 +262,9 @@ mod skusky {
             format!("{t}cas=9999\n"),
             format!("{t}{t}"),
             t.replace("windows-1", "windows-2"),
+            t.replace("kanal=stabilne", "kanal=ine"),
+            t.replace("kanal=stabilne\n", ""),
+            t.replace("kanal=stabilne", "kanal=stabilne\nkanal=skuska"),
             t.replace("cas=2000", "cas=0"),
             t.replace("cas=2000", "cas=02000"),
             t.replace("cas=2000", "cas=+2000"),
@@ -256,7 +288,7 @@ mod skusky {
     fn h507_podpis_a_vek() {
         let (k, v) = (tajne(), vydanie(2000, 1500));
         let s = podpis(&k, &v, &[3; 16]).unwrap().into_bytes();
-        let p = Program { cas: 1800, najvyssi: 0, zlyhane: &[] };
+        let p = Program { cas: 1800, skuska: false, najvyssi: 0, zlyhane: &[] };
         let pos = |s: &[u8], p: &Program<'_>| posud(s, &SKUSOBNE_KLUCE, p);
         assert_eq!(pos(&s, &p), Posudok::Nova(v.clone()));
         assert_eq!(
@@ -274,6 +306,13 @@ mod skusky {
             assert!(matches!(pos(&s, &iny), Posudok::Nic(_)), "{iny:?}");
         }
         assert_eq!(pos(&s, &Program { cas: 1499, ..p }), Posudok::Rucne(v.clone()));
+
+        // stabilné vydanie dostane aj ten, kto berie skúšobné; skúšobné na stabilnom kanáli nikdy
+        assert_eq!(pos(&s, &Program { skuska: true, ..p }), Posudok::Nova(v.clone()));
+        let sk = Vydanie { skuska: true, ..v.clone() };
+        let ssk = podpis(&k, &sk, &[3; 16]).unwrap().into_bytes();
+        assert_eq!(pos(&ssk, &Program { skuska: true, ..p }), Posudok::Nova(sk));
+        assert!(matches!(pos(&ssk, &p), Posudok::Odmietnute(e) if e.contains("skúšobné")));
 
         let odmietne = |s: &[u8]| assert!(matches!(pos(s, &p), Posudok::Odmietnute(_)));
         let n = s.len() - dvojpodpis::TEXT_B;
@@ -305,5 +344,9 @@ mod skusky {
     fn h507_mena() {
         assert_eq!(instalator("abc1234"), "ORCHIDEA-instalator-abc1234.exe");
         assert_eq!((znacka(false), znacka(true)), (ZNACKA, ZNACKA_SKUSKA));
+        assert_eq!(
+            (je_skuska("skuska"), je_skuska("stabilne"), je_skuska("")),
+            (Some(true), Some(false), None)
+        );
     }
 }

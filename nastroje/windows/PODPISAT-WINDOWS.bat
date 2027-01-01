@@ -8,6 +8,7 @@ rem Co robi: precita commit zo suboru VYDANIE.TXT (napise ho vlakno A), stiahne 
 rem podpise ho, nahra do vydania windows-skuska a skontroluje, ze na GitHube je presne to, co bolo podpisane.
 rem Podpisuje a kontroluje program orchidea-zberac.exe, ktory uz na tomto PC je.
 rem VYDANIE.TXT: riadok  commit_windows=(40 cislic)  vedla skriptu alebo v priecinku VYDANIE vedla priecinka KLUCE.
+rem Kanal je podpisany: skusobne vydanie pre vsetkych neplati, pre nich sa ta ista verzia podpise znova.
 rem Riadok  kanal_windows=stabilne  = vydanie pre vsetkych (windows-stabilne), skript sa opyta Ano/Nie. Inak skuska.
 title ORCHIDEA - podpis programu pre Windows
 set "REPO=tarzanislav/orchidea"
@@ -46,10 +47,12 @@ for /f "usebackq tokens=1,* delims==" %%a in ("%SUBOR%") do (
   if /i "%%a"=="commit_windows" set "COMMIT=%%b"
   if /i "%%a"=="kanal_windows" if not defined KANAL set "KANAL=%%b"
 )
+set "PRE=skuska"
 set "ZNACKA=windows-skuska"
 set "NAZOV=ORCHIDEA pre Windows – skúšobná verzia"
 set "PRED=--prerelease"
 if /i "!KANAL!"=="stabilne" (
+  set "PRE=stabilne"
   set "ZNACKA=windows-stabilne"
   set "NAZOV=ORCHIDEA pre Windows"
   set "PRED=--latest=false"
@@ -83,7 +86,7 @@ if errorlevel 1 goto chyba
 
 rem --- 4. podpis a kontrola ako u pouzivatela (pri chybe nevznikne nic)
 echo  Podpisujem ...
-"%ZBERAC%" --windows-vydanie "%KLUCE%" !SHA! "%PRAC%\ci" "%PRAC%\vydanie" > "%PRAC%\zaznam.txt" 2>&1
+"%ZBERAC%" --windows-vydanie "%KLUCE%" !SHA! "%PRAC%\ci" "%PRAC%\vydanie" %PRE% > "%PRAC%\zaznam.txt" 2>&1
 set "STAV=!ERRORLEVEL!"
 type "%PRAC%\zaznam.txt"
 if not "!STAV!"=="0" goto chyba
@@ -108,7 +111,7 @@ call :spat "%INST%"
 if errorlevel 1 goto nesedi
 call :spat stav-windows.txt
 if errorlevel 1 goto nesedi
-"%ZBERAC%" --windows-over "%PRAC%\spat" > "%PRAC%\kontrola.txt" 2>&1
+"%ZBERAC%" --windows-over "%PRAC%\spat" %PRE% > "%PRAC%\kontrola.txt" 2>&1
 set "STAV=!ERRORLEVEL!"
 type "%PRAC%\kontrola.txt"
 if not "!STAV!"=="0" goto nesedi
