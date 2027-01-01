@@ -198,6 +198,7 @@ use std::time::{Duration, Instant, SystemTime};
 use orchidea_formaty::obraz::{Limity, Model, Obraz, Vzorky};
 use orchidea_media::json::Json;
 use orchidea_tv::s3::Plagat;
+use sklenik_korene::plagaty_doma as pd;
 use sklenik_korene::sledovanie::Tajne;
 
 use crate::register_titulov::PlagatTitulu;
@@ -1661,6 +1662,8 @@ impl Rozpis {
 #[derive(Default)]
 struct Statistika {
     siet: usize,
+    /// H511: zo servera zberača v domácej sieti
+    doma: usize,
     karta: usize,
     ram: usize,
     chyby: usize,
@@ -1828,7 +1831,7 @@ impl Statistika {
     }
 
     fn pocet(&self) -> usize {
-        self.siet + self.karta + self.ram
+        self.siet + self.karta + self.ram + self.doma
     }
 
     /// H65: dávka len z karty do RAM vopred (nič doručené) – riadok až keď vopred skončí.
@@ -1849,11 +1852,12 @@ impl Statistika {
         self.je_co().then(|| {
             // H65: odkiaľ – z RAM, z karty (z toho načítané vopred), zo siete; len čísla
             let mut r = format!(
-                "plagáty: {n} ks (z RAM {}, z karty {} (z toho vopred {}), zo siete {}{}{}), priemer {} ms, \
+                "plagáty: {n} ks (z RAM {}, z karty {} (z toho vopred {}){}, zo siete {}{}{}), priemer {} ms, \
                  najdlhšie {} ms{}{}",
                 self.ram,
                 self.karta,
                 self.karta_vopred,
+                if self.doma > 0 { format!(", zo servera doma {}", self.doma) } else { String::new() },
                 self.siet,
                 if self.chyby > 0 { format!(", chyby {}", self.chyby) } else { String::new() },
                 if self.loga > 0 { format!("; z toho logá {}", self.loga) } else { String::new() },
@@ -2251,6 +2255,8 @@ struct Vnutro {
     drzat_pripojene: bool,
     /// H64: výber plagátu podľa jazyka (kľúč TMDB, register) – nastaví sa raz po spustení
     vyber: OnceLock<VyberJazyka>,
+    /// H511: server zberača v domácej sieti – pýta sa pred internetom; nastaví sa raz po spustení
+    doma: OnceLock<crate::plagaty_doma::Doma>,
     /// H65: začiatok služby, posledný kláves ovládača (ms od začiatku + 1; 0 = ešte žiadny) a počet klávesov – bez
     /// zámku, vlákno tlačidiel ich len zapíše
     od: Instant,
@@ -2636,6 +2642,8 @@ pub fn spusti_spolocnu(karta: Option<crate::s3::OddielKarty>) {
             kluc: Box::new(crate::pozrete::kluc_tmdb),
             pamat: Box::new(PamatRegistra),
         })
+        // H511: pred internetom server zberača v domácej sieti
+        .s_domovom(crate::plagaty_doma::Doma::krabicky())
     });
 }
 
@@ -3013,6 +3021,7 @@ impl Plagaty {
             oddiel,
             drzat_pripojene,
             vyber: OnceLock::new(),
+            doma: OnceLock::new(),
             od: Instant::now(),
             klaves: AtomicU64::new(0),
             klavesov: AtomicU64::new(0),
@@ -3040,6 +3049,12 @@ impl Plagaty {
     /// **H64:** výber plagátu podľa jazyka (kľúč TMDB, pamäť výberu) – raz po spustení (ďalšie volanie nič).
     pub fn s_vyberom_jazyka(self, v: VyberJazyka) -> Plagaty {
         let _ = self.v.vyber.set(v);
+        self
+    }
+
+    /// **H511:** plagáty najprv zo servera zberača v domácej sieti (raz po spustení).
+    pub fn s_domovom(self, d: crate::plagaty_doma::Doma) -> Plagaty {
+        let _ = self.v.doma.set(d);
         self
     }
 
@@ -3883,7 +3898,62 @@ fn vykonaj(v: &Vnutro, p: Praca, stahovac: &mut Option<Box<dyn Stahovac>>) {
 }
 
 /// Plagát zo siete (sťahovač vlákna – trvalé spojenia) a výsledok: hotovo, zlyhanie, odklad.
+/// **H512:** meno plagátu titulu Kinovne, ktorý server zberača pozbieral z TMDB ([`pd::meno_titulu`]) – len plagát
+/// (nie pozadie ani fotka) a len do šírky, na ktorú stačí.
+fn meno_titulu_doma(z: &Ziadost, druh: Druh) -> Option<String> {
+    (!druh.je_logo() && z.sirka * UZSI_ASPON_PROMILE <= pd::SIRKA_TITULU * 1000)
+        .then(|| z.adresy.iter().find_map(|a| pd::id_z_adresy(a)))
+        .flatten()
+        .map(pd::meno_titulu)
+}
+
+/// **H511 – plagát zo servera zberača v domácej sieti** (pred API TMDB aj každým serverom na internete); `true` =
+/// doručený. Mená v poradí: táto šírka, ten istý obrázok v iných šírkach (väčšie najprv), plagát titulu z TMDB.
+fn z_domu(v: &Vnutro, u: &Uloha) -> bool {
+    let Some(doma) = v.doma.get() else { return false };
+    let mut mena = vec![u.meno()];
+    {
+        let s = v.stav();
+        if u.druh.je_logo() {
+            if s.karta.neexistuju.contains_key(&kluc_neexistujuceho(&u.z)) {
+                return false;
+            }
+        } else {
+            let obraz = u.z.obraz(u.druh);
+            let mut sirky: Vec<usize> = s
+                .karta
+                .sirky
+                .iter()
+                .copied()
+                .filter(|w| *w != u.z.sirka && w * 1000 >= u.z.sirka * UZSI_ASPON_PROMILE)
+                .collect();
+            // najbližšia väčšia najprv, potom o málo menšie od najväčšej
+            sirky.sort_by_key(|&w| if w >= u.z.sirka { (0, w) } else { (1, usize::MAX - w) });
+            mena.extend(sirky.into_iter().map(|w| odtlacok_druhu(&kluc_pamate(&obraz, u.druh, w), u.druh)));
+        }
+    }
+    mena.truncate(pd::NAJVIAC_KANDIDATOV - 1);
+    mena.extend(meno_titulu_doma(&u.z, u.druh));
+    let f = faza(v, "server doma");
+    let r = doma.daj(mena);
+    drop(f);
+    let Some((meno, data)) = r else { return false };
+    let Some(p) = brana_cpu(v).pusti(|| dekoduj_druh(&data, u.druh, u.z.sirka)) else { return false };
+    hotovo(v, u, Some(p), Zdroj::Doma);
+    if v.karta.is_some() {
+        let mut s = v.stav();
+        if !s.karta.vypnuta && !s.karta.na_zapis.iter().any(|x| x.0 == meno) {
+            s.karta.na_zapis.push((meno, data));
+        }
+        zapis_ak_plno(v, s);
+    }
+    true
+}
+
 fn stiahni_a_hotovo(v: &Vnutro, u: Uloha, stahovac: &mut Option<Box<dyn Stahovac>>) {
+    if z_domu(v, &u) {
+        return;
+    }
     let s = stahovac.get_or_insert_with(|| (v.stahovac)());
     let r = stiahni(v, s.as_mut(), &u);
     // H54: spojenia do riadku dávky; H56: sady TLS nových spojení
@@ -4230,6 +4300,10 @@ fn najdi_subor(u: &Uloha, je: impl Fn(&str) -> bool, k: &StavKarty) -> Option<(S
             if let Some(m) = najlepsia_sirka(kandidati, u.z.sirka) {
                 return Some((m, true));
             }
+            // H512: plagát titulu z TMDB, ktorý prišiel zo servera zberača
+            if let Some(m) = meno_titulu_doma(&u.z, u.druh).filter(|m| je(m)) {
+                return Some((m, true));
+            }
         }
         // H142: to isté logo v inom obdĺžniku (dekóduje sa z PNG karty rovno do obdĺžnika žiadosti)
         Druh::Logo { vyska } => {
@@ -4264,6 +4338,8 @@ enum Zdroj {
     Siet,
     /// H64: zo siete, ale len do RAM (API TMDB teraz nejde – nabudúce sa jazyk overí)
     SietLenRam,
+    /// H511: zo servera zberača v domácej sieti (súbor ide na kartu tak, ako prišiel)
+    Doma,
     /// H65: súbor karty načítaný vopred (rozohriatie po štarte) – `true` = v inej šírke
     Vopred(bool),
 }
@@ -4775,6 +4851,7 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
         match zdroj {
             Zdroj::Karta | Zdroj::KartaIna => s.stat.karta += 1,
             Zdroj::Siet | Zdroj::SietLenRam => s.stat.siet += 1,
+            Zdroj::Doma => s.stat.doma += 1,
             Zdroj::RamIna => s.stat.ram += 1,
             Zdroj::Vopred(_) => {
                 s.stat.karta += 1;
@@ -4788,7 +4865,7 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
             match zdroj {
                 Zdroj::Siet | Zdroj::SietLenRam => s.stat.loga_siet += 1,
                 Zdroj::RamIna => s.stat.loga_ram += 1,
-                Zdroj::Karta | Zdroj::KartaIna | Zdroj::Vopred(_) => s.stat.loga_karta += 1,
+                Zdroj::Karta | Zdroj::KartaIna | Zdroj::Vopred(_) | Zdroj::Doma => s.stat.loga_karta += 1,
             }
             let c = od.elapsed();
             s.stat.loga_cakanie += c;
@@ -4847,8 +4924,12 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
     {
         s.karta.stav_zmeneny = true;
     }
-    // pamäť ohraničená – zapisuje vlákno, ktoré doručilo (H149 D1: ak už iné nezapisuje)
-    // H158 (nález H157 D3): po začiatku konca procesu (dopis) nie
+    zapis_ak_plno(v, s);
+}
+
+/// Pamäť ohraničená – zapisuje vlákno, ktoré doručilo (H149 D1: ak už iné nezapisuje); H158 (nález H157 D3): po
+/// začiatku konca procesu (dopis) nie.
+fn zapis_ak_plno(v: &Vnutro, mut s: MutexGuard<'_, Stav>) {
     if s.karta.na_zapis.len() + s.karta.na_kodovanie.len() >= zapis_po(v.limity.ram)
         && !s.karta.zapis_bezi
         && !s.karta.koniec_procesu
@@ -6119,6 +6200,68 @@ mod skusky {
     fn prijmi(rx: &std::sync::mpsc::Receiver<(String, Plagat)>, n: usize) -> Vec<String> {
         // lehota len zhora – pri plnej záťaži stroja (súbežné preklady) 5 s nestačilo, skúška bola nestála
         (0..n).map(|_| rx.recv_timeout(Duration::from_secs(30)).expect("plagát").0).collect()
+    }
+
+    /// **H511, H512:** plagát zo servera doma – internet sa nepýta, súbor ide na kartu a nabudúce je z karty; čo doma
+    /// nie je, ide zo siete ako doteraz. Plagát titulu Kinovne sa nájde podľa id položky.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn h511_zo_servera_doma_pred_internetom() {
+        let dir = priecinok("h511");
+        let s = server(3, 0);
+        let kinovna = |id: &str| Ziadost {
+            kluc: id.into(),
+            adresy: vec![format!("http://s/api/v1/images/{id}/poster?w=30&sig=a")],
+            ..z(0)
+        };
+        let jpg = jpeg(60, 90, false);
+        let mut ma: HashMap<String, Vec<u8>> = HashMap::new();
+        // z0 má doma v inej (väčšej) šírke, film1 z TMDB podľa id
+        ma.insert(
+            odtlacok_druhu(&kluc_pamate(&z(0).obraz(Druh::Plagat), Druh::Plagat, 40), Druh::Plagat),
+            jpg.clone(),
+        );
+        ma.insert(pd::meno_titulu("film1"), jpg);
+        let otazok = Arc::new(AtomicU64::new(0));
+        let doma = |ma: HashMap<String, Vec<u8>>, otazok: Arc<AtomicU64>| {
+            crate::plagaty_doma::Doma::s_otazkou(Box::new(move |b, _| {
+                otazok.fetch_add(1, Ordering::SeqCst);
+                let Ok(pd::Ziadost::Daj(m)) = pd::Ziadost::z_bajtov(b) else { panic!("len daj") };
+                let o = m.iter().find_map(|m| Some((m.clone(), ma.get(m)?.clone())));
+                Ok(o.map_or(pd::Odpoved::Nic, pd::Odpoved::Mam).do_bajtov())
+            }))
+        };
+        let pl = sluzba(&s, 1, Some(&dir)).s_domovom(doma(ma, Arc::clone(&otazok)));
+        pl.v.stav().karta.sirky.insert(40);
+        let (d, rx) = kanal();
+        pl.nastav("a", d, vec![z(0), z(1), kinovna("film1")]);
+        let mut k = prijmi(&rx, 3);
+        k.sort();
+        assert_eq!(k, ["film1", "k0", "k1"]);
+        assert_eq!(
+            *s.ziadosti.lock().unwrap(),
+            ["http://s/p1.png?sig=x1"],
+            "z internetu len to, čo doma nie je"
+        );
+        assert_eq!(otazok.load(Ordering::SeqCst), 3);
+        let od = Instant::now();
+        while citaj_index(&dir, false).len() < 3 {
+            assert!(od.elapsed() < Duration::from_secs(30), "na kartu");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        pl.skonci();
+        // ďalší beh: všetko z karty – ani server doma sa nepýta
+        let pl = sluzba(&s, 1, Some(&dir)).s_domovom(doma(HashMap::new(), Arc::clone(&otazok)));
+        let (d, rx) = kanal();
+        pl.nastav("a", d, vec![kinovna("film1"), z(1)]);
+        prijmi(&rx, 2);
+        assert_eq!((s.ziadosti.lock().unwrap().len(), otazok.load(Ordering::SeqCst)), (1, 3));
+        pl.skonci();
+        // pozadie ani veľký plagát sa za plagát titulu nepovažuje
+        let pozadie = Ziadost { adresy: vec!["http://s/api/v1/images/film1/backdrop?w=30".into()], ..z(0) };
+        assert_eq!(meno_titulu_doma(&pozadie, Druh::Plagat), None);
+        assert_eq!(meno_titulu_doma(&Ziadost { sirka: 500, ..kinovna("film1") }, Druh::Plagat), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// H56: riadok dávky so sadami TLS nových spojení a cestou AES – len počty.

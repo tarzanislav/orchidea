@@ -89,12 +89,7 @@ enum Vysledok {
     Neskor,
 }
 
-fn ziskaj(
-    zdroj: &Tmdb,
-    druh: Druh,
-    tmdb: u64,
-    poziadaj: &mut dyn FnMut(&str, &[(&str, &str)], usize) -> Option<pz::OdpovedSiete>,
-) -> Vysledok {
+fn ziskaj(zdroj: &Tmdb, druh: Druh, tmdb: u64, poziadaj: &mut pz::Poziadaj<'_>) -> Vysledok {
     let j = match zdroj.api(&adresa_titulu(druh, tmdb), poziadaj) {
         Ok(Some(j)) => j,
         Ok(None) => return Vysledok::Bez,

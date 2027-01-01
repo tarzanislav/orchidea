@@ -162,6 +162,19 @@ pub fn poziadaj(sprava: Sprava) -> Result<Vec<u8>, String> {
     vysledok
 }
 
+/// **H511:** ako [`poziadaj`], ale bez čakania na sieť a najviac `cakaj` – na obrazovke niekto čaká.
+pub fn poziadaj_hned(sprava: Sprava, cakaj: Duration) -> Result<Vec<u8>, String> {
+    if rozhranie().is_none() {
+        return Err("sieť bez spojenia".into());
+    }
+    let (kluc, adresa) = {
+        let s = STAV.lock().map_err(|_| "zámok")?;
+        (s.kluc.ok_or("bez kľúča")?, s.zberac.ok_or("zberač ešte nie je nájdený")?)
+    };
+    let n = nonce().ok_or("bez náhodných čísel (/dev/urandom)")?;
+    zber::poziadaj(adresa, &kluc, &n, &sprava, cakaj).inspect(|_| odpovedal())
+}
+
 /// **H254:** kľúč domácnosti (proces 1 – soľ odtlačku servera S3 v spoločnej pamäti označení); `None` = ešte nie je.
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn kluc_domacnosti() -> Option<[u8; 32]> {

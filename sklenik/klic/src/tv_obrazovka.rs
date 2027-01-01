@@ -6836,6 +6836,10 @@ fn pozadia_v_pokoji() {
     if crate::setric_pozadia_tmdb::ZdrojPozadia::Zberac.povoleny(sama) && zberac {
         crate::pozadia_zo_zberaca::zapni(katalog_pozadi, smie);
     }
+    // H511: plagáty z karty serveru zberača – ostatné krabičky ich potom nesťahujú
+    if zberac {
+        crate::plagaty_doma::zapni(smie);
+    }
 }
 
 /// **H216:** katalóg šetriča Filmy – domov S3 a strany knižnice v pamäti procesu (bez siete), adresy voči základu

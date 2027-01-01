@@ -139,16 +139,10 @@ impl Plan {
         self.vynechanych.1 += nahradi.iter().map(|p| p.dlzka).sum::<u64>();
     }
 
-    /// **H513:** karta po nepodarenom zápise – údaje 2. oddielu už vrátené, `SKLENIK.TXT` ešte z nového obrazu (bez
-    /// nastavení). Súbory 1. oddielu sa vezmú z nedokončenej zálohy `stara` – len keď je to tá istá karta (má všetky
-    /// súbory zálohy s rovnakou dĺžkou). `true` = prevzaté.
+    /// **H513:** karta po nepodarenom zápise – údaje 2. oddielu už vrátené, `SKLENIK.TXT` ešte z nového obrazu (len
+    /// kľúč domácnosti a predvolené voľby). Súbory 1. oddielu sa vezmú z nedokončenej zálohy `stara` – len keď je to
+    /// tá istá karta (má všetky súbory zálohy s rovnakou dĺžkou). `true` = prevzaté.
     pub fn nastavenia_z(&mut self, stara: &Zaloha) -> bool {
-        let prazdny = |v: &[(String, Vec<u8>)]| {
-            v.iter().find(|p| p.0 == "SKLENIK.TXT").is_none_or(|p| {
-                let t = String::from_utf8_lossy(&p.1);
-                sklenik_karta::NastavenieZariadenia::z_textu(&t).0 == Default::default()
-            })
-        };
         let na_karte: std::collections::HashSet<(&str, u64)> =
             self.zachovat.iter().map(|p| (p.cesta.as_str(), p.dlzka)).collect();
         // nastavenia Domova prináša aj počítač – ich dĺžka sa pri nepodarenom zápise mohla zmeniť
@@ -156,7 +150,7 @@ impl Plan {
             stara.subory.iter().filter(|s| !s.cesta.starts_with("ORCHIDEA/NASTAVENIA/DOMOV/")).peekable();
         let ta_ista =
             stare.peek().is_some() && stare.all(|s| na_karte.contains(&(s.cesta.as_str(), s.dlzka)));
-        if !prazdny(&self.prvy) || prazdny(&stara.prvy) || !ta_ista {
+        if !ta_ista || stara.prvy("SKLENIK.TXT").is_none() {
             return false;
         }
         self.prvy = stara.prvy.clone();
@@ -887,7 +881,6 @@ mod skusky {
                 ina.subory.iter_mut().for_each(|s| s.dlzka += 1);
                 assert!(!po.nastavenia_z(&ina), "iná karta");
                 assert!(po.nastavenia_z(&zal) && po.prvy == zal.prvy);
-                assert!(!po.nastavenia_z(&zal), "nastavenia už má");
             }
             // 4. 1. oddiel: SKLENIK.TXT a API-TOKENY.TXT zo starej karty
             assert_eq!(

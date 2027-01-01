@@ -5072,6 +5072,11 @@ pub fn spusti() {
                     }
                     hlas(crate::aktualizacia::popis_kontroly());
                     crate::zber::zapni(k, identita_zberaca(&model, n));
+                    // H511: plagáty zo zberača pre proces TV
+                    #[cfg(target_pointer_width = "64")]
+                    if tv {
+                        crate::plagaty_doma::pocuvaj();
+                    }
                     // H198: dôvod riadeného reštartu z karty zberaču (raz)
                     crate::aktualizacia::dovod_restartu_po_starte();
                     // H275: dôkaz strážcu siete z predošlého štartu zberaču a strážca siete (nie na serveri zberača –

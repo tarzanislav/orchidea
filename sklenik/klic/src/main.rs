@@ -450,6 +450,9 @@ mod kniznica_zberaca;
 // H484: pozadia šetriča Filmy pribalené na kľúči a zo zberača v domácej sieti (120 dní TMDB) – zapojí H483/A
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pozadia_zo_zberaca;
+// H511 (A, 1. 1. 2027): plagáty zo servera zberača v domácej sieti pred internetom a odovzdanie serveru
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod plagaty_doma;
 // H430 (D): týždenný zoznam rádií LÝRY zo zberača – otázka procesu 1, prijatý zoznam v /run (krok R6)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod radia_zberaca;
