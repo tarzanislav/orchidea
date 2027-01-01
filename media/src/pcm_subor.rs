@@ -403,13 +403,13 @@ mod skusky {
 
     #[test]
     fn poskodene_subory() {
-        let mut n = orchidea_jadro::nahoda::Nahoda::zo_semienka(4);
+        let (pokusov, mut n) = crate::fuzzer::pokusy(20_000, 2, 4);
         let dobry = wav(&[
             blok(b"fmt ", &fmt(1, 2, 8000, 2, 16), true),
             blok(b"LIST", &[&b"INFO"[..], &blok(b"INAM", b"abc", true)].concat(), true),
             blok(b"data", &[1; 400], true),
         ]);
-        for _ in 0..20_000 {
+        for _ in 0..pokusov {
             let mut d = dobry.clone();
             for _ in 0..1 + n.dalsie() % 3 {
                 let i = 12 + n.dalsie() as usize % 60;

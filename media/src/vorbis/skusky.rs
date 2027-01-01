@@ -119,8 +119,8 @@ fn nove_hlavicky_medzi_zvukom() {
 /// Poškodené hlavičky a pakety: chyba alebo zvuk, nikdy pád ani nekonečno blokov.
 #[test]
 fn poskodene_toky() {
-    let mut n = Nahoda::zo_semienka(3);
-    let (mut otvorenych, pokusov) = (0, 20_000);
+    let (pokusov, mut n) = crate::fuzzer::pokusy(20_000, 20, 3);
+    let mut otvorenych = 0;
     for i in 0..pokusov {
         let kanalov = 1 + (i % 3) as u8;
         let mut h = hlavicky(kanalov, 0);

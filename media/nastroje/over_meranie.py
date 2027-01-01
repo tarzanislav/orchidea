@@ -11,6 +11,7 @@ Použitie: over_meranie.py <priečinok súborov> <media_meranie> [<meno>=<spúš
 Výstup: tabuľka v Markdown pre súhrn CI; návratový kód 1 pri akejkoľvek nezhode.
 """
 
+import json
 import os
 import shlex
 import subprocess
@@ -53,7 +54,21 @@ def vzoriek_ffmpeg(subor):
         ).stdout.strip()
     )
     pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", subor, "-map", "0:a:0", "-f", "s16le", "-"], capture_output=True, check=True)
-    return len(pcm.stdout) // (2 * kanalov)
+    vzoriek = len(pcm.stdout) // (2 * kanalov)
+    # Výplň kodéra na konci AAC v MP4/M4A (H494): súbor udáva presnú dĺžku stopy a náš čítač po nej skončí. FFmpeg
+    # podľa verzie nechá posledný rámec celý. Rozhodcom je potom dĺžka stopy, ako ju číta ffprobe – uzná sa len vtedy,
+    # keď je kratšia o menej než jeden rámec (1024 vzoriek), takže väčšia strata zvuku skúškou neprejde.
+    stopa = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name,sample_rate,time_base,duration_ts:format=format_name", "-of", "json", subor],
+        capture_output=True, text=True, check=True,
+    )
+    udaje = json.loads(stopa.stdout)
+    prud = udaje["streams"][0]
+    if prud.get("codec_name") == "aac" and "mp4" in udaje["format"]["format_name"] and prud.get("time_base") == f"1/{prud.get('sample_rate')}":
+        dlzka = int(prud.get("duration_ts") or 0)
+        if 0 < vzoriek - dlzka < 1024:
+            return dlzka
+    return vzoriek
 
 
 def main():

@@ -164,8 +164,10 @@ mod skusky {
             obrazok(48, 16, |x, y| [y as u8, x as u8, 9], Podvzorkovanie::S422),
         ]
         .concat();
-        let mut s = 5u32;
-        for _ in 0..3_000 {
+        // dlhý beh v CI: ORCHIDEA_FUZZER a ORCHIDEA_FUZZER_SEMIENKO
+        let cislo = |meno: &str| std::env::var(meno).ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+        let mut s = 5 ^ (cislo("ORCHIDEA_FUZZER_SEMIENKO") as u32).wrapping_mul(0x9E37_79B9);
+        for _ in 0..(cislo("ORCHIDEA_FUZZER") / 10).max(3_000) {
             let mut d = dobry.clone();
             for _ in 0..3 {
                 s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
