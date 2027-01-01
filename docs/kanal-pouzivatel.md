@@ -26,9 +26,9 @@ Odtlačok kľúčov v programe je v súhrne CI, na začiatku denníka zberača, 
 `orchidea-zberac --kluce-odtlacok` – ten ho aj porovná s `VEREJNE-KLUCE.TXT` (**SEDÍ** / **NESEDÍ**). Musí byť rovnaký ako
 `odtlacok=` v tom súbore; inak kartu nezapisuj.
 
-Nové kľúče (len keby sa staré stratili aj so zálohou alebo unikli): starý priečinok `KLUCE` odlož, spusti
-`KLUCE-VYTVORIT.bat` a doplň `VEREJNY_KLUC`. Krabičky so starými verejnými kľúčmi vtedy treba raz prepáliť (alebo im ešte
-starými kľúčmi vydať verziu s novými).
+Nové kľúče: starý priečinok `KLUCE` odlož (nemaž), spusti `KLUCE-VYTVORIT.bat` a postupuj podľa `docs/dvojpodpis.md`, časť
+**Výmena kľúčov aktualizáciou** (H506) – prechodné vydanie podpíše ešte stará sada. Keď sa stará stratila aj so zálohou a program
+nemá záložnú sadu, krabičky treba raz prepáliť.
 
 ## Ochrana proti staršiemu stavu (H500)
 

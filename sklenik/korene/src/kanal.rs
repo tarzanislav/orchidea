@@ -73,6 +73,45 @@ const _: () = assert!(
     "VEREJNY_KLUC: verejný skúšobný kľúč nesmie byť v programe"
 );
 
+/// **H506 – záložná sada verejných kľúčov** (voliteľná druhá dvojica, tajná časť je mimo počítača vlastníka). Jej podpis
+/// platí **len na vydanie, ktoré mení kľúče** ([`posud_s`]): vlastný kontext, riadok [`NOVE_KLUCE`] a program, ktorý
+/// nové kľúče naozaj nesie. Je na stratu alebo únik hlavnej sady; bežné vydania ani nastavenia ňou podpísať nejde.
+///
+/// **Prázdna = záložná sada nie je** a kanál sa správa presne ako bez nej.
+pub const ZALOZNY_KLUC: &VerejneKluce<'static> = &VerejneKluce { p384: "", slhdsa: "" };
+
+const _: () = assert!(
+    (ZALOZNY_KLUC.p384.is_empty() && ZALOZNY_KLUC.slhdsa.is_empty())
+        || (ZALOZNY_KLUC.p384.len() == 194 && ZALOZNY_KLUC.slhdsa.len() == 64),
+    "ZALOZNY_KLUC: vyplň oba kľúče (194 a 64 číslic) alebo žiadny"
+);
+const _: () = assert!(
+    !dvojpodpis::su_skusobne(ZALOZNY_KLUC) && !dvojpodpis::maju_spolocny(ZALOZNY_KLUC, VEREJNY_KLUC),
+    "ZALOZNY_KLUC: nesmie byť skúšobný ani mať spoločný kľúč s VEREJNY_KLUC"
+);
+
+/// Čomu program verí: hlavná sada a (nepovinná) záložná.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kluce<'a> {
+    pub hlavne: VerejneKluce<'a>,
+    /// [`ZALOZNY_KLUC`]
+    pub zalozne: VerejneKluce<'a>,
+}
+
+impl<'a> Kluce<'a> {
+    /// Len hlavná sada, bez záložnej.
+    pub const fn len_hlavne(hlavne: &VerejneKluce<'a>) -> Kluce<'a> {
+        Kluce { hlavne: *hlavne, zalozne: VerejneKluce { p384: "", slhdsa: "" } }
+    }
+}
+
+/// Kľúče tohto programu.
+pub const KLUCE: &Kluce<'static> = &Kluce { hlavne: *VEREJNY_KLUC, zalozne: *ZALOZNY_KLUC };
+
+/// **H506:** riadok stavu podpísaného záložnou sadou: `nove_kluce=<P-384> <SLH-DSA>` – hlavná sada, ktorú prinesie
+/// program v tomto vydaní. Programy bez záložnej sady riadok preskočia.
+pub const NOVE_KLUCE: &str = "nove_kluce=";
+
 /// **H503:** verejné kľúče v programe pre denník a súhrn CI – odtlačok musí byť rovnaký ako `odtlacok=` vo
 /// `VEREJNE-KLUCE.TXT` vlastníka.
 pub fn popis_klucov(k: &VerejneKluce<'_>) -> String {
@@ -126,6 +165,16 @@ pub fn over(stav: &[u8], podpis: &str, kluc: &VerejneKluce<'_>) -> Result<(), St
 /// chyba výpočtu (hotový podpis neprešiel vlastným overením).
 pub fn podpis(tajne: &TajneKluce, stav: &[u8], nahoda: &[u8; 16]) -> Option<String> {
     tajne.podpis(KONTEXT, stav, nahoda)
+}
+
+/// **H506:** podpíše stav, ktorý mení kľúče ([`stav_zmeny_klucov`]), tajnými kľúčmi **záložnej** sady.
+pub fn podpis_zmeny(zalozne: &TajneKluce, stav: &[u8], nahoda: &[u8; 16]) -> Option<String> {
+    zalozne.podpis(dvojpodpis::KONTEXT_ZMENA_KLUCOV, stav, nahoda)
+}
+
+/// **H506:** text stavu, ktorý mení hlavnú sadu na `nove` – balík `b` musí niesť program s týmito kľúčmi.
+pub fn stav_zmeny_klucov(b: &Balik, nove: &VerejneKluce<'_>) -> String {
+    format!("{}{NOVE_KLUCE}{} {}\n", stav_z_popisu(b), nove.p384, nove.slhdsa)
 }
 
 /// Text [`STAV`] z popisu balíka (`popis.txt`) – nástroj vydania.
@@ -315,8 +364,36 @@ pub enum Posudok {
     Novsia(Balik),
     /// Nič nové (rovnaká alebo staršia verzia, iný procesor) – dôvod do denníka.
     Nic(String),
+    /// **H506:** novšia verzia podpísaná záložnou sadou, ktorá mení hlavnú sadu – po stiahnutí treba overiť, že program
+    /// nové kľúče naozaj nesie ([`over_nove_kluce`]).
+    ZmenaKlucov(Balik, NoveKluce),
     /// Podpis chýba alebo nesedí, stav je pokazený – **nič neinštalovať**; riadok do denníka.
     Odmietnuty(String),
+}
+
+/// **H506:** hlavná sada, ktorú vydanie prináša (riadok [`NOVE_KLUCE`]), šestnástkovo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoveKluce {
+    pub p384: String,
+    pub slhdsa: String,
+}
+
+impl NoveKluce {
+    fn verejne(&self) -> VerejneKluce<'_> {
+        VerejneKluce { p384: &self.p384, slhdsa: &self.slhdsa }
+    }
+
+    /// Práve jeden riadok [`NOVE_KLUCE`] s dvoma kľúčmi správneho tvaru.
+    fn zo_stavu(t: &str) -> Result<NoveKluce, String> {
+        let mut riadky = t.lines().filter_map(|r| r.trim().strip_prefix(NOVE_KLUCE));
+        let (Some(r), None) = (riadky.next(), riadky.next()) else {
+            return Err(format!("má mať práve jeden riadok {NOVE_KLUCE}"));
+        };
+        let (p384, slhdsa) = r.split_once(' ').ok_or(format!("{NOVE_KLUCE}: majú byť dva kľúče"))?;
+        let n = NoveKluce { p384: p384.into(), slhdsa: slhdsa.into() };
+        dvojpodpis::skontroluj_kluce(&n.verejne()).map_err(|e| format!("{NOVE_KLUCE} {e}"))?;
+        Ok(n)
+    }
 }
 
 /// Krabička, pre ktorú sa stav posudzuje.
@@ -335,12 +412,66 @@ pub struct Krabicka<'a> {
 /// Posúdi stav kanála: podpis (kľúčmi `kluc`), kanál, druh `klic`, procesor a či je verzia novšia ako bežiaca a nie
 /// staršia ako najvyššia už prijatá. [`Posudok::Novsia`] aj [`Posudok::Nic`] znamenajú platný podpis.
 pub fn posud(stav: &[u8], podpis: Option<&str>, kluc: &VerejneKluce<'_>, k: &Krabicka<'_>) -> Posudok {
+    posud_s(stav, podpis, &Kluce::len_hlavne(kluc), k)
+}
+
+/// [`posud`] s hlavnou aj záložnou sadou (H506). Záložná sa skúša, len keď je v programe a podpis hlavnou nesedí;
+/// stav podpísaný záložnou sadou platí, len ak mení kľúče – inak sa odmietne.
+pub fn posud_s(stav: &[u8], podpis: Option<&str>, kluce: &Kluce<'_>, k: &Krabicka<'_>) -> Posudok {
     let Some(p) = podpis else {
         return Posudok::Odmietnuty(format!("vydanie nemá podpis ({PODPIS}) – nič sa neinštaluje"));
     };
-    if let Err(e) = over(stav, p, kluc) {
-        return Posudok::Odmietnuty(format!("podpis stavu kanála ✗ – {e}; nič sa neinštaluje"));
+    let Err(e) = over(stav, p, &kluce.hlavne) else { return posud_podpisany(stav, k) };
+    let zalozny = kluce.hlavne.nastavene()
+        && kluce.zalozne.nastavene()
+        && dvojpodpis::over(&kluce.zalozne, dvojpodpis::KONTEXT_ZMENA_KLUCOV, stav, p).is_ok();
+    if zalozny {
+        posud_zmenu(stav, kluce, k)
+    } else {
+        Posudok::Odmietnuty(format!("podpis stavu kanála ✗ – {e}; nič sa neinštaluje"))
     }
+}
+
+/// **H506:** stav s platným podpisom záložnej sady: bez nastavení na diaľku, s novou hlavnou sadou, ktorá nemá nič
+/// spoločné s terajšou ani so záložnou; všetko ostatné (kanál, procesor, čas, zlyhané verzie) ako pri hlavnej sade.
+fn posud_zmenu(stav: &[u8], kluce: &Kluce<'_>, k: &Krabicka<'_>) -> Posudok {
+    let zle = |e: &str| Posudok::Odmietnuty(format!("podpis záložnou sadou: {e}; nič sa neinštaluje"));
+    let Ok(text) = std::str::from_utf8(stav) else { return zle("stav kanála nie je text") };
+    let nastavenie = |r: &str| r.trim().starts_with(NASTAV) || r.trim().starts_with(NASTAVENIA_CAS);
+    if text.lines().any(nastavenie) || len_nastavenia(text) {
+        return zle("platí len na vydanie, ktoré mení kľúče, nie na nastavenia");
+    }
+    let nove = match NoveKluce::zo_stavu(text) {
+        Ok(n) => n,
+        Err(e) => return zle(&format!("vydanie nemení kľúče – {e}")),
+    };
+    let v = nove.verejne();
+    if v == kluce.hlavne {
+        return Posudok::Nic("program už má kľúče, ktoré vydanie prináša".into());
+    }
+    if dvojpodpis::maju_spolocny(&v, &kluce.hlavne) || dvojpodpis::maju_spolocny(&v, &kluce.zalozne) {
+        return zle("nová sada má spoločný kľúč s terajšou alebo so záložnou");
+    }
+    match posud_podpisany(stav, k) {
+        Posudok::Novsia(b) => Posudok::ZmenaKlucov(b, nove),
+        iny => iny,
+    }
+}
+
+/// **H506:** nesie stiahnutý program kľúče, ktoré stav sľubuje? Verejné kľúče sú v programe ako text. Zachytí vydanie
+/// zostavené omylom bez výmeny – krabička by po ňom ostala na starej sade.
+pub fn over_nove_kluce(st: &balik::Stiahnuty, nove: &NoveKluce) -> Result<(), String> {
+    let init = st.balik.subory.iter().position(|s| s.cesta == "init").and_then(|i| st.subory.get(i));
+    let ma = |k: &str| init.is_some_and(|d| d.windows(k.len()).any(|w| w == k.as_bytes()));
+    if ma(&nove.p384) && ma(&nove.slhdsa) {
+        Ok(())
+    } else {
+        Err("balík nemá v programe kľúče, ktoré sľubuje stav kanála".into())
+    }
+}
+
+/// Stav, ktorého podpis už platí: kanál, druh, procesor a či je verzia novšia.
+fn posud_podpisany(stav: &[u8], k: &Krabicka<'_>) -> Posudok {
     let Ok(text) = std::str::from_utf8(stav) else {
         return Posudok::Odmietnuty("stav kanála nie je text".into());
     };
@@ -769,6 +900,18 @@ mod skusky {
         // uložený text na krabičke tam a späť
         assert_eq!(NastaveniaKanala::z_textu(&n.riadky()).unwrap(), n);
         assert_eq!(NastaveniaKanala::z_textu("nastav hlasenia_suhrn_dni=3\n"), None, "bez času neplatí");
+    }
+
+    /// **H506:** sada kľúčov a meno jej súboru podpisu idú vždy spolu (`docs/dvojpodpis.md`, Výmena kľúčov). Keď táto skúška
+    /// zlyhá po zmene [`VEREJNY_KLUC`], zmeň aj [`PODPIS`] na meno, ktoré ešte nebolo, a sem pripíš nový riadok.
+    #[test]
+    fn h506_sada_a_subor_podpisu() {
+        const POUZITE: [(&str, &str); 1] = [("dfd6-165d-f929-376e", "stav-pouzivatel.podpis")];
+        let terajsia = (dvojpodpis::odtlacok_klucov(VEREJNY_KLUC), PODPIS);
+        assert_eq!((terajsia.0.as_str(), terajsia.1), POUZITE[POUZITE.len() - 1]);
+        for (i, a) in POUZITE.iter().enumerate() {
+            assert!(POUZITE[..i].iter().all(|b| a.0 != b.0 && a.1 != b.1), "{a:?}: sada alebo meno už boli");
+        }
     }
 
     /// **H503:** kľúče vyplnené v programe sú platné (malé číslice, bod na krivke) – preklep zastaví už skúška, nie až

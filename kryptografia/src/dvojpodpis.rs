@@ -30,6 +30,8 @@ pub const ALG: &str = "ecdsa-p384-sha384+slh-dsa-sha2-128s";
 
 /// Kontext podpisu stavu kanála krabičiek u používateľa.
 pub const KONTEXT_KANAL: &str = "ORCHIDEA kanal pouzivatel v2";
+/// Kontext podpisu stavu kanála **záložnou sadou** – platí len na vydanie, ktoré mení kľúče (H506).
+pub const KONTEXT_ZMENA_KLUCOV: &str = "ORCHIDEA zmena klucov kanala v1";
 /// Kontext podpisu popisu balíka zberača.
 pub const KONTEXT_BALIK: &str = "ORCHIDEA balik zberaca v2";
 /// Kontext podpisu programov pre Windows.
@@ -84,9 +86,15 @@ pub const SKUSOBNE_KLUCE: VerejneKluce<'static> = VerejneKluce {
 /// Je niektorý z kľúčov verejný skúšobný? Miesto s ostrými kľúčmi to stráži už pri preklade:
 /// `const _: () = assert!(!dvojpodpis::su_skusobne(&VEREJNE_KLUCE));`
 pub const fn su_skusobne(k: &VerejneKluce<'_>) -> bool {
+    maju_spolocny(k, &SKUSOBNE_KLUCE)
+}
+
+/// Majú dve sady spoločný niektorý z kľúčov? Prázdny kľúč sa neráta. Dve sady vydavateľa nesmú mať spoločnú ani
+/// polovicu – inak by strata jednej oslabila aj druhú (H506).
+pub const fn maju_spolocny(a: &VerejneKluce<'_>, b: &VerejneKluce<'_>) -> bool {
     const fn rovnaky(a: &str, b: &str) -> bool {
         let (a, b) = (a.as_bytes(), b.as_bytes());
-        if a.len() != b.len() {
+        if a.is_empty() || a.len() != b.len() {
             return false;
         }
         let mut i = 0;
@@ -98,7 +106,7 @@ pub const fn su_skusobne(k: &VerejneKluce<'_>) -> bool {
         }
         true
     }
-    rovnaky(k.p384, SKUSOBNE_KLUCE.p384) || rovnaky(k.slhdsa, SKUSOBNE_KLUCE.slhdsa)
+    rovnaky(a.p384, b.p384) || rovnaky(a.slhdsa, b.slhdsa)
 }
 
 /// Prečo podpis neplatí.
@@ -576,7 +584,12 @@ mod skusky {
         assert_eq!((p.as_str(), s.as_str()), (SKUSOBNE_KLUCE.p384, SKUSOBNE_KLUCE.slhdsa));
         assert!(su_skusobne(&SKUSOBNE_KLUCE));
         assert!(su_skusobne(&VerejneKluce { p384: "", ..SKUSOBNE_KLUCE }));
-        assert!(!su_skusobne(&verejne()) && !su_skusobne(&VerejneKluce { p384: "", slhdsa: "" }));
+        let prazdne = VerejneKluce { p384: "", slhdsa: "" };
+        assert!(!su_skusobne(&verejne()) && !su_skusobne(&prazdne));
+        // H506: spoločná stačí jedna polovica, prázdne sa nerátajú
+        let pol = VerejneKluce { slhdsa: SKUSOBNE_KLUCE.slhdsa, ..verejne() };
+        assert!(maju_spolocny(&pol, &SKUSOBNE_KLUCE) && maju_spolocny(&pol, &verejne()));
+        assert!(!maju_spolocny(&verejne(), &SKUSOBNE_KLUCE) && !maju_spolocny(&prazdne, &prazdne));
     }
 
     /// Tajné kľúče: uložiť a načítať, poškodené sa odmietnu, `Debug` nič neprezradí.

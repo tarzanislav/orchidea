@@ -24,6 +24,7 @@ vlastné overenie podľa tohto dokumentu a vzorov.
 | `ORCHIDEA kanal pouzivatel v2` | `stav-pouzivatel.txt` (kanál krabičiek u používateľa) |
 | `ORCHIDEA balik zberaca v2` | `popis.txt` balíka (zatiaľ vypnuté) |
 | `ORCHIDEA windows v2` | programy pre Windows (pripravené) |
+| `ORCHIDEA zmena klucov kanala v1` | `stav-pouzivatel.txt`, ktorý mení kľúče – len záložná sada (pripravené, sada je prázdna) |
 
 Iný projekt si zvolí vlastný: `<PROJEKT> <účel> v<číslo>`. **Vlastný projekt = vlastné kľúče**, nie len vlastný kontext.
 
@@ -80,6 +81,60 @@ pri preklade.
 | podpis ECDSA P-384 (aj s kontrolou) | 2,0 ms |
 | overenie ECDSA P-384 | 1,1 ms |
 | **overenie celého súboru podpisu (oba)** | **1,7 ms** |
+
+## Výmena kľúčov aktualizáciou (H506)
+
+Program verí len sade kľúčov, s ktorou bol zostavený. Novú sadu preto prinesie aktualizácia a od jej spustenia platí len nová.
+Štartér z karty podpis nekontroluje (overuje odtlačky súborov, ktoré už prešli podpisom), takže výmena naštartovaniu nebráni.
+
+**Čo ukázali skúšky** (`sklenik/klic/src/aktualizacia_pouzivatel/vymena_klucov.rs`, celá krabička v dočasnom priečinku, skúšobné kľúče):
+
+| Situácia | Ktorá sada platí | Dostane sa krabička na novú verziu? |
+|---|---|---|
+| Prechodná verzia podpísaná starou sadou, nesie novú | po reštarte nová, stará už nie | áno |
+| Výpadok prúdu pri zápise (v ktoromkoľvek súbore, pred zápisom stavu) | stará | áno, pri ďalšej kontrole |
+| Výpadok prúdu po zápise, počas skúšky, po potvrdení | nová | áno |
+| Návrat na potvrdenú verziu s **novou** sadou | nová | áno |
+| Návrat na potvrdenú verziu so **starou** sadou | stará | **len keď je vydanie podpísané aj starou sadou** (alebo záložnou) |
+| Návrat na pôvodný program z karty so **starou** sadou | stará | **len keď je terajšie vydanie podpísané aj starou sadou** (alebo záložnou). Staršie prechodné vydanie nestačí, krabička už prijala novšie |
+| Návrat na program z karty bez podpisu, ktorý pozná | stará | nie – kartu treba prepísať novým obrazom |
+
+**Postup výmeny.** Obidve konštanty v `sklenik/korene/src/kanal.rs` sa menia **naraz**: `VEREJNY_KLUC` aj meno súboru podpisu `PODPIS`
+(napr. `stav-pouzivatel-2.podpis`). Každá sada tak má vlastný súbor podpisu a jedno vydanie môže niesť oba. Skúška
+`h506_sada_a_subor_podpisu` zmenu len jednej z nich zastaví.
+
+1. Nová sada, záloha, doplniť `VEREJNY_KLUC` a `PODPIS`, zostaviť.
+2. Vydanie podpísať **starou aj novou** sadou, každou do jej súboru. Staré programy čítajú svoj súbor, nové svoj.
+3. Oba podpisy dávať na **každé** ďalšie vydanie, kým je v používaní karta, ktorej pôvodný program pozná starú sadu. Takú kartu vyradí
+   až prepísanie novým obrazom, nie aktualizácia.
+4. Až potom starú sadu prestať používať.
+
+Nástroj vydania (`--kanal-vydanie`) zatiaľ podpisuje jednou sadou; druhý podpis doň treba doplniť pred prvou výmenou.
+
+### Záložná sada
+
+Voliteľná druhá dvojica `ZALOZNY_KLUC` (**dnes prázdna**) je na stratu alebo únik hlavnej. Jej podpis platí, len keď:
+
+- hlavná sada podpis nespozná a záložná sedí vo vlastnom kontexte,
+- stav nesie práve jeden riadok `nove_kluce=<P-384> <SLH-DSA>` a žiadne nastavenia na diaľku,
+- nová sada nemá ani jeden kľúč spoločný s terajšou ani so záložnou,
+- stiahnutý program tieto kľúče naozaj nesie (inak by krabička ostala na starej sade),
+- platí všetko, čo pri hlavnej sade: procesor, novší čas zostavenia, nie staršie ako už prijaté, nie verzia, ktorá tu zlyhala.
+
+Podpis záložnou sadou patrí do súboru podpisu, ktorý čítajú programy so stratenou sadou. Tajná časť patrí **mimo počítača**, na ktorom
+je hlavná: kto má záložnú sadu, môže kľúče vymeniť. Obmedzenie na výmenu bráni omylu a bežnému používaniu, nenahrádza uloženie.
+
+**Prázdna záložná sada nemení nič:** rovnaké posudky, rovnaké požiadavky na sieť, rovnaké texty v denníku.
+
+**Porovnané možnosti:**
+
+| | A – podpis v tom istom súbore, vlastný kontext (**zvolené**) | B – samostatné osvedčenie o výmene kľúčov |
+|---|---|---|
+| čo krabička sťahuje | to isté ako dnes | ďalší súbor pri každej kontrole |
+| kde je platná sada | vždy v programe | v súbore na karte, mimo programu |
+| výpadok prúdu, návrat | rieši terajší zápis a štartér | treba ďalší zápis, kópie a pravidlá pre návrat |
+| návrat na program z karty | rovnaké pravidlo ako pri hlavnej sade | stará sada a osvedčenie by sa mohli rozísť |
+| kód navyše | posudok stavu a kontrola programu | rozbor, uloženie, obnova, poradie osvedčení |
 
 ## Kľúče na počítači vlastníka
 
