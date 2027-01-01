@@ -11,9 +11,9 @@ const ERROR_ALREADY_EXISTS: u32 = 183;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn CreateMutexW(bezpecnost: *const c_void, vlastnit: i32, meno: *const u16) -> isize;
+    fn CreateMutexW(bezpecnost: *const c_void, vlastnit: i32, meno: *const u16) -> *mut c_void;
     fn GetLastError() -> u32;
-    fn CloseHandle(h: isize) -> i32;
+    fn CloseHandle(h: *mut c_void) -> i32;
 }
 
 #[link(name = "user32")]
