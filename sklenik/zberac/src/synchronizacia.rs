@@ -743,38 +743,77 @@ fn rovnaky_zaciatok_server_miestny<S: Server>(
 
 // ---------------------------------------------------------------- R272: nový zberač pre Windows zo servera
 
+/// **H505:** čo zberač na PC vie o prevzatí medzi synchronizáciami – odmietnutá verzia sa nesťahuje dokola.
+#[derive(Debug, Default)]
+pub struct Prevzatie {
+    odmietnuta: Option<(String, std::time::Instant)>,
+}
+
+/// Odmietnutá verzia sa skúsi znova najskôr po tomto čase (len popis a podpis, 15 kB) – podpis môže prísť neskôr.
+const ZNOVA_ODMIETNUTA: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Zberač, ktorý si verziu preberá ([`prevezmi_zberac`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Zberac<'a> {
+    pub arch: &'a str,
+    pub verzia: &'a str,
+    pub cas: u64,
+    /// Kľúče vydavateľa (program: `kanal::VEREJNY_KLUC`).
+    pub kluce: &'a orchidea_kryptografia::dvojpodpis::VerejneKluce<'a>,
+}
+
 /// Zberač na PC si zo servera prevezme novšiu verziu zberača (balík `zberac-<arch>` – zberač a Zapisovač), ak ju
-/// server má: popis, potom súbory po kusoch do `_aktualizacia\.nove-zberac-<arch>\`, každý overený BLAKE3 podľa
-/// popisu, nakoniec výmena priečinka naraz (predošlý balík ostane ako `.predosla-…` do ďalšej výmeny). Nič sa
-/// nespúšťa – inštaláciu urobí [`crate::aktualizacia::nainstaluj`]. Vráti verziu, ak sa prevzala nová.
+/// server má: popis a podpis (**H505:** podpis a vek sa overia tu, server nerozhoduje), potom súbory po kusoch do
+/// `_aktualizacia\.nove-zberac-<arch>\`, každý overený BLAKE3 podľa popisu, nakoniec výmena priečinka naraz (predošlý
+/// balík ostane ako `.predosla-…` do ďalšej výmeny). Nič sa nespúšťa – inštaláciu urobí
+/// [`crate::aktualizacia::nainstaluj`]. Vráti verziu, ak sa prevzala nová.
 pub fn prevezmi_zberac<S: Server>(
     sv: &mut S,
     koren: &Path,
-    arch: &str,
-    verzia: &str,
-    cas: u64,
+    z: &Zberac<'_>,
+    stav: &mut Prevzatie,
 ) -> Result<Option<String>, String> {
-    use sklenik_korene::aktualizacia::{Balik, KUS_B, POPIS, odtlacok};
-    let t =
-        sv.text(&ziadost("ponuka-zberaca").s("arch", arch).s("verzia", verzia).s("cas", &cas.to_string()))?;
+    use sklenik_korene::aktualizacia::{KUS_B, NIE_JE_V_BALIKU, POPIS, odtlacok};
+    use sklenik_korene::podpis_balika;
+    let arch = z.arch;
+    let akt = koren.join(crate::aktualizacia::PRIECINOK);
+    let podpisy = podpis_balika::Stav::citaj(&akt);
+    let otazka = ziadost("ponuka-zberaca").s("arch", arch).s("verzia", z.verzia).s("cas", &z.cas.to_string());
+    let t = sv.text(&if podpisy.povinny { otazka.s(podpis_balika::POLE, "1") } else { otazka })?;
     let Some(nova) = t.strip_prefix("ok nova=").map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
-    let akt = koren.join(crate::aktualizacia::PRIECINOK);
+    if stav.odmietnuta.as_ref().is_some_and(|(v, kedy)| v == nova && kedy.elapsed() < ZNOVA_ODMIETNUTA) {
+        return Ok(None);
+    }
     let ciel = akt.join(format!("zberac-{arch}"));
+    let posud = |popis: &[u8], podpis: Option<&[u8]>| {
+        podpis_balika::posud(popis, podpis, podpisy.povinny, z.kluce, "zberac", arch)
+    };
     // rovnaká verzia už je v priečinku (prevzatá skôr, čaká na inštaláciu)
-    if fs::read_to_string(ciel.join(POPIS))
-        .ok()
-        .and_then(|t| Balik::z_textu(&t).ok())
-        .is_some_and(|b| b.verzia == nova)
+    if let Ok(popis) = fs::read(ciel.join(POPIS))
+        && posud(&popis, fs::read(ciel.join(podpis_balika::SUBOR)).ok().as_deref())
+            .is_ok_and(|p| p.balik.verzia == nova)
     {
         return Ok(None);
     }
     let popis = sv.bajty(&ziadost("popis-zberaca").s("arch", arch).s("nova", nova))?;
-    let text = String::from_utf8(popis.clone()).map_err(|_| "popis nie je text")?;
-    let b = Balik::z_textu(&text)?;
-    if b.druh != "zberac" || b.arch != arch || b.verzia != nova {
-        return Err(format!("server poslal iný balík ({}-{} {})", b.druh, b.arch, b.verzia));
+    let kus = ziadost("kus-zberaca").s("arch", arch).s("nova", nova).s("subor", podpis_balika::SUBOR);
+    let podpis = match sv.bajty(&kus.s("od", "0").s("kolko", &KUS_B.to_string())) {
+        Ok(p) => Some(p),
+        // server podpis nemá, alebo ho ešte nepozná
+        Err(e) if e.contains(NIE_JE_V_BALIKU) => None,
+        Err(e) => return Err(e),
+    };
+    let overeny = posud(&popis, podpis.as_deref())
+        .map_err(|e| e.to_string())
+        .and_then(|p| podpis_balika::over_vek(&p.balik, z.cas, podpisy.najvyssi("zberac", arch)).map(|()| p));
+    let podpis_balika::Posudeny { balik: b, bez_podpisu } = overeny.map_err(|e| {
+        stav.odmietnuta = Some((nova.to_string(), std::time::Instant::now()));
+        format!("verzia {nova}: {e} – ostáva terajšia verzia")
+    })?;
+    if b.verzia != nova {
+        return Err(format!("server poslal inú verziu ({}, čakal som {nova})", b.verzia));
     }
     let nove = akt.join(format!(".nove-zberac-{arch}"));
     let _ = fs::remove_dir_all(&nove);
@@ -799,6 +838,7 @@ pub fn prevezmi_zberac<S: Server>(
             d.extend_from_slice(&kus);
         }
         if d.len() as u64 != s.velkost || odtlacok(&d) != s.odtlacok {
+            stav.odmietnuta = Some((nova.to_string(), std::time::Instant::now()));
             return Err(format!("{}: nesedí s popisom", s.cesta));
         }
         let p = s.cesta.split('/').fold(nove.clone(), |p, k| p.join(k));
@@ -806,6 +846,9 @@ pub fn prevezmi_zberac<S: Server>(
             fs::create_dir_all(r).map_err(|e| e.to_string())?;
         }
         fs::write(&p, &d).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    if let Some(p) = podpis.filter(|_| bez_podpisu.is_none()) {
+        fs::write(nove.join(podpis_balika::SUBOR), p).map_err(|e| e.to_string())?;
     }
     fs::write(nove.join(POPIS), &popis).map_err(|e| e.to_string())?;
     let predosla = akt.join(format!(".predosla-zberac-{arch}"));
@@ -817,6 +860,10 @@ pub fn prevezmi_zberac<S: Server>(
         let _ = fs::rename(&predosla, &ciel);
         return Err(format!("výmena balíka: {e}"));
     }
+    if bez_podpisu.is_none() {
+        crate::podpis::prijmi(&akt, &b);
+    }
+    stav.odmietnuta = None;
     Ok(Some(nova.to_string()))
 }
 

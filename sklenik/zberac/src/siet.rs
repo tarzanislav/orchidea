@@ -179,6 +179,11 @@ fn verzia_krabicky(s: &Sprava) -> &str {
     s.pole("verzia").and_then(|v| v.split_whitespace().last()).unwrap_or("")
 }
 
+/// H505: pýta sa niekto, kto prijme len balík podpísaný vydavateľom (`podpis=1` – krabička a zberač na PC od H505)?
+fn len_podpisane(s: &Sprava) -> bool {
+    s.pole(sklenik_korene::podpis_balika::POLE) == Some("1")
+}
+
 /// R264: ponuka aktualizácie pre krabičku, ktorá ju vie prijať (`aktualizacia=1`) – text za „ok“.
 fn ponuka(z: &Zberac, s: &Sprava) -> String {
     if s.pole("aktualizacia") != Some("1") {
@@ -187,7 +192,7 @@ fn ponuka(z: &Zberac, s: &Sprava) -> String {
     let arch = s.pole("arch").unwrap_or("");
     let cas = s.pole("cas").and_then(|c| c.parse().ok()).unwrap_or(0);
     let verzia = verzia_krabicky(s);
-    let Some(b) = z.ponuky.ponuka("klic", arch, verzia, cas) else { return String::new() };
+    let Some(b) = z.ponuky.ponuka("klic", arch, verzia, cas, len_podpisane(s)) else { return String::new() };
     let kto = z.sklad.kto(s);
     // A 3. 12. 2026: krabičke s plnou kartou sa balík, ktorý sa nezmestí, neponúka (starý KLÍČ by kartu zaplnil znova)
     if let Some(dovod) = z.ponuky.nezmesti_sa(&kto, &b, verzia) {
@@ -241,6 +246,16 @@ fn ziadost_bajty(z: &Zberac, s: &Sprava) -> Result<Vec<u8>, String> {
         }
         _ => Err("neznáma žiadosť".into()),
     }
+}
+
+/// Riadok o neúspešnej žiadosti o aktualizáciu; chýbajúci podpis (H505) len raz na krabičku a verziu – krabička sa naň
+/// pýta opakovane, kým ho vlastník nepridá.
+fn chyba_ziadosti(z: &Zberac, s: &Sprava, e: Option<&String>) -> Option<String> {
+    let (e, kto) = (e?, z.sklad.kto(s));
+    let podpis = s.pole("subor") == Some(sklenik_korene::podpis_balika::SUBOR);
+    let pole = |k: &str| s.pole(k).unwrap_or("");
+    let raz = || z.ponuky.prvy_raz(&kto, &format!("podpis {} {}", pole("druh"), pole("nova")));
+    (!podpis || raz()).then(|| format!("{kto}: aktualizácia – {e}"))
 }
 
 /// A18 (4. 12. 2026): žiadosť krabičky o kus skúšobného média podľa odtlačku BLAKE3 – odpoveď bajtmi.
@@ -405,7 +420,7 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
         let (ramec, popis) = match sprava.pole("ziadost") {
             Some("popis" | "kus") => {
                 let r = ziadost_bajty(z, &sprava);
-                let popis = r.as_ref().err().map(|e| format!("{}: aktualizácia – {e}", z.sklad.kto(&sprava)));
+                let popis = chyba_ziadosti(z, &sprava, r.as_ref().err());
                 (zber::odpoved_bajty(&kluc, &nonce, r.as_deref().map_err(String::as_str)), popis)
             }
             // A18: skúšobné médiá podľa odtlačku (krabička s KLÍČOM od A18, po potvrdení verzie); chyba do okna raz
@@ -715,7 +730,7 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                 let cas = sprava.pole("cas").and_then(|c| c.parse().ok()).unwrap_or(0);
                 let t = z
                     .ponuky
-                    .ponuka("zberac", arch, verzia, cas)
+                    .ponuka("zberac", arch, verzia, cas, len_podpisane(&sprava))
                     .map_or("ok".into(), |b| format!("ok nova={}", b.verzia));
                 (zber::odpoved(&kluc, &nonce, &t), None)
             }

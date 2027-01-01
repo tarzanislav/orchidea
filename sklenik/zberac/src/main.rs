@@ -17,8 +17,8 @@
 //! prihlásení) · `--skryte` (Windows: len ikona v oblasti oznámení – spustenie po prihlásení) · `--adresa <ipv6>
 //! --porty <hladanie> <prenos>` (skúšky) · `--balik <priečinok> <druh> <procesor> <verzia> <čas>` (R264: zapíše
 //! `popis.txt` balíka aktualizácie – nástroj CI) · `--media <priečinok>` (A18: vypíše zoznam skúšobných médií
-//! `media.txt` – nástroj CI) · `--podpis-balika <priečinok balíka> <priečinok KLUCE>` (H328: podpis balíka –
-//! nástroj vydania, pozri [`podpis`]) · `--kanal-vydanie <priečinok KLUCE> <priečinok balíka> <výstup>
+//! `media.txt` – nástroj CI) · `--domace-podpis`, `--domace-over` (H505: podpis balíkov pre domáce krabičky, server
+//! a PC, pozri [`domace`]) · `--kanal-vydanie <priečinok KLUCE> <priečinok balíka> <výstup>
 //! [stabilny|skuska]` (H350: kanál obrazu u používateľa – `sklenik_korene::kanal`; H356: voľba kanála) ·
 //! `--kanal-kluce`, `--kluce-zaloha`, `--kluce-obnova` (H500: tajné kľúče vydavateľa, pozri [`kluce`]),
 //! `--kluce-odtlacok` (H503: odtlačok verejných kľúčov v programe).
@@ -42,6 +42,8 @@ mod aktualizacia;
 mod chyby;
 // H162: meno a ikona dlaždíc S2 a S3 na Domove z priečinka `_domov` – balík PC → server → krabičky
 mod domov;
+// H505: podpis balíkov pre domáce krabičky, server a PC (nástroj vlastníka)
+mod domace;
 mod export;
 #[cfg(any(windows, test))]
 mod farby;
@@ -58,6 +60,7 @@ mod nasadenie;
 #[cfg(windows)]
 mod okno;
 mod pocasie;
+// H505: najvyšší prijatý čas zostavenia (server a PC)
 mod podpis;
 mod problemy;
 mod siet;
@@ -321,24 +324,6 @@ fn opytaj_priecinok(s_oknom: bool) -> Option<PathBuf> {
     let _ = std::io::stdin().lock().read_line(&mut r);
     let r = r.trim().trim_matches('"');
     Some(if r.is_empty() { d } else { PathBuf::from(r) })
-}
-
-/// **H328, H500:** `--podpis-balika <priečinok balíka> <priečinok KLUCE>` podpíše `popis.txt` balíka oboma kľúčmi
-/// a zapíše `popis.podpis`; keď má zberač zostavené verejné kľúče, podpis nimi hneď overí (iný kľúč = chyba, súbor sa
-/// nezapíše).
-fn prikaz_podpisu(arg: &[String]) -> Result<(), String> {
-    let [priecinok, kluce] = arg else {
-        return Err("použitie: orchidea-zberac --podpis-balika <priečinok balíka> <priečinok KLUCE>".into());
-    };
-    let priecinok = std::path::Path::new(priecinok);
-    let popis = std::fs::read(priecinok.join(sklenik_korene::aktualizacia::POPIS))
-        .map_err(|e| format!("{}: {e}", sklenik_korene::aktualizacia::POPIS))?;
-    let tajne = kluce::nacitaj(std::path::Path::new(kluce), &kluce::SYSTEM)?;
-    let text = tajne.podpis(podpis::KONTEXT, &popis, &kluce::nahoda()?).ok_or("podpis sa nepodaril")?;
-    if !podpis::VEREJNE_KLUCE.is_empty() {
-        podpis::over(&popis, &text, podpis::VEREJNE_KLUCE)?;
-    }
-    std::fs::write(priecinok.join(podpis::SUBOR), text).map_err(|e| format!("{}: {e}", podpis::SUBOR))
 }
 
 /// **H350:** nástroj vydania kanála obrazu u používateľa (`sklenik_korene::kanal`) – len na počítači vlastníka:
@@ -690,7 +675,8 @@ fn main() {
                 "--balik",
                 "--server",
                 "--media",
-                "--podpis-balika",
+                "--domace-podpis",
+                "--domace-over",
                 "--kanal-kluce",
                 "--kluce-zaloha",
                 "--kluce-obnova",
@@ -742,9 +728,9 @@ fn main() {
             }
         });
     }
-    // H328: podpis balíka (nástroj vydania) – zápis `popis.podpis`
-    if arg.first().map(String::as_str) == Some("--podpis-balika") {
-        std::process::exit(match prikaz_podpisu(&arg[1..]) {
+    // H505: podpis balíkov pre domáce krabičky, server a PC a jeho kontrola (len počítač vlastníka)
+    if let Some(prikaz @ ("--domace-podpis" | "--domace-over")) = arg.first().map(String::as_str) {
+        std::process::exit(match domace::prikaz(prikaz, &arg[1..]) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("{e}");
@@ -1031,6 +1017,7 @@ fn main() {
             let mut nonce = synchronizacia::Nonce::default();
             let mut neuspechy = 0u32;
             let mut chyba_prevzatia = String::new();
+            let mut prevzatie = synchronizacia::Prevzatie::default();
             let mut chyba_sledovania = String::new();
             let mut chyba_domova = String::new();
             let mut chyba_tematickych = String::new();
@@ -1175,12 +1162,12 @@ fn main() {
                             // R272: novú verziu zberača pre Windows si PC prevezme zo servera (inštalácia sama – H25,
                             // kliknutím v okne alebo pri ďalšom spustení)
                             if cfg!(windows) {
+                                let vlastna = (aktualizacia::vlastna_arch(), aktualizacia::vlastna_verzia());
                                 match synchronizacia::prevezmi_zberac(
                                     &mut sv,
                                     &z.sklad.koren,
-                                    &aktualizacia::vlastna_arch(),
-                                    &aktualizacia::vlastna_verzia(),
-                                    aktualizacia::vlastny_cas(),
+                                    &aktualizacia::tento_zberac(&vlastna),
+                                    &mut prevzatie,
                                 ) {
                                     Ok(Some(v)) => {
                                         chyba_prevzatia.clear();
@@ -2056,13 +2043,14 @@ mod skusky {
         use sklenik_korene::aktualizacia as balik;
         let d = docasny("zberac-aktualizacia");
         let kluc = [9u8; 32];
-        let ponuky = aktualizacia::Ponuky::novy(&d);
+        let ponuky = aktualizacia::Ponuky::skusobne(&d);
         let b = ponuky.priecinok("klic", "aarch64").unwrap();
         std::fs::create_dir_all(b.join("usr").join("bin")).unwrap();
         let klic: Vec<u8> = (0..(balik::KUS_B * 2 + 777)).map(|i| (i * 7 % 251) as u8).collect();
         std::fs::write(b.join("init"), &klic).unwrap();
         std::fs::write(b.join("usr").join("bin").join("hevc_meranie"), b"HEVC").unwrap();
         balik::zbal_priecinok(&b, "klic", "aarch64", "f00d123", 2_000).unwrap();
+        let podpis = b.join(sklenik_korene::podpis_balika::SUBOR);
         let z = Arc::new(siet::Zberac {
             sklad: sklad::Sklad::novy(&d).unwrap(),
             ponuky,
@@ -2108,20 +2096,38 @@ mod skusky {
             n += 1;
             zber::poziadaj(adresa, &kluc, &[n; 12], &s, t)
         };
+        let mut stiahni = |nova: &str, kroky: &mut u32| {
+            let mut z = balik::Ziadost {
+                ziadaj: &mut ziadaj,
+                zaklad: &identita("abc1234"),
+                druh: "klic",
+                arch: "aarch64",
+                nova,
+                kluce: &orchidea_kryptografia::dvojpodpis::SKUSOBNE_KLUCE,
+                povinny: true,
+            };
+            balik::stiahni(&mut z, &mut |_| Ok(()), &mut |_, _| *kroky += 1)
+        };
+        // H505: krabička, ktorá vyžaduje podpis, nepodpísanú ani zle podpísanú verziu nedostane a sama ju neprijme;
+        // staršia krabička (bez `podpis=1`) ju dostala (vyššie)
+        let nova_otazka =
+            |n: u8| zber::posli(adresa, &kluc, &[n; 12], &otazka.clone().s("podpis", "1"), t).unwrap();
         let mut kroky = 0;
-        let st =
-            balik::stiahni(&mut ziadaj, &identita("abc1234"), "klic", "aarch64", "f00d123", &mut |_, _| {
-                kroky += 1
-            })
-            .unwrap();
+        assert_eq!(nova_otazka(50), "ok", "balík ešte nemá podpis");
+        assert_eq!(stiahni("f00d123", &mut kroky).unwrap_err(), balik::Chyba::BezPodpisu);
+        std::fs::write(&podpis, b"alg=nic\n").unwrap();
+        assert_eq!(nova_otazka(51), "ok", "zlý podpis");
+        assert!(matches!(stiahni("f00d123", &mut kroky), Err(balik::Chyba::Odmietnuty(_))));
+        assert_eq!(kroky, 0, "žiadny súbor sa nesťahoval");
+        crate::podpis::skusobny(&b);
+        assert_eq!(nova_otazka(52), "ok nova=f00d123", "vlastník podpísal");
+        let (st, bez_podpisu) = stiahni("f00d123", &mut kroky).unwrap();
+        assert_eq!(bez_podpisu, None);
         assert_eq!(st.balik.verzia, "f00d123");
         assert_eq!(st.subory, vec![klic.clone(), b"HEVC".to_vec()]);
         assert_eq!(kroky, 4, "KLÍČ v 3 kusoch, HEVC v 1");
         // iná verzia, než je ponúkaná, sa nepošle
-        assert!(
-            balik::stiahni(&mut ziadaj, &identita("abc1234"), "klic", "aarch64", "0000000", &mut |_, _| {})
-                .is_err()
-        );
+        assert!(stiahni("0000000", &mut kroky).is_err());
         // krabička s ponúkanou verziou (alebo novšou) už ponuku nedostane
         let nova = identita("f00d123").s("ziadost", "ponuka");
         assert_eq!(zber::posli(adresa, &kluc, &[40; 12], &nova, t).unwrap(), "ok");
@@ -2208,8 +2214,16 @@ mod skusky {
             zber::poziadaj(adresa, &kluc, &nonce, &s, t)
         };
         // balík prejde ako doteraz (R264) a nesie len zoznam médií
-        let st =
-            balik::stiahni(&mut ziadaj, &identita, "klic", "aarch64", "a18a18a", &mut |_, _| {}).unwrap();
+        let mut balik_klic = balik::Ziadost {
+            ziadaj: &mut ziadaj,
+            zaklad: &identita,
+            druh: "klic",
+            arch: "aarch64",
+            nova: "a18a18a",
+            kluce: &orchidea_kryptografia::dvojpodpis::SKUSOBNE_KLUCE,
+            povinny: false,
+        };
+        let (st, _) = balik::stiahni(&mut balik_klic, &mut |_| Ok(()), &mut |_, _| {}).unwrap();
         assert_eq!(st.balik.subory.len(), 2, "init a media.txt");
         let i = st.balik.subory.iter().position(|s| s.cesta == media::ZOZNAM).expect("zoznam médií v balíku");
         assert_eq!(media::Zoznam::z_textu(std::str::from_utf8(&st.subory[i]).unwrap()).unwrap(), zoznam);
@@ -2276,11 +2290,11 @@ mod skusky {
     /// BLAKE3, výmena priečinka); rovnakú verziu druhý raz nesťahuje; krabičke sa tým nič neponúka.
     #[test]
     fn r272_pc_prevezme_zberac_zo_servera() {
-        use sklenik_korene::aktualizacia as balik;
+        use sklenik_korene::{aktualizacia as balik, podpis_balika};
         let (ds, dp) = (docasny("r272-server"), docasny("r272-pc"));
         std::fs::create_dir_all(&dp).unwrap();
         let kluc = [7u8; 32];
-        let ponuky = aktualizacia::Ponuky::novy(&ds);
+        let ponuky = aktualizacia::Ponuky::skusobne(&ds);
         let b = ponuky.priecinok("zberac", "windows-x86_64").unwrap();
         std::fs::create_dir_all(&b).unwrap();
         let exe: Vec<u8> = (0..(balik::KUS_B + 4321)).map(|i| (i * 13 % 251) as u8).collect();
@@ -2311,27 +2325,42 @@ mod skusky {
             kluc,
             nonce: synchronizacia::Nonce::default(),
         };
-        let v = synchronizacia::prevezmi_zberac(&mut sv, &dp, "windows-x86_64", "abc0001", 1_000).unwrap();
-        assert_eq!(v.as_deref(), Some("beef123"));
-        let ciel = dp.join("_aktualizacia").join("zberac-windows-x86_64");
+        let mut stav = synchronizacia::Prevzatie::default();
+        let mut prevezmi = |dp: &std::path::Path, arch: &str, verzia: &str, cas: u64| {
+            let kluce = &orchidea_kryptografia::dvojpodpis::SKUSOBNE_KLUCE;
+            let z = synchronizacia::Zberac { arch, verzia, cas, kluce };
+            synchronizacia::prevezmi_zberac(&mut sv, dp, &z, &mut stav)
+        };
+        let w = "windows-x86_64";
+        let akt = |d: &std::path::Path| d.join(aktualizacia::PRIECINOK);
+        let ciel = akt(&dp).join("zberac-windows-x86_64");
+        // H505: PC, ktoré platný podpis ešte nevidelo, prevezme aj nepodpísaný balík (ako zberač spred H505)
+        assert_eq!(prevezmi(&dp, w, "abc0001", 1_000).unwrap().as_deref(), Some("beef123"));
+        assert!(!podpis_balika::Stav::citaj(&akt(&dp)).povinny);
         assert_eq!(std::fs::read(ciel.join("orchidea-zberac.exe")).unwrap(), exe);
+        // podpísaná novšia verzia podpis na PC zapne
+        balik::zbal_priecinok(&b, "zberac", w, "beef456", 6_000).unwrap();
+        crate::podpis::skusobny(&b);
+        assert_eq!(prevezmi(&dp, w, "abc0001", 1_000).unwrap().as_deref(), Some("beef456"));
+        assert!(podpis_balika::Stav::citaj(&akt(&dp)).povinny);
         assert_eq!(std::fs::read(ciel.join("sadic.exe")).unwrap(), b"SADIC");
-        // balík na PC je platný (Ponuky ho overí) a ponúka sa ako pripravený
-        let pc = aktualizacia::Ponuky::novy(&dp);
-        assert_eq!(pc.balik("zberac", "windows-x86_64").unwrap().unwrap().0.verzia, "beef123");
+        // balík na PC je platný aj s podpisom (Ponuky ho overia) a ponúka sa ako pripravený
+        let pc = aktualizacia::Ponuky::skusobne(&dp);
+        assert_eq!(pc.podpisany("zberac", w).unwrap().unwrap().0.verzia, "beef456");
         // druhý raz nič (už je), aktuálna verzia na PC nič, iná architektúra nič
-        assert_eq!(
-            synchronizacia::prevezmi_zberac(&mut sv, &dp, "windows-x86_64", "abc0001", 1_000).unwrap(),
-            None
-        );
-        assert_eq!(
-            synchronizacia::prevezmi_zberac(&mut sv, &dp, "windows-x86_64", "beef123", 5_000).unwrap(),
-            None
-        );
-        assert_eq!(
-            synchronizacia::prevezmi_zberac(&mut sv, &dp, "linux-x86_64", "abc0001", 1_000).unwrap(),
-            None
-        );
+        assert_eq!(prevezmi(&dp, w, "abc0001", 1_000).unwrap(), None);
+        assert_eq!(prevezmi(&dp, w, "beef456", 6_000).unwrap(), None);
+        assert_eq!(prevezmi(&dp, "linux-x86_64", "abc0001", 1_000).unwrap(), None);
+        // ďalšia verzia bez podpisu: server ju takému PC neponúkne, zberač spred H505 ju dostane
+        balik::zbal_priecinok(&b, "zberac", w, "beef789", 7_000).unwrap();
+        let podpis = b.join(podpis_balika::SUBOR);
+        std::fs::remove_file(&podpis).unwrap();
+        assert_eq!(prevezmi(&dp, w, "beef456", 6_000).unwrap(), None);
+        let otazka = Sprava::nova().s("ziadost", "ponuka-zberaca").s("arch", w).s("cas", "1000");
+        let t = Duration::from_secs(5);
+        let stary = zber::posli(SocketAddr::from((a, p)), &kluc, &[99; 12], &otazka, t);
+        assert_eq!(stary.unwrap(), "ok nova=beef789");
+        assert_eq!(pc.podpisany("zberac", w).unwrap().unwrap().0.verzia, "beef456", "ostala podpísaná");
         let _ = std::fs::remove_dir_all(&ds);
         let _ = std::fs::remove_dir_all(&dp);
     }

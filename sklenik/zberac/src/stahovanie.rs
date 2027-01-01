@@ -26,12 +26,21 @@
 //!    balíku; nový súbor s rovnakým obsahom (rovnaký popis a súbory na karte sedia) sa nevymieňa ([`rovnaky_balik`]).
 //!    Rovnaká chyba súboru sa ohlási znova najskôr po [`PRIPOMIENKA`]; po chybe pri sťahovaní alebo overení (napr.
 //!    pokazený súbor vydania) sa súbor znova sťahuje s odstupom ([`odstup`]), malá otázka na číslo ostáva každé 2 min.
+//! 6. **H505 (1. 1. 2027) – podpis vydavateľa:** CI vydáva balíky nepodpísané, podpis je samostatný súbor toho istého
+//!    vydania ([`Vydanie::podpis`]) a pridá ho vlastník zo svojho PC (`PODPISAT-DOMACE.bat`). Server sa pýta najprv na
+//!    podpis. **Kým je podpis povinný** ([`podpis_balika::Stav`]) a vydanie ho nemá, **potichu čaká** a balík nesťahuje.
+//!    Keď ho má, stiahne balík raz a ešte v pamäti overí podpis popisu, druh, vek a každý súbor ([`over_archiv`]) – až
+//!    potom niečo zapíše a vymení. Podpis, ktorý k balíku nepatrí (napr. ostal od predošlého), starší balík alebo
+//!    zmenený súbor: **jeden riadok** v denníku, ostáva terajší balík a tá istá dvojica podpis + balík sa už nesťahuje
+//!    ([`POSUDENE`]). Keď podpis patrí k balíku, ktorý na karte už je, len sa k nemu doplní. Server, ktorý ešte žiadny
+//!    platný podpis neoveril, berie vydania ako doteraz a výsledok overenia len píše.
 //!
 //! Podmienená požiadavka (`If-None-Match`) tu nepomôže: presmerovanie GitHubu (302) nemá pole `ETag` a má
 //! `Cache-Control: no-cache` [F, 8. 12. 2026]; je to jedna malá požiadavka na `github.com` (nie API – limit API sa
 //! nemíňa, odpoveď nemá polia `X-RateLimit-*`). Súbor sa sťahuje len pri inom čísle.
 
-use sklenik_korene::{aktualizacia, media};
+use orchidea_kryptografia::dvojpodpis::VerejneKluce;
+use sklenik_korene::{aktualizacia, media, podpis_balika};
 pub(crate) use sklenik_merania::sledovanie::overenie;
 pub use sklenik_merania::subory::VERZIE;
 use std::collections::HashMap;
@@ -43,6 +52,13 @@ pub const KAZDYCH: Duration = Duration::from_secs(2 * 60);
 /// Najväčší balík (rozbalený aj zbalený) – ochrana pamäte.
 const NAJVIAC: usize = 256 * 1024 * 1024;
 const REPOZITAR: &str = "https://github.com/tarzanislav/orchidea/releases/download";
+/// Najväčší súbor podpisu (skutočný má 10 722 bajtov).
+const NAJVIAC_PODPIS: usize = 64 * 1024;
+/// Vydanie alebo jeho súbor na GitHube nie je (404) – nie je to porucha, len sa čaká.
+const NIE_JE: &str = "vydanie zatiaľ nie je";
+/// H505: predpona kľúča v `.stiahnute.txt` – dvojica `<číslo podpisu> <číslo balíka>`, ktorá nesedela; znova sa
+/// nesťahuje.
+const POSUDENE: &str = "nesedi:";
 /// Súbor so zapamätanými číslami stiahnutých vydaní (v `_aktualizacia`).
 const STIAHNUTE: &str = ".stiahnute.txt";
 
@@ -53,6 +69,9 @@ pub struct Vydanie {
     pub subor: &'static str,
     /// priečinok balíka v `_aktualizacia` (aj koreň archívu)
     pub priecinok: &'static str,
+    /// H505: súbor toho istého vydania s podpisom vydavateľa nad `popis.txt` balíka (prázdne = nepodpisuje sa –
+    /// skúšobné médiá kryje zoznam odtlačkov v podpísanom balíku krabičiek)
+    pub podpis: &'static str,
 }
 
 /// Systém v pamäti krabičiek (KLÍČ, meranie, skúšobné súbory) – PC aj server zberača.
@@ -60,12 +79,14 @@ pub const KLIC: Vydanie = Vydanie {
     znacka: "aktualizacia-klic",
     subor: "aktualizacia-klic-aarch64.tar.gz",
     priecinok: "klic-aarch64",
+    podpis: "aktualizacia-klic-aarch64.podpis",
 };
 /// Zberač a Zapisovač pre Windows – stiahne ho server a zberač na PC si ho prevezme zo servera (R272).
 pub const ZBERAC_WINDOWS: Vydanie = Vydanie {
     znacka: "aktualizacia-zberac",
     subor: "aktualizacia-zberac-windows.tar.gz",
     priecinok: "zberac-windows-x86_64",
+    podpis: "aktualizacia-zberac-windows.podpis",
 };
 
 /// H33: zavádzacie súbory Raspberry Pi (jadrá, DTB, prekrytia, config.txt, cmdline.txt, odtlačky firmvéru) – tretí
@@ -75,6 +96,7 @@ pub const ZAVADZANIE: Vydanie = Vydanie {
     znacka: "aktualizacia-klic",
     subor: "aktualizacia-zavadzanie-aarch64.tar.gz",
     priecinok: "zavadzanie-aarch64",
+    podpis: "aktualizacia-zavadzanie-aarch64.podpis",
 };
 /// H33: server sťahuje zavádzacie súbory (~25 MB pri každom vydaní) – predvolene **nie**; zapne vlákno A spolu
 /// s prepínačom krabičky (`zavadzanie::ZAPNUTE_KRABICKY`) po prvej skúške s vlastníkom.
@@ -85,6 +107,7 @@ pub const MEDIA: Vydanie = Vydanie {
     znacka: "aktualizacia-klic",
     subor: "skusobne-media.tar",
     priecinok: crate::aktualizacia::MEDIA,
+    podpis: "",
 };
 
 impl Vydanie {
@@ -96,6 +119,16 @@ impl Vydanie {
     /// číslo).
     pub fn kluc(&self) -> String {
         format!("{}/{}", self.znacka, self.subor)
+    }
+
+    /// H505: súbor podpisu ako samostatný súbor vydania (vlastné číslo aj kľúč v `.stiahnute.txt`).
+    pub fn podpis(&self) -> Vydanie {
+        Vydanie { subor: self.podpis, ..*self }
+    }
+
+    /// Druh a procesor balíka (z mena priečinka).
+    pub fn druh_a_arch(&self) -> (&'static str, &'static str) {
+        self.priecinok.split_once('-').unwrap_or((self.priecinok, ""))
     }
 
     /// Meno do denníka: značka vydania; zavádzacie súbory s poznámkou (inak by mali rovnaký riadok ako balík
@@ -226,66 +259,82 @@ fn bezpecna(c: &str) -> bool {
         && c.split('/').all(|k| !k.is_empty() && k != "." && k != "..")
 }
 
-/// **H328:** výsledok overenia podpisu naposledy zapísaného balíka (do riadku „nové vydanie“; `None` = neoveruje sa).
-static POSLEDNY_PODPIS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Súbor `cesta` v priečinku balíka.
+fn v_baliku(d: &Path, cesta: &str) -> PathBuf {
+    cesta.split('/').fold(d.to_path_buf(), |p, k| p.join(k))
+}
 
-/// Zapíše súbory rozbaleného archívu vydania ([`rozbal_tar`]) do `ciel` (priečinok balíka) a overí každý súbor proti
-/// `popis.txt` (H328: a podpis vydavateľa nad popisom, ak je zapnutý). Vráti popis.
-fn zapis_a_over(
+/// **H505 – posúdi rozbalený archív vydania ešte v pamäti:** podpis popisu (`podpisy` – či je povinný), druh a procesor,
+/// vek a každý súbor proti popisu. Súbor, ktorý v popise nie je, je tiež chyba – podpis ho nekryje. Vráti balík a presné
+/// bajty popisu.
+pub fn over_archiv(
     subory: &[(String, Vec<u8>)],
     v: &Vydanie,
-    ciel: &Path,
-) -> Result<aktualizacia::Balik, String> {
+    podpis: Option<&[u8]>,
+    kluce: &VerejneKluce<'_>,
+    podpisy: &podpis_balika::Stav,
+) -> Result<(podpis_balika::Posudeny, Vec<u8>), String> {
     let predpona = format!("{}/", v.priecinok);
-    let _ = std::fs::remove_dir_all(ciel);
-    for (cesta, obsah) in subory {
+    let mut obsah: HashMap<&str, &[u8]> = HashMap::new();
+    for (cesta, data) in subory {
         let Some(c) = cesta.strip_prefix(&predpona) else {
             return Err(format!("archív: súbor mimo priečinka {} ({cesta})", v.priecinok));
         };
         if !bezpecna(c) {
             return Err(format!("archív: nebezpečná cesta {cesta}"));
         }
-        let p = ciel.join(c);
-        if let Some(r) = p.parent() {
-            std::fs::create_dir_all(r).map_err(|e| e.to_string())?;
+        if obsah.insert(c, data).is_some() {
+            return Err(format!("archív: súbor dvakrát ({cesta})"));
         }
-        std::fs::write(&p, obsah).map_err(|e| format!("{}: {e}", p.display()))?;
     }
-    let popis = std::fs::read_to_string(ciel.join(aktualizacia::POPIS)).map_err(|_| "archív bez popisu")?;
-    // H328: podpis vydavateľa nad popisom (vypnuté, kým zberač nemá zostavený verejný kľúč – `podpis::REZIM`)
-    let podpis = std::fs::read_to_string(ciel.join(crate::podpis::SUBOR)).ok();
-    let o_podpise = crate::podpis::posud(
-        crate::podpis::REZIM,
-        crate::podpis::VEREJNE_KLUCE,
-        popis.as_bytes(),
-        podpis.as_deref(),
-    )?;
-    if let Ok(mut p) = POSLEDNY_PODPIS.lock() {
-        *p = o_podpise;
-    }
-    let b = aktualizacia::Balik::z_textu(&popis).map_err(|e| format!("popis: {e}"))?;
-    for s in &b.subory {
-        let d = std::fs::read(ciel.join(&s.cesta)).map_err(|_| format!("chýba {}", s.cesta))?;
-        if d.len() as u64 != s.velkost || aktualizacia::odtlacok(&d) != s.odtlacok {
+    let popis = obsah.remove(aktualizacia::POPIS).ok_or("archív bez popisu")?;
+    let (druh, arch) = v.druh_a_arch();
+    let p =
+        podpis_balika::posud(popis, podpis, podpisy.povinny, kluce, druh, arch).map_err(|e| e.to_string())?;
+    podpis_balika::over_vek(&p.balik, 0, podpisy.najvyssi(druh, arch))?;
+    for s in &p.balik.subory {
+        let d = obsah.remove(s.cesta.as_str()).ok_or_else(|| format!("chýba {}", s.cesta))?;
+        if d.len() as u64 != s.velkost || aktualizacia::odtlacok(d) != s.odtlacok {
             return Err(format!("{} nesedí s popisom", s.cesta));
         }
     }
-    Ok(b)
+    if let Some(c) = obsah.keys().find(|c| **c != podpis_balika::SUBOR) {
+        return Err(format!("archív: súbor {c} nie je v popise"));
+    }
+    Ok((p, popis.to_vec()))
 }
 
-/// H90: archív nesie ten istý balík, aký už je v `ciel` – popis je rovnaký bajt po bajte a každý súbor na karte
-/// s ním sedí (veľkosť, BLAKE3). Taký balík sa nevymieňa (krabička, ktorá si ho práve sťahuje, o nič nepríde
-/// a predošlý balík `.predosla-…` ostane skutočne predošlou verziou).
-fn rovnaky_balik(subory: &[(String, Vec<u8>)], v: &Vydanie, ciel: &Path) -> bool {
-    let cesta = format!("{}/{}", v.priecinok, aktualizacia::POPIS);
-    let Some((_, novy)) = subory.iter().find(|(c, _)| *c == cesta) else { return false };
-    let Ok(stary) = std::fs::read_to_string(ciel.join(aktualizacia::POPIS)) else { return false };
-    if novy.as_slice() != stary.as_bytes() {
-        return false;
+/// Zapíše overený balík `b` ([`over_archiv`]) do priečinka `ciel` a prečíta ho späť (karta servera). Chyba je tu vždy
+/// chyba karty, nie vydania.
+fn zapis_balik(
+    subory: &[(String, Vec<u8>)],
+    b: &aktualizacia::Balik,
+    popis: &[u8],
+    podpis: Option<&[u8]>,
+    ciel: &Path,
+) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(ciel);
+    std::fs::create_dir_all(ciel).map_err(|e| e.to_string())?;
+    let zapis = |p: &Path, d: &[u8]| std::fs::write(p, d).map_err(|e| format!("{}: {e}", p.display()));
+    for (cesta, data) in subory {
+        let Some((_, c)) = cesta.split_once('/').filter(|(_, c)| b.subor(c).is_some()) else { continue };
+        let p = v_baliku(ciel, c);
+        if let Some(r) = p.parent() {
+            std::fs::create_dir_all(r).map_err(|e| e.to_string())?;
+        }
+        zapis(&p, data)?;
     }
-    let Ok(b) = aktualizacia::Balik::z_textu(&stary) else { return false };
+    if let Some(p) = podpis {
+        zapis(&ciel.join(podpis_balika::SUBOR), p)?;
+    }
+    zapis(&ciel.join(aktualizacia::POPIS), popis)?;
+    if sedi_na_disku(b, ciel) { Ok(()) } else { Err("balík po zápise na kartu nesedí s popisom".into()) }
+}
+
+/// Má priečinok `ciel` každý súbor balíka `b` (veľkosť, BLAKE3)?
+fn sedi_na_disku(b: &aktualizacia::Balik, ciel: &Path) -> bool {
     b.subory.iter().all(|s| {
-        std::fs::read(s.cesta.split('/').fold(ciel.to_path_buf(), |p, k| p.join(k)))
+        std::fs::read(v_baliku(ciel, &s.cesta))
             .is_ok_and(|d| d.len() as u64 == s.velkost && aktualizacia::odtlacok(&d) == s.odtlacok)
     })
 }
@@ -320,7 +369,7 @@ fn zisti_cislo(v: &Vydanie, o: &orchidea_siet::x509::Overenie) -> Result<String,
         .map_err(|e| e.to_string())?;
     match (odp.hlavicka.stav, odp.hlavicka.pole("location")) {
         (301 | 302 | 303 | 307 | 308, Some(kam)) => Ok(cislo_vydania(kam)),
-        (404, _) => Err("vydanie zatiaľ nie je".into()),
+        (404, _) => Err(NIE_JE.into()),
         (s, _) => Err(format!("GitHub odpovedal {s}")),
     }
 }
@@ -331,7 +380,8 @@ fn stiahni_subor(v: &Vydanie, o: &orchidea_siet::x509::Overenie) -> Result<Vec<u
     if odp.hlavicka.stav != 200 {
         return Err(format!("sťahovanie: stav {}", odp.hlavicka.stav));
     }
-    odp.telo.cele(NAJVIAC).map_err(|e| format!("sťahovanie: {e}"))
+    let najviac = if v.subor.ends_with(".podpis") { NAJVIAC_PODPIS } else { NAJVIAC };
+    odp.telo.cele(najviac).map_err(|e| format!("sťahovanie: {e}"))
 }
 
 /// Odkiaľ sa berú súbory vydaní – GitHub ([`GitHub`]) alebo skúšobný zdroj v testoch (bez siete).
@@ -375,48 +425,120 @@ fn uloz_stiahnute(akt: &Path, zoznam: &[(String, String)]) {
     let _ = std::fs::write(akt.join(STIAHNUTE), t);
 }
 
-/// Je číslo `cislo` súboru vydania `v` už stiahnuté? Platí aj zápis spred H90 (kľúč len značka): číslo súboru je na
-/// GitHube jedinečné, takže zhoda čísla patrí práve tomuto súboru – po prechode sa tak nič nesťahuje znova.
-fn uz_stiahnute(zoznam: &[(String, String)], v: &Vydanie, cislo: &str) -> bool {
-    zoznam.iter().any(|(z, c)| c == cislo && (*z == v.kluc() || z == v.znacka))
-}
-
-/// Zapamätá číslo súboru `v` pod vlastným kľúčom; zápis spred H90 s tým istým číslom (patril tomuto súboru) zmizne.
-/// Vráti, či sa zoznam zmenil.
-fn zapamataj(zoznam: &mut Vec<(String, String)>, v: &Vydanie, cislo: &str) -> bool {
+/// Zapamätá číslo súboru `v` pod vlastným kľúčom; zápis spred H90 (kľúč len značka) zmizne.
+fn zapamataj(zoznam: &mut Vec<(String, String)>, v: &Vydanie, cislo: &str) {
     let k = v.kluc();
-    let stary = |(z, c): &(String, String)| z == v.znacka && c == cislo;
-    if zoznam.iter().any(|(z, c)| *z == k && c == cislo) && !zoznam.iter().any(stary) {
-        return false;
-    }
-    zoznam.retain(|(z, c)| *z != k && !(z == v.znacka && c == cislo));
+    zoznam.retain(|(z, _)| *z != k && z != v.znacka);
     zoznam.push((k, cislo.to_string()));
-    true
 }
 
-/// Jedna kontrola súboru vydania: `Ok(Some(verzia))` = nový balík stiahnutý a pripravený, `Ok(None)` = nič nové.
-/// Súbor sa sťahuje len pri inom čísle súboru ako pri poslednom stiahnutí **tohto súboru** (H90).
-pub fn skontroluj(v: &Vydanie, koren: &Path, zdroj: &mut dyn Zdroj) -> Result<Option<String>, String> {
+/// Výsledok jednej kontroly súboru vydania ([`skontroluj`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kontrola {
+    /// nič nové, alebo nové vydanie ešte nemá povinný podpis (čaká sa potichu)
+    Nic,
+    /// nový balík stiahnutý, overený a pripravený; dôvod, prečo podpis neplatí (`None` = platí)
+    Novy(String, Option<String>),
+    /// podpis patrí k balíku, ktorý už na karte je – len sa k nemu doplnil
+    Podpisany(String),
+}
+
+/// Jedna kontrola súboru vydania: najprv podpis, potom balík (H505). Súbor sa sťahuje len pri inom čísle súboru podpisu
+/// ako pri poslednom prijatí **tohto súboru** (H90) a tá istá odmietnutá dvojica sa nesťahuje znova.
+pub fn skontroluj(
+    v: &Vydanie,
+    koren: &Path,
+    zdroj: &mut dyn Zdroj,
+    kluce: &VerejneKluce<'_>,
+) -> Result<Kontrola, String> {
     let akt = koren.join(crate::aktualizacia::PRIECINOK);
     std::fs::create_dir_all(&akt).map_err(|e| e.to_string())?;
-    let cislo = zdroj.cislo(v)?;
+    // vydanie bez podpisu (alebo sa práve vymieňa) nie je chyba – vlastník ho ešte nepodpísal
+    let cislo = |zdroj: &mut dyn Zdroj, v: &Vydanie| match zdroj.cislo(v) {
+        Ok(c) => Ok(Some(c)),
+        Err(e) if e == NIE_JE => Ok(None),
+        Err(e) => Err(e),
+    };
+    let vp = v.podpis();
+    let (druh, arch) = v.druh_a_arch();
+    let podpisy = podpis_balika::Stav::citaj(&akt);
+    let cislo_podpisu = cislo(zdroj, &vp)?;
+    if cislo_podpisu.is_none() && podpisy.povinny {
+        return Ok(Kontrola::Nic);
+    }
     let mut zoznam = nacitaj_stiahnute(&akt);
     let ciel = akt.join(v.priecinok);
-    let ma_balik = ciel.join(aktualizacia::POPIS).exists();
-    if ma_balik && uz_stiahnute(&zoznam, v, &cislo) {
-        if zapamataj(&mut zoznam, v, &cislo) {
-            uloz_stiahnute(&akt, &zoznam);
-        }
-        return Ok(None);
+    let popis_na_karte = std::fs::read(ciel.join(aktualizacia::POPIS)).ok();
+    let zapisane =
+        |zoznam: &[(String, String)], k: &str, c: &str| zoznam.iter().any(|(z, x)| z == k && x == c);
+    if let Some(c) = &cislo_podpisu
+        && zapisane(&zoznam, &vp.kluc(), c)
+        && popis_na_karte.is_some()
+        && ciel.join(podpis_balika::SUBOR).exists()
+    {
+        return Ok(Kontrola::Nic);
     }
-    let tar = rozbal_gzip(&zdroj.stiahni(v)?)?;
-    let subory = rozbal_tar(&tar)?;
-    drop(tar);
-    // H90: nové číslo, no ten istý balík (napr. CI nahralo súbor znova) – nič sa nevymieňa ani neohlasuje
-    if ma_balik && rovnaky_balik(&subory, v, &ciel) {
-        zapamataj(&mut zoznam, v, &cislo);
+    let Some(cislo_balika) = cislo(zdroj, v)? else { return Ok(Kontrola::Nic) };
+    let ten_isty = popis_na_karte.is_some() && zapisane(&zoznam, &v.kluc(), &cislo_balika);
+    if cislo_podpisu.is_none() && ten_isty {
+        return Ok(Kontrola::Nic);
+    }
+    let posudene = (
+        format!("{POSUDENE}{}", v.kluc()),
+        format!("{} {cislo_balika}", cislo_podpisu.as_deref().unwrap_or("-")),
+    );
+    if zapisane(&zoznam, &posudene.0, &posudene.1) {
+        return Ok(Kontrola::Nic);
+    }
+    let nesedi = |zoznam: &mut Vec<(String, String)>| {
+        zoznam.retain(|(z, _)| *z != posudene.0);
+        zoznam.push(posudene.clone());
+        uloz_stiahnute(&akt, zoznam);
+    };
+    let podpis = cislo_podpisu.as_ref().map(|_| zdroj.stiahni(&vp)).transpose()?;
+    // balík na karte je práve ten podpísaný (prvá verzia s H505, alebo CI nahralo ten istý balík znova) – nesťahuje sa
+    if let (Some(c), Some(podpis), Some(popis)) = (&cislo_podpisu, &podpis, &popis_na_karte)
+        && let Ok(b) = podpis_balika::over_popis(popis, podpis, kluce, druh, arch)
+        && sedi_na_disku(&b, &ciel)
+    {
+        let novy = ciel.join(format!("{}.novy", podpis_balika::SUBOR));
+        std::fs::write(&novy, podpis)
+            .and_then(|()| std::fs::rename(&novy, ciel.join(podpis_balika::SUBOR)))
+            .map_err(|e| format!("zápis podpisu: {e}"))?;
+        zapamataj(&mut zoznam, &vp, c);
         uloz_stiahnute(&akt, &zoznam);
-        return Ok(None);
+        crate::podpis::prijmi(&akt, &b);
+        return Ok(Kontrola::Podpisany(b.verzia));
+    }
+    if ten_isty && !podpisy.povinny {
+        // balík už máme a podpis k nemu nepatrí; kým nie je povinný, len sa to povie
+        nesedi(&mut zoznam);
+        return Err("podpis vydania k balíku nepatrí – čakám na nový (zatiaľ nie je povinný)".into());
+    }
+    let subory = {
+        let tar = rozbal_gzip(&zdroj.stiahni(v)?)?;
+        rozbal_tar(&tar)?
+    };
+    let (p, popis) = match over_archiv(&subory, v, podpis.as_deref(), kluce, &podpisy) {
+        Ok(x) => x,
+        Err(e) => {
+            nesedi(&mut zoznam);
+            return Err(format!(
+                "vydanie neberiem: {e}; ostáva terajšia verzia, čakám na nový podpis alebo vydanie"
+            ));
+        }
+    };
+    let (b, podpis) = (p.balik, podpis.filter(|_| p.bez_podpisu.is_none()));
+    if podpis.is_none() {
+        if cislo_podpisu.is_some() {
+            nesedi(&mut zoznam);
+        }
+        // H90: nové číslo, no ten istý balík (napr. CI nahralo súbor znova) – nič sa nevymieňa ani neohlasuje
+        if popis_na_karte.as_ref() == Some(&popis) && sedi_na_disku(&b, &ciel) {
+            zapamataj(&mut zoznam, v, &cislo_balika);
+            uloz_stiahnute(&akt, &zoznam);
+            return Ok(Kontrola::Nic);
+        }
     }
     let nove: PathBuf = akt.join(format!(".nove-{}", v.priecinok));
     // R270: miesto na karte servera – oddiel FAT má 256 MiB, nové karty od A19 1 GiB (29. 11. 2026 od 08:01
@@ -427,14 +549,10 @@ pub fn skontroluj(v: &Vydanie, koren: &Path, zdroj: &mut dyn Zdroj) -> Result<Op
     if ciel.exists() {
         let _ = std::fs::remove_dir_all(&predosla);
     }
-    let _ = std::fs::remove_dir_all(&nove);
-    let b = match zapis_a_over(&subory, v, &nove) {
-        Ok(b) => b,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&nove);
-            return Err(e);
-        }
-    };
+    if let Err(e) = zapis_balik(&subory, &b, &popis, podpis.as_deref(), &nove) {
+        let _ = std::fs::remove_dir_all(&nove);
+        return Err(e);
+    }
     // výmena naraz: starý balík → .predosla-…, nový na jeho miesto
     if ciel.exists() {
         let _ = std::fs::remove_dir_all(&predosla);
@@ -444,10 +562,14 @@ pub fn skontroluj(v: &Vydanie, koren: &Path, zdroj: &mut dyn Zdroj) -> Result<Op
         let _ = std::fs::rename(&predosla, &ciel);
         return Err(format!("výmena balíka: {e}"));
     }
-    zapamataj(&mut zoznam, v, &cislo);
+    zapamataj(&mut zoznam, v, &cislo_balika);
+    if let (Some(c), Some(_)) = (&cislo_podpisu, &podpis) {
+        zapamataj(&mut zoznam, &vp, c);
+        crate::podpis::prijmi(&akt, &b);
+    }
     uloz_stiahnute(&akt, &zoznam);
     zapis_verziu(koren, &b.verzia, b.cas, &b.druh);
-    Ok(Some(b.verzia))
+    Ok(Kontrola::Novy(b.verzia, p.bez_podpisu))
 }
 
 // ---------------------------------------------------------------- A18: skúšobné médiá
@@ -623,6 +745,7 @@ pub fn kolo(
     zdroj: &mut dyn Zdroj,
     stav: &mut Stav,
     teraz: Instant,
+    kluce: &VerejneKluce<'_>,
 ) -> Vec<String> {
     let mut riadky = Vec::new();
     for v in vydania {
@@ -631,28 +754,34 @@ pub fn kolo(
             continue;
         }
         let mut s = Sledovany { zdroj: &mut *zdroj, stiahol: false };
-        match skontroluj(v, koren, &mut s) {
-            Ok(Some(verzia)) => {
+        match skontroluj(v, koren, &mut s, kluce) {
+            Ok(Kontrola::Novy(verzia, bez_podpisu)) => {
                 stav.uspech(&kluc, true);
                 if *v == KLIC {
                     // nový balík krabičiek môže mať nový zoznam médií – skúsiť hneď
                     stav.chyby.remove(&MEDIA.kluc());
                 }
                 riadky.push(format!(
-                    "GitHub: nové vydanie {} → {verzia} stiahnuté a overené – {}",
+                    "GitHub: nové vydanie {} → {verzia} stiahnuté a overené – {} · {}",
                     v.meno(),
                     if v.priecinok.starts_with("zberac") {
                         "zberač na PC si ho prevezme (inštalácia sama alebo kliknutím v okne, R272)"
                     } else {
                         "ponúkam krabičkám"
-                    }
+                    },
+                    bez_podpisu.map_or("podpis vydavateľa ✓ (H505)".into(), |e| format!(
+                        "{e} (H505, zatiaľ nie je povinný)"
+                    ))
                 ));
-                // H328: výsledok overenia podpisu vydavateľa (len keď je podpis zapnutý)
-                if let Some(p) = POSLEDNY_PODPIS.lock().ok().and_then(|mut p| p.take()) {
-                    riadky.push(format!("GitHub: vydanie {} → {verzia}: {p}", v.meno()));
-                }
             }
-            Ok(None) => stav.uspech(&kluc, false),
+            Ok(Kontrola::Podpisany(verzia)) => {
+                stav.uspech(&kluc, true);
+                riadky.push(format!(
+                    "GitHub: {} {verzia} – podpis vydavateľa doplnený k balíku, ktorý tu už je (H505)",
+                    v.meno()
+                ));
+            }
+            Ok(Kontrola::Nic) => stav.uspech(&kluc, false),
             Err(e) => {
                 let stiahol = s.stiahol;
                 riadky.extend(stav.chyba(&kluc, format!("{}: GitHub – {e}", v.meno()), stiahol, teraz));
@@ -686,7 +815,8 @@ pub fn spusti(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>) 
         let mut stav = Stav::default();
         std::thread::sleep(Duration::from_secs(30));
         loop {
-            for t in kolo(&vydania(), &koren, &mut GitHub::default(), &mut stav, Instant::now()) {
+            let kluce = sklenik_korene::kanal::VEREJNY_KLUC;
+            for t in kolo(&vydania(), &koren, &mut GitHub::default(), &mut stav, Instant::now(), kluce) {
                 hlas(&t);
             }
             std::thread::sleep(KAZDYCH);
@@ -695,7 +825,7 @@ pub fn spusti(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>) 
 }
 
 #[cfg(test)]
-mod skusky {
+pub(crate) mod skusky {
 
     #[test]
     fn r275_zoznam_verzii_kazda_raz() {
@@ -721,13 +851,17 @@ mod skusky {
     }
 
     use super::*;
+    use orchidea_kryptografia::dvojpodpis::SKUSOBNE_KLUCE as K;
 
     fn rozbal_a_over(tar: &[u8], v: &Vydanie, ciel: &Path) -> Result<aktualizacia::Balik, String> {
-        zapis_a_over(&rozbal_tar(tar)?, v, ciel)
+        let subory = rozbal_tar(tar)?;
+        let (p, popis) = over_archiv(&subory, v, None, &K, &podpis_balika::Stav::default())?;
+        zapis_balik(&subory, &p.balik, &popis, None, ciel)?;
+        Ok(p.balik)
     }
 
     /// Archív tar s jedným súborom (hlavička ustar so správnym súčtom).
-    fn tar(subory: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn tar(subory: &[(&str, &[u8])]) -> Vec<u8> {
         let mut v = Vec::new();
         for (meno, obsah) in subory {
             let mut h = [0u8; 512];
@@ -749,7 +883,7 @@ mod skusky {
     }
 
     /// gzip s uloženým (nekomprimovaným) blokom DEFLATE – na skúšku hlavičky a pätičky.
-    fn gzip(d: &[u8]) -> Vec<u8> {
+    pub(crate) fn gzip(d: &[u8]) -> Vec<u8> {
         let mut v = vec![0x1F, 0x8B, 8, 0x08, 0, 0, 0, 0, 0, 3];
         v.extend_from_slice(b"a.tar\0");
         for (k, kus) in d.chunks(65535).enumerate() {
@@ -764,7 +898,7 @@ mod skusky {
         v
     }
 
-    fn docasny(meno: &str) -> PathBuf {
+    pub(crate) fn docasny(meno: &str) -> PathBuf {
         let zaklad = if cfg!(target_family = "wasm") { PathBuf::from(".") } else { std::env::temp_dir() };
         let n =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -921,25 +1055,25 @@ mod skusky {
         // skúška v CI sťahuje obe vydania aj vo Windows (vlastné HTTPS, BCryptGenRandom) – na PC vlastníka nie
         for v in [KLIC, ZBERAC_WINDOWS] {
             let t = std::time::Instant::now();
-            match skontroluj(&v, &d, &mut GitHub::default()) {
-                // vydanie sa práve vymieňa (CI ho zmazalo a vytvára nové) – nie je to chyba sťahovania
-                Err(e) if e.contains("zatiaľ nie je") => {
-                    println!("{}: {e}", v.znacka);
+            let kluce = sklenik_korene::kanal::VEREJNY_KLUC;
+            let verzia = match skontroluj(&v, &d, &mut GitHub::default(), kluce).unwrap() {
+                // vydanie sa práve vymieňa (CI ho zmazalo a vytvára nové), alebo ho po zapnutí podpisu (prvý balík ho
+                // mal) vlastník ešte nepodpísal – nie je to chyba sťahovania
+                Kontrola::Nic => {
+                    println!("{}: nič na prevzatie", v.znacka);
                     continue;
                 }
-                r => {
-                    let verzia = r.unwrap().expect("prvé stiahnutie");
-                    assert_eq!(verzia.len(), 7);
-                    println!(
-                        "{}: {verzia} stiahnuté a overené za {:.1} s",
-                        v.znacka,
-                        t.elapsed().as_secs_f64()
-                    );
+                Kontrola::Novy(verzia, podpis) => {
+                    println!("{}: {}", v.znacka, podpis.as_deref().unwrap_or("podpis vydavateľa ✓"));
+                    verzia
                 }
-            }
+                k => panic!("prvé stiahnutie: {k:?}"),
+            };
+            assert_eq!(verzia.len(), 7);
+            println!("{}: {verzia} stiahnuté a overené za {:.1} s", v.znacka, t.elapsed().as_secs_f64());
             assert_eq!(
-                skontroluj(&v, &d, &mut GitHub::default()).unwrap(),
-                None,
+                skontroluj(&v, &d, &mut GitHub::default(), kluce).unwrap(),
+                Kontrola::Nic,
                 "druhá kontrola nič nesťahuje"
             );
             assert!(
@@ -1066,7 +1200,7 @@ mod skusky {
         let mut stav = Stav::default();
         let t0 = Instant::now();
 
-        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0);
+        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0, &K);
         assert_eq!(r.len(), 4, "{r:#?}");
         assert_eq!(s_textom(&r, "nové vydanie aktualizacia-klic → a627bee").len(), 1, "{r:#?}");
         assert_eq!(s_textom(&r, "nové vydanie aktualizacia-klic (zavádzacie súbory RPi) → a627bee").len(), 1);
@@ -1078,7 +1212,7 @@ mod skusky {
 
         // ďalšie kontroly toho istého vydania: len malá otázka na číslo, nič sa nesťahuje ani nepíše
         for k in 1..=3u32 {
-            let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * k);
+            let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * k, &K);
             assert!(r.is_empty(), "kolo {k}: {r:#?}");
         }
         for v in [KLIC, ZAVADZANIE, ZBERAC_WINDOWS, MEDIA] {
@@ -1102,66 +1236,26 @@ mod skusky {
         // nový commit: balík krabičiek a zavádzanie raz „nové vydanie“, zberač (rovnaký súbor) nič
         z.daj(&KLIC, "k2", klic("c8e6510", 1_796_003_600));
         z.daj(&ZAVADZANIE, "z2", zavadzanie("c8e6510", 1_796_003_600));
-        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * 4);
+        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * 4, &K);
         assert_eq!(r.len(), 2, "{r:#?}");
         assert_eq!(s_textom(&r, "nové vydanie aktualizacia-klic → c8e6510").len(), 1, "{r:#?}");
         assert_eq!(s_textom(&r, "(zavádzacie súbory RPi) → c8e6510").len(), 1, "{r:#?}");
         assert_eq!((z.stiahnute(&KLIC), z.stiahnute(&ZAVADZANIE), z.stiahnute(&ZBERAC_WINDOWS)), (2, 2, 1));
         assert_eq!(verzia_v(&merania, KLIC.priecinok), "c8e6510");
         assert_eq!(verzia_v(&merania, ".predosla-klic-aarch64"), "a627bee");
-        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * 5);
+        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * 5, &K);
         assert!(r.is_empty(), "{r:#?}");
         assert_eq!((z.stiahnute(&KLIC), z.stiahnute(&ZAVADZANIE)), (2, 2));
 
         // CI nahralo ten istý balík znova (nové číslo súboru, rovnaký obsah): stiahne sa raz, nevymieňa sa
         z.daj(&KLIC, "k3", klic("c8e6510", 1_796_003_600));
         for k in 6..=7u32 {
-            let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * k);
+            let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * k, &K);
             assert!(r.is_empty(), "{r:#?}");
         }
         assert_eq!(z.stiahnute(&KLIC), 3);
         assert_eq!(verzia_v(&merania, ".predosla-klic-aarch64"), "a627bee", "predošlá verzia ostala");
         assert!(!akt.join(".nove-klic-aarch64").exists());
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// H90: zápis `.stiahnute.txt` spred H90 (kľúč len značka – posledný stiahnutý súbor vydania) – po prechode sa
-    /// stiahne nanajvýš ten súbor, ktorého číslo v zázname nie je, a aj ten sa pri rovnakom obsahu nevymieňa.
-    #[test]
-    fn h90_zapis_spred_h90() {
-        let d = docasny("h90-stary");
-        let merania = d.join("merania");
-        let mut z = Skusobny::default();
-        z.daj(&KLIC, "k1", subor_vydania(&d, &KLIC, "a627bee", 5, &[("init", b"INIT")]));
-        z.daj(&ZAVADZANIE, "z1", subor_vydania(&d, &ZAVADZANIE, "a627bee", 5, &[("kernel8.img", b"J")]));
-        z.daj(&ZBERAC_WINDOWS, "w1", subor_vydania(&d, &ZBERAC_WINDOWS, "a627bee", 5, &[("a.exe", b"MZ")]));
-        let vsetky = [KLIC, ZBERAC_WINDOWS, ZAVADZANIE];
-        let t0 = Instant::now();
-        assert_eq!(kolo(&vsetky, &merania, &mut z, &mut Stav::default(), t0).len(), 3);
-        let akt = merania.join(crate::aktualizacia::PRIECINOK);
-        let cislo = |v: &Vydanie| z.subory[v.subor].0.clone();
-        // starý server: zavádzanie stiahnuté posledné prepísalo číslo balíka krabičiek
-        uloz_stiahnute(
-            &akt,
-            &[
-                ("aktualizacia-klic".into(), cislo(&ZAVADZANIE)),
-                ("aktualizacia-zberac".into(), cislo(&ZBERAC_WINDOWS)),
-            ],
-        );
-        let mut stav = Stav::default();
-        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH);
-        assert!(r.is_empty(), "rovnaký obsah – žiadne „nové vydanie“: {r:#?}");
-        assert_eq!(
-            (z.stiahnute(&KLIC), z.stiahnute(&ZAVADZANIE), z.stiahnute(&ZBERAC_WINDOWS)),
-            (2, 1, 1),
-            "zavádzanie a zberač sa podľa starého zápisu nesťahujú"
-        );
-        let r = kolo(&vsetky, &merania, &mut z, &mut stav, t0 + KAZDYCH * 2);
-        assert!(r.is_empty(), "{r:#?}");
-        assert_eq!((z.stiahnute(&KLIC), z.stiahnute(&ZAVADZANIE)), (2, 1));
-        let zoznam = nacitaj_stiahnute(&akt);
-        assert_eq!(zoznam.len(), 3, "{zoznam:?}");
-        assert!(zoznam.iter().all(|(k, _)| k.contains('/')), "starý zápis prevedený: {zoznam:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1180,37 +1274,37 @@ mod skusky {
         let mut stav = Stav::default();
         let t0 = Instant::now();
         let min = |m: u64| t0 + Duration::from_secs(m * 60);
-        let r = kolo(&vydania, &merania, &mut z, &mut stav, t0);
+        let r = kolo(&vydania, &merania, &mut z, &mut stav, t0, &K);
         assert_eq!(r.len(), 2, "{r:#?}");
         assert_eq!(s_textom(&r, "nové vydanie aktualizacia-klic → a627bee").len(), 1);
         let chyba = "aktualizacia-klic (zavádzacie súbory RPi): GitHub – spojenie: sieť je nedostupná";
         assert_eq!(s_textom(&r, chyba).len(), 1, "{r:#?}");
         // výpadok siete: malá otázka každé kolo, rovnaká chyba sa nepíše
         for m in [2, 4, 6] {
-            assert!(kolo(&vydania, &merania, &mut z, &mut stav, min(m)).is_empty());
+            assert!(kolo(&vydania, &merania, &mut z, &mut stav, min(m), &K).is_empty());
         }
         assert_eq!((z.otazky(&ZAVADZANIE), z.otazky(&KLIC)), (4, 4));
         assert_eq!(z.stiahnute(&KLIC), 1, "chyba zavádzania balík krabičiek nesťahuje znova");
         // po 6 h tá istá chyba raz znova (pripomienka)
-        assert_eq!(kolo(&vydania, &merania, &mut z, &mut stav, min(7 * 60)).len(), 1);
-        assert!(kolo(&vydania, &merania, &mut z, &mut stav, min(7 * 60 + 2)).is_empty());
+        assert_eq!(kolo(&vydania, &merania, &mut z, &mut stav, min(7 * 60), &K).len(), 1);
+        assert!(kolo(&vydania, &merania, &mut z, &mut stav, min(7 * 60 + 2), &K).is_empty());
         // sieť je späť – zavádzacie súbory raz „nové vydanie“, potom ticho
         z.chyba = None;
-        let r = kolo(&vydania, &merania, &mut z, &mut stav, min(7 * 60 + 4));
+        let r = kolo(&vydania, &merania, &mut z, &mut stav, min(7 * 60 + 4), &K);
         assert_eq!(r.len(), 1, "{r:#?}");
         assert!(r[0].contains("(zavádzacie súbory RPi) → a627bee"), "{r:#?}");
-        assert!(kolo(&vydania, &merania, &mut z, &mut stav, min(7 * 60 + 6)).is_empty());
+        assert!(kolo(&vydania, &merania, &mut z, &mut stav, min(7 * 60 + 6), &K).is_empty());
         assert_eq!((z.stiahnute(&KLIC), z.stiahnute(&ZAVADZANIE)), (1, 1));
 
         // pokazený súbor vydania (nie je gzip): raz v denníku, sťahuje sa po 2, 4, 8 … min, nie každé kolo
         z.daj(&KLIC, "k2", b"pokazene".to_vec());
         let t1 = min(8 * 60);
         let po = |m: u64| t1 + Duration::from_secs(m * 60);
-        let r = kolo(&vydania, &merania, &mut z, &mut stav, t1);
+        let r = kolo(&vydania, &merania, &mut z, &mut stav, t1, &K);
         assert_eq!(r, ["aktualizacia-klic: GitHub – nie je gzip"]);
         let mut stiahnutia = Vec::new();
         for m in (2..=30).step_by(2) {
-            assert!(kolo(&vydania, &merania, &mut z, &mut stav, po(m)).is_empty());
+            assert!(kolo(&vydania, &merania, &mut z, &mut stav, po(m), &K).is_empty());
             stiahnutia.push(z.stiahnute(&KLIC));
         }
         // pokusy v 0, 2, 6, 14, 30 min (odstup 2, 4, 8, 16)
@@ -1218,10 +1312,232 @@ mod skusky {
         assert_eq!(verzia_v(&merania, KLIC.priecinok), "a627bee", "pokazený súbor nič nevymenil");
         // opravené vydanie: hneď po odstupe raz „nové vydanie“
         z.daj(&KLIC, "k3", subor_vydania(&d, &KLIC, "c8e6510", 6, &[("init", b"INIT2")]));
-        let r = kolo(&vydania, &merania, &mut z, &mut stav, po(62));
+        let r = kolo(&vydania, &merania, &mut z, &mut stav, po(62), &K);
         assert_eq!(r.len(), 1, "{r:#?}");
         assert!(r[0].contains("nové vydanie aktualizacia-klic → c8e6510"), "{r:#?}");
-        assert!(kolo(&vydania, &merania, &mut z, &mut stav, po(64)).is_empty());
+        assert!(kolo(&vydania, &merania, &mut z, &mut stav, po(64), &K).is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // ------------------------------------------------------------ H505: podpis vydavateľa
+
+    /// Súbor vydania s balíkom a k nemu podpis verejným skúšobným kľúčom.
+    fn podpisane(
+        d: &Path,
+        v: &Vydanie,
+        verzia: &str,
+        cas: u64,
+        subory: &[(&str, &[u8])],
+    ) -> (Vec<u8>, Vec<u8>) {
+        let balik = subor_vydania(d, v, verzia, cas, subory);
+        (balik, crate::podpis::skusobny(&d.join(format!("zdroj-{verzia}-{}", v.priecinok))))
+    }
+
+    /// Server s jednou krabičkovou značkou: vydania, kolá po dvoch minútach a počítadlá.
+    struct Server {
+        d: PathBuf,
+        z: Skusobny,
+        stav: Stav,
+        t0: Instant,
+        kol: u32,
+    }
+
+    impl Server {
+        fn novy(meno: &str) -> Server {
+            Server {
+                d: docasny(meno),
+                z: Skusobny::default(),
+                stav: Stav::default(),
+                t0: Instant::now(),
+                kol: 0,
+            }
+        }
+        fn kolo(&mut self) -> Vec<String> {
+            self.kol += 1;
+            let teraz = self.t0 + Duration::from_secs(3600) * self.kol;
+            kolo(&[KLIC], &self.d.join("merania"), &mut self.z, &mut self.stav, teraz, &K)
+        }
+        /// Päť kôl, v ktorých sa nesmie nič stiahnuť ani napísať.
+        fn ticho(&mut self, preco: &str) {
+            let pred = (self.z.stiahnute(&KLIC), self.z.stiahnute(&KLIC.podpis()));
+            for _ in 0..5 {
+                assert!(self.kolo().is_empty(), "{preco}");
+            }
+            assert_eq!((self.z.stiahnute(&KLIC), self.z.stiahnute(&KLIC.podpis())), pred, "{preco}");
+        }
+        fn akt(&self) -> PathBuf {
+            self.d.join("merania").join(crate::aktualizacia::PRIECINOK)
+        }
+        fn verzia(&self) -> String {
+            verzia_v(&self.d.join("merania"), KLIC.priecinok)
+        }
+        fn ma_podpis(&self) -> bool {
+            self.akt().join(KLIC.priecinok).join(podpis_balika::SUBOR).exists()
+        }
+        fn povinny(&self) -> bool {
+            podpis_balika::Stav::citaj(&self.akt()).povinny
+        }
+        fn bez_podpisu(&mut self) {
+            self.z.subory.remove(KLIC.podpis);
+        }
+    }
+
+    /// Cesta prvej verzie s H505: balík príde starou cestou, vlastník ho podpíše → podpis sa len doplní (bez nového
+    /// sťahovania) a odvtedy je povinný. Ďalšie vydanie potichu čaká na podpis; podpis predošlého balíka pri novom je
+    /// jeden riadok, nie poplach; so správnym podpisom sa balík stiahne.
+    #[test]
+    fn h505_prechod_a_cakanie_na_podpis() {
+        let mut s = Server::novy("h505-prechod");
+        let (b1, p1) = podpisane(&s.d, &KLIC, "aaa1111", 1000, &[("init", b"PRVY")]);
+        s.z.daj(&KLIC, "b1", b1.clone());
+        let r = s.kolo();
+        assert!(r.len() == 1 && r[0].contains("→ aaa1111") && r[0].contains("nie je povinný"), "{r:?}");
+        assert!(!s.ma_podpis() && !s.povinny());
+        s.ticho("nepodpísaný balík je prijatý");
+        // dvojklik vlastníka
+        s.z.daj(&KLIC.podpis(), "p1", p1.clone());
+        let r = s.kolo();
+        assert!(r.len() == 1 && r[0].contains("podpis vydavateľa doplnený"), "{r:?}");
+        assert!(s.ma_podpis() && s.povinny());
+        assert_eq!(
+            (s.z.stiahnute(&KLIC), s.z.stiahnute(&KLIC.podpis())),
+            (1, 1),
+            "balík sa nesťahoval znova"
+        );
+        s.ticho("po podpise");
+        let otazky = s.z.otazky(&KLIC);
+        s.ticho("v pokoji");
+        assert_eq!(s.z.otazky(&KLIC), otazky, "v pokoji jediná malá otázka – na podpis");
+        // CI vydalo novú verziu bez podpisu: ticho, nič sa nesťahuje
+        let (b2, p2) = podpisane(&s.d, &KLIC, "bbb2222", 2000, &[("init", b"DRUHY")]);
+        s.z.daj(&KLIC, "b2", b2);
+        s.bez_podpisu();
+        s.ticho("čaká na podpis");
+        // podpis starého balíka pri novom: terajší balík je stále ten podpísaný
+        s.z.daj(&KLIC.podpis(), "p1-znova", p1);
+        let r = s.kolo();
+        assert!(r.len() == 1 && r[0].contains("doplnený"), "{r:?}");
+        assert_eq!((s.verzia().as_str(), s.z.stiahnute(&KLIC)), ("aaa1111", 1));
+        s.ticho("podpis starého balíka");
+        // správny podpis
+        s.z.daj(&KLIC.podpis(), "p2", p2);
+        let r = s.kolo();
+        assert!(r.len() == 1 && r[0].contains("→ bbb2222") && r[0].contains("podpis vydavateľa ✓"), "{r:?}");
+        assert!(s.verzia() == "bbb2222" && s.ma_podpis());
+        assert_eq!(s.z.stiahnute(&KLIC), 2);
+        s.ticho("po prevzatí");
+        // CI to isté vydalo znova (iné čísla) a vlastník znova podpísal: nesťahuje sa
+        s.z.daj(&KLIC, "b2b", b1);
+        s.bez_podpisu();
+        s.ticho("znova vydané");
+        assert_eq!(s.verzia(), "bbb2222");
+        let _ = std::fs::remove_dir_all(&s.d);
+    }
+
+    /// Povinný podpis: zlý, cudzí, starší balík a zmenený súbor sa odmietnu – jeden riadok, jedno stiahnutie, ostáva
+    /// terajší balík; nový podpis sa hneď skúsi.
+    #[test]
+    fn h505_odmietnute_vydania() {
+        let mut s = Server::novy("h505-odmietnute");
+        let (b1, p1) = podpisane(&s.d, &KLIC, "aaa1111", 1000, &[("init", b"PRVY")]);
+        s.z.daj(&KLIC, "b1", b1);
+        s.z.daj(&KLIC.podpis(), "p1", p1);
+        assert!(s.kolo()[0].contains("podpis vydavateľa ✓"));
+        assert!(s.povinny() && s.ma_podpis());
+        let (b2, p2) = podpisane(&s.d, &KLIC, "bbb2222", 2000, &[("init", b"DRUHY")]);
+        let (stary, ps) = podpisane(&s.d, &KLIC, "ccc3333", 999, &[("init", b"STARY")]);
+        // balík iného druhu, hoci správne podpísaný, pod menom balíka krabičiek
+        let (cudzi, pc) = podpisane(&s.d, &ZAVADZANIE, "ddd4444", 3000, &[("init", b"CUDZI")]);
+        // súbor zmenený po podpise a súbor, ktorý v popise nie je
+        let popis = std::fs::read(s.d.join("zdroj-bbb2222-klic-aarch64").join(aktualizacia::POPIS)).unwrap();
+        let (init, popis_c) = ("klic-aarch64/init", "klic-aarch64/popis.txt");
+        let zmeneny = gzip(&tar(&[(init, b"DRUHX"), (popis_c, &popis)]));
+        let navyse = gzip(&tar(&[(init, b"DRUHY"), ("klic-aarch64/usr/x", b"X"), (popis_c, &popis)]));
+        let mut pokazeny = p2.clone();
+        pokazeny[100] ^= 1;
+        let pripady: [(&str, &[u8], &[u8], &str); 7] = [
+            ("zlý podpis", &b2, &pokazeny, "podpis vydavateľa neplatí"),
+            ("nie je podpis", &b2, b"<html>", "podpis vydavateľa neplatí"),
+            ("podpis iného balíka", &b2, &ps, "podpis vydavateľa neplatí"),
+            ("starší", &stary, &ps, "staršia ako už prijatá"),
+            ("iný druh", &cudzi, &pc, "mimo priečinka"),
+            ("zmenený súbor", &zmeneny, &p2, "init nesedí"),
+            ("súbor navyše", &navyse, &p2, "nie je v popise"),
+        ];
+        for (meno, balik, podpis, cast) in pripady {
+            let pred = s.z.stiahnute(&KLIC);
+            s.z.daj(&KLIC, &format!("b-{meno}"), balik.to_vec());
+            s.z.daj(&KLIC.podpis(), &format!("p-{meno}"), podpis.to_vec());
+            let r = s.kolo();
+            assert!(r.len() == 1 && r[0].contains(cast) && r[0].contains("ostáva terajšia"), "{meno}: {r:?}");
+            assert_eq!(s.z.stiahnute(&KLIC), pred + 1, "{meno}");
+            s.ticho(meno);
+            assert!(s.verzia() == "aaa1111" && s.ma_podpis(), "{meno}");
+            assert!(!s.akt().join(".nove-klic-aarch64").exists(), "{meno}");
+        }
+        // krabičky dostávajú stále overený balík
+        let p = crate::aktualizacia::Ponuky::skusobne(&s.d.join("merania"));
+        assert_eq!(p.podpisany("klic", "aarch64").unwrap().unwrap().0.verzia, "aaa1111");
+        // k tomu istému balíku príde správny podpis
+        s.z.daj(&KLIC, "b2", b2);
+        s.z.daj(&KLIC.podpis(), "p2", p2);
+        assert!(s.kolo()[0].contains("→ bbb2222"));
+        assert_eq!(s.verzia(), "bbb2222");
+        let _ = std::fs::remove_dir_all(&s.d);
+    }
+
+    /// Výpadok v polovici: sieť pri podpise alebo balíku, nedokončený priečinok po vypnutí prúdu, stratený balík aj
+    /// poškodená značka – vždy sa dá pokračovať a podpis ostáva povinný.
+    #[test]
+    fn h505_vypadok_v_polovici() {
+        let mut s = Server::novy("h505-vypadok");
+        let (b1, p1) = podpisane(&s.d, &KLIC, "aaa1111", 1000, &[("init", b"PRVY")]);
+        let (b2, p2) = podpisane(&s.d, &KLIC, "bbb2222", 2000, &[("init", b"DRUHY")]);
+        s.z.daj(&KLIC, "b1", b1);
+        s.z.daj(&KLIC.podpis(), "p1", p1);
+        assert_eq!(s.kolo().len(), 1);
+        s.z.daj(&KLIC, "b2", b2);
+        s.z.daj(&KLIC.podpis(), "p2", p2);
+        for subor in [KLIC.podpis, KLIC.subor] {
+            s.z.chyba = Some(subor);
+            assert!(s.kolo().iter().all(|r| r.contains("sieť je nedostupná")));
+            assert_eq!(s.verzia(), "aaa1111");
+        }
+        s.z.chyba = None;
+        // prúd vypadol počas zápisu nového balíka a medzi premenovaniami (balík na mieste chýba)
+        let akt = s.akt();
+        std::fs::create_dir_all(akt.join(".nove-klic-aarch64")).unwrap();
+        std::fs::write(akt.join(".nove-klic-aarch64").join("init"), b"DRU").unwrap();
+        std::fs::rename(akt.join(KLIC.priecinok), akt.join(".predosla-klic-aarch64")).unwrap();
+        // poškodené obe kópie značky: podpis ostáva povinný
+        for k in podpis_balika::SUBORY_STAVU {
+            std::fs::write(akt.join(k), b"").unwrap();
+        }
+        assert!(s.povinny());
+        assert!(s.kolo()[0].contains("→ bbb2222"));
+        assert!(s.verzia() == "bbb2222" && s.ma_podpis() && s.povinny());
+        s.ticho("po obnove");
+        let _ = std::fs::remove_dir_all(&s.d);
+    }
+
+    /// Podpis, ktorý nesedí (napr. iný kľúč v programe), server pred zapnutím neodreže: balík príde, dôvod je v denníku.
+    #[test]
+    fn h505_zly_podpis_pred_zapnutim() {
+        let mut s = Server::novy("h505-iny-kluc");
+        let (b1, _) = podpisane(&s.d, &KLIC, "aaa1111", 1000, &[("init", b"PRVY")]);
+        let (b2, _) = podpisane(&s.d, &KLIC, "bbb2222", 2000, &[("init", b"DRUHY")]);
+        s.z.daj(&KLIC, "b1", b1);
+        assert_eq!(s.kolo().len(), 1);
+        s.z.daj(&KLIC.podpis(), "zly1", b"alg=nic\n".to_vec());
+        let r = s.kolo();
+        assert!(r.len() == 1 && r[0].contains("k balíku nepatrí"), "{r:?}");
+        s.ticho("zlý podpis k prijatému balíku");
+        s.z.daj(&KLIC, "b2", b2);
+        s.z.daj(&KLIC.podpis(), "zly2", b"alg=nic\n".to_vec());
+        let r = s.kolo();
+        assert!(r.len() == 1 && r[0].contains("→ bbb2222") && r[0].contains("neplatí"), "{r:?}");
+        assert!(!s.povinny() && !s.ma_podpis() && s.verzia() == "bbb2222");
+        s.ticho("po prevzatí");
+        let _ = std::fs::remove_dir_all(&s.d);
     }
 }
