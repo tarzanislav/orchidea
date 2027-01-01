@@ -1965,6 +1965,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchidea-aktualizacia"
+version = "0.1.0"
+dependencies = [
+ "orchidea-jadro",
+ "orchidea-kryptografia",
+ "orchidea-media",
+ "orchidea-siet",
+ "sklenik-korene",
+]
+
+[[package]]
 name = "orchidea-dlazdice"
 version = "0.1.0"
 dependencies = [
@@ -2060,6 +2071,7 @@ name = "orchidea-okno"
 version = "0.2.0"
 dependencies = [
  "lyra-ladenie",
+ "orchidea-aktualizacia",
  "orchidea-jadro",
  "orchidea-media",
  "orchidea-prehravanie",

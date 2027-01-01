@@ -218,6 +218,7 @@ impl Strazca<'_> {
             Err(_) => Skuska::Nenabehla,
         };
         zmaz(&s.zije());
+        let _ = std::fs::remove_dir_all(s.skuska());
         match vysledok {
             Skuska::Zije if okno => {
                 z.ukonci_fazu();

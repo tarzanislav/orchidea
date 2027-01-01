@@ -600,6 +600,11 @@ impl Riadenie {
         self.ziadost.take()
     }
 
+    /// Sťahuje sa niečo, alebo to čaká v rade?
+    pub fn stahuje(&self) -> bool {
+        self.rad.snimka().iter().any(|u| matches!(u.stav, StavUlohy::Bezi | StavUlohy::Caka))
+    }
+
     /// Titulok okna (pri sťahovaní s percentami).
     pub fn titulok(&self) -> String {
         let bezi = self.rad.snimka().into_iter().find(|u| u.stav == StavUlohy::Bezi);

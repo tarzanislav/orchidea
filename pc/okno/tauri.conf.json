@@ -27,6 +27,7 @@
         "headerImage": "instalator/hlava.bmp",
         "compression": "none",
         "languages": ["Slovak"],
+        "installerHooks": "instalator/haky.nsh",
         "customLanguageFiles": { "Slovak": "instalator/Slovak.nsh" }
       }
     }

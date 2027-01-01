@@ -89,7 +89,8 @@ pub(crate) fn teraz() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Skúšobná zostava: má sa nová verzia tváriť, že nenabehla? V ostrom programe vždy nie.
-pub fn ma_zlyhat() -> bool {
-    cfg!(feature = "skusobne") && std::env::var_os("ORCHIDEA_SKUSKA_NENABEHNI").is_some()
+/// Skúšobná zostava: má sa verzia s týmto časom tváriť, že nenabehla? V ostrom programe vždy nie.
+pub fn ma_zlyhat(cas: u64) -> bool {
+    cfg!(feature = "skusobne")
+        && std::env::var("ORCHIDEA_SKUSKA_NENABEHNI").is_ok_and(|t| t == cas.to_string())
 }

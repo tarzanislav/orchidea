@@ -24,6 +24,7 @@ enum Sprava {
     Otvor(String, Sender<Result<Dielo, String>>),
     /// koľké riadenie to je (po prepnutí režimu je nové) a kde sa v diele je
     Miesto(u64, Box<KdeSom>),
+    Stahuje(Sender<bool>),
     Zobud,
     Koniec(Sender<()>),
 }
@@ -125,6 +126,13 @@ impl Hostitel {
             .priprav(plati)
     }
 
+    /// Sťahuje sa niečo, alebo to čaká? Keď riadenie práve nestíha odpovedať, radšej áno.
+    pub fn stahuje(&self) -> bool {
+        let (tx, rx) = channel();
+        let poslane = self.posli.send(Sprava::Stahuje(tx)).is_ok();
+        poslane && rx.recv_timeout(Duration::from_secs(2)) != Ok(false)
+    }
+
     /// Zastaví sťahovania (rozpracované ostanú uložené a dajú sa dokončiť) a počká na to najviac 3 sekundy.
     pub fn ukonci(&self) {
         let (tx, rx) = channel();
@@ -196,6 +204,9 @@ fn slucka(
                 r.vybrany_priecinok(p);
             }
             Ok(Sprava::Hudba(p)) => r.vybrana_hudba(p),
+            Ok(Sprava::Stahuje(odpoved)) => {
+                let _ = odpoved.send(r.stahuje());
+            }
             Ok(Sprava::Otvor(co, odpoved)) => {
                 let _ = odpoved.send(r.otvor_dielo(&co, &hlas));
             }

@@ -6,12 +6,16 @@ on:
   push:
     branches:
       - "a-stahovanie-**"
+      - "a-windows-**"
       - "pc-rozhranie"
       - "b-windows-**"
       - "c-rozhranie-**"
     paths:
       - "aplikacia/stahovac/**"
       - "aplikacia/zberac-okno/**"
+      - "aplikacia/aktualizacia/**"
+      - "sklenik/korene/**"
+      - "kryptografia/**"
       - "sklenik/merania/**"
       - "lyra/stiahnutie/**"
       - "lyra/iptv/**"
@@ -127,6 +131,11 @@ jobs:
             ~/.cargo/registry
             pc/okno/target
           key: okno-${{ hashFiles('pc/okno/Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Verzia programu – čas a odtlačok commitu (podľa nich sa aktualizuje)
+        shell: bash
+        run: |
+          echo "ORCHIDEA_CAS=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+          echo "ORCHIDEA_COMMIT=${GITHUB_SHA::12}" >> "$GITHUB_ENV"
       - name: Program a inštalátor
         shell: bash
         run: |
@@ -137,6 +146,15 @@ jobs:
         run: |
           ./nastroje/skuska_okna.ps1 pc/okno/target/release/ORCHIDEA.exe "$env:RUNNER_TEMP/samotest"
           ./nastroje/skuska_okna.ps1 pc/okno/target/release/ORCHIDEA.exe "$env:RUNNER_TEMP/samotest" -Zberac
+          if (-not (Select-String -Quiet "verzia $env:ORCHIDEA_CAS $env:ORCHIDEA_COMMIT" "$env:RUNNER_TEMP/samotest/samotest-okno.txt")) { throw 'program nepozná svoju verziu, neaktualizoval by sa' }
+      - name: V ostrom programe nie sú skúšobné kľúče
+        shell: pwsh
+        run: |
+          foreach ($f in @('pc/okno/target/release/ORCHIDEA.exe') + (Get-ChildItem pc/okno/target/release/bundle/nsis/*-setup.exe).FullName) {
+            $t = [IO.File]::ReadAllText((Resolve-Path $f), [Text.Encoding]::GetEncoding(28591))
+            if ($t.Contains('ORCHIDEA_SKUSOBNA_ZOSTAVA_NEVYDAVAT')) { throw "$f je skúšobná zostava" }
+            if (-not $t.Contains('windows-stabilne')) { throw "$f nevie, kde sú nové verzie" }
+          }
       - name: Skúšky riadenia prehrávača
         working-directory: pc/okno
         run: cargo test --locked --release --features tauri/custom-protocol
@@ -158,6 +176,8 @@ jobs:
           mkdir -p z/ORCHIDEA && cp pc/okno/target/release/ORCHIDEA.exe LICENSE z/ORCHIDEA/
           (cd z && 7z a -tzip ../$b/ORCHIDEA-bez-instalacie.zip ORCHIDEA >/dev/null)
           printf 'commit %s\r\n' "${GITHUB_SHA::7}" > $b/verzia.txt
+          # podklad na podpis (PODPISAT-WINDOWS.bat); nepodpísaný inštalátor sa sám nikam nevydá
+          printf 'commit=%s\r\ncas=%s\r\n' "$GITHUB_SHA" "$ORCHIDEA_CAS" > $b/vydanie.txt
           (cd $b && sha256sum *) | sed 's/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -169,3 +189,46 @@ jobs:
           name: snimka-okna
           path: ${{ runner.temp }}/samotest/*.png
           if-no-files-found: ignore
+
+  aktualizacia:
+    name: aktualizácia zo starej verzie na novú a návrat (skúšobné kľúče)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - name: Motor aktualizácií – odmietnutia, výpadky, zámena súboru, skutočné procesy
+        run: cargo test --locked --release -p orchidea-aktualizacia
+      - name: Skúšobné vydanie
+        run: cargo build --locked --release -p orchidea-aktualizacia --features skusobne --example skusobne_vydanie
+      - name: Rozhranie
+        working-directory: pc/rozhranie
+        shell: bash
+        run: npm ci --no-audit --no-fund && npm run program
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            pc/okno/target
+          key: okno-skusobne-${{ hashFiles('pc/okno/Cargo.lock', 'rust-toolchain.toml') }}
+      # dve verzie toho istého programu; líšia sa časom zostavenia. Skúšobné zostavy sa nikam nenahrávajú
+      - name: Stará a nová skúšobná verzia
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tauri" --no-audit --no-fund @tauri-apps/cli@2.13.1
+          mkdir -p "$RUNNER_TEMP/verzie" && cd pc/okno
+          for v in stara:1700000000 nova:1800000000; do
+            ORCHIDEA_CAS="${v#*:}" ORCHIDEA_COMMIT="${v%:*}" "$RUNNER_TEMP/tauri/node_modules/.bin/tauri" build --ci \
+              --bundles nsis --features skusobne-aktualizacie -- --locked
+            mv target/release/bundle/nsis/*-setup.exe "$RUNNER_TEMP/verzie/${v%:*}.exe"
+          done
+      - name: Aktualizácia, návrat a odinštalovanie
+        shell: pwsh
+        run: >-
+          ./nastroje/skuska_aktualizacie.ps1 -Stary "$env:RUNNER_TEMP/verzie/stara.exe" -Novy "$env:RUNNER_TEMP/verzie/nova.exe"
+          -CasStary 1700000000 -CasNovy 1800000000
+          -Vydavac (Resolve-Path target/release/examples/skusobne_vydanie.exe).Path -Kam "$env:RUNNER_TEMP/aktualizacia"

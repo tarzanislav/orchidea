@@ -490,8 +490,8 @@ fn slucka(s: &Spolocne, prijmi: &Receiver<Uloha>) {
         if s.skontroluj(rucne).is_ok() {
             chyb = 0;
         } else {
-            // po chybe o hodinu, dve, štyri… najviac o deň
-            dalsia = Instant::now() + Duration::from_secs((3600u64 << chyb.min(5)).min(DEN));
+            // počítač sa možno práve prebral a sieť ešte nemá: o 10 minút, 20, 40… najviac o deň
+            dalsia = Instant::now() + Duration::from_secs((600u64 << chyb.min(8)).min(DEN));
             chyb += 1;
         }
     }

@@ -9,6 +9,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
+mod aktualizacia;
 mod kontrola;
 mod prehravac;
 mod rozmery;
@@ -16,7 +17,9 @@ mod samotest;
 mod system;
 mod zberac;
 
+use aktualizacia::Rezim;
 use kontrola::Kontrola;
+use orchidea_aktualizacia::Motor;
 use orchidea_media::json::{self, Json};
 use orchidea_stahovac::Ucet;
 use orchidea_stahovac::hostitel::{Hostitel, prepni_rezim, prostredie};
@@ -47,6 +50,9 @@ const STAV_PREHRAVACA: &str = r#"{"prehravac":"#;
 /// Takto stĺpce vizualizéra.
 const VIZUALIZER: &str = r#"{"vizualizer":"#;
 
+/// A takto stav aktualizácie.
+const AKTUALIZACIA: &str = r#"{"aktualizacia":"#;
+
 /// Udalosti motora, na ktoré stránka čaká.
 #[derive(Default)]
 struct Udalosti {
@@ -60,9 +66,10 @@ impl Udalosti {
         self.nova.notify_all();
     }
 
-    /// Stav prehrávača alebo stĺpce vizualizéra: staršie, ktoré stránka ešte nedostala, už netreba.
-    fn prehravac(&self, t: String) {
-        let druh = if t.starts_with(VIZUALIZER) { VIZUALIZER } else { STAV_PREHRAVACA };
+    /// Stav prehrávača, aktualizácie alebo stĺpce vizualizéra: staršie, ktoré stránka ešte nedostala, už netreba.
+    fn stav(&self, t: String) {
+        let druh =
+            [VIZUALIZER, AKTUALIZACIA].into_iter().find(|d| t.starts_with(d)).unwrap_or(STAV_PREHRAVACA);
         let mut q = self.rad.lock().unwrap_or_else(PoisonError::into_inner);
         q.retain(|x| !x.starts_with(druh));
         q.push(t);
@@ -85,21 +92,25 @@ struct Program {
     /// vznikne hneď po okne
     prehravac: OnceLock<Riadic>,
     kontrola: OnceLock<Kontrola>,
+    /// samotest a skúška novej verzie ju nemajú
+    aktualizacia: OnceLock<Motor>,
     udalosti: Arc<Udalosti>,
     /// koľko príkazov stránky motor vybavil (samotest)
     prikazov: AtomicU32,
 }
 
 impl Program {
-    /// Príkazy `prehravac`, `kontrola` a `zberac` nejdú motoru, vybaví ich okno. `None` = iný príkaz.
-    fn pre_okno(&self, prikaz: &str) -> Option<String> {
-        if ![r#""prehravac""#, r#""kontrola""#, r#""zberac""#].iter().any(|p| prikaz.contains(p)) {
+    /// Príkazy `prehravac`, `kontrola`, `aktualizacia` a `zberac` nejdú motoru, vybaví ich okno. `None` = iný príkaz.
+    fn pre_okno(&self, app: &AppHandle, prikaz: &str) -> Option<String> {
+        const NASE: [&str; 4] = [r#""prehravac""#, r#""kontrola""#, r#""zberac""#, r#""aktualizacia""#];
+        if !NASE.iter().any(|p| prikaz.contains(p)) {
             return None;
         }
         let j = json::rozober(prikaz.as_bytes()).ok()?;
         let v = match j.kluc("prikaz").and_then(Json::text)?.as_str() {
             "prehravac" => self.prehravac.get().map(|p| p.prikaz(&j)),
             "kontrola" => self.kontrola.get().map(|k| k.prikaz(&j)),
+            "aktualizacia" => self.aktualizacia.get().map(|m| aktualizacia::prikaz(app, m, &j)),
             "zberac" => Some(zberac::ponuka(&j)),
             _ => return None,
         };
@@ -116,9 +127,9 @@ async fn most(prikaz: String, app: AppHandle) -> Result<String, String> {
         let program = app.state::<Program>();
         if prikaz.contains("testovaci_rezim") {
             // čo hrá, patrí režimu, ktorý sa končí
-            program.pre_okno(r#"{"prikaz":"prehravac","urob":"zastavit"}"#);
+            program.pre_okno(&app, r#"{"prikaz":"prehravac","urob":"zastavit"}"#);
         }
-        program.pre_okno(&prikaz).unwrap_or_else(|| program.hostitel.prikaz(prikaz))
+        program.pre_okno(&app, &prikaz).unwrap_or_else(|| program.hostitel.prikaz(prikaz))
     });
     v.await.map_err(|e| e.to_string())
 }
@@ -126,8 +137,8 @@ async fn most(prikaz: String, app: AppHandle) -> Result<String, String> {
 /// Príkazy prehrávača idú po jednom vo vlákne okna: posuvník hlasitosti alebo posunu ich pošle desiatky za sebou a
 /// posledný musí platiť. Prehrávač ich len zaradí, okno nečaká.
 #[tauri::command]
-fn prehravac(prikaz: &str, program: State<'_, Program>) -> String {
-    program.pre_okno(prikaz).unwrap_or_else(|| r#"{"chyba":"neplatný príkaz"}"#.into())
+fn prehravac(prikaz: &str, app: AppHandle, program: State<'_, Program>) -> String {
+    program.pre_okno(&app, prikaz).unwrap_or_else(|| r#"{"chyba":"neplatný príkaz"}"#.into())
 }
 
 #[tauri::command]
@@ -158,15 +169,14 @@ fn main() {
         zberac::spusti(args);
         return;
     }
-    if !system::smie_bezat(NAZOV) {
-        return;
-    }
+    let arg: Vec<String> = std::env::args().skip(1).collect();
+    let Some(rezim) = aktualizacia::po_spusteni(&arg) else { return };
     let samotest = (volba.as_deref() == Some("--samotest")).then(|| Samotest::z_volieb(args)).flatten();
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![most, prehravac, udalost, okno])
         .setup(move |app| {
             // chybu odtiaľto by Tauri ohlásilo tam, kde ju pri programe s oknom nik neuvidí
-            if let Err(e) = priprav(app.handle(), samotest) {
+            if let Err(e) = priprav(app.handle(), samotest, rezim) {
                 zlyhanie(&*e);
             }
             Ok(())
@@ -182,6 +192,10 @@ fn main() {
                     r.ukonci();
                 }
                 p.hostitel.ukonci();
+                // pripravená nová verzia sa nainštaluje, keď tento proces skončí
+                if let Some(m) = p.aktualizacia.get() {
+                    m.pri_zavreti();
+                }
             }
         }),
         Err(e) => zlyhanie(&e),
@@ -200,12 +214,15 @@ fn zlyhanie(e: &dyn Error) -> ! {
     std::process::exit(1)
 }
 
-fn priprav(app: &AppHandle, samotest: Option<Samotest>) -> Result<(), Box<dyn Error>> {
+fn priprav(app: &AppHandle, samotest: Option<Samotest>, rezim: Rezim) -> Result<(), Box<dyn Error>> {
     let mut p = prostredie().ok_or("Nepoznám priečinok pre nastavenia (chýba premenná APPDATA).")?;
     if samotest.is_some() {
         p.verejne = Box::new(samotest::vymyslena_stranka);
         // vymyslená služba, ktorú pustila skúška
         p.ucet = Ucet::z_prostredia().or(p.ucet);
+    }
+    if rezim == Rezim::Skuska {
+        aktualizacia::skusobne(&mut p)?;
     }
     let priecinok = p.priecinok.clone();
     let udalosti = Arc::new(Udalosti::default());
@@ -228,33 +245,44 @@ fn priprav(app: &AppHandle, samotest: Option<Samotest>) -> Result<(), Box<dyn Er
         hostitel,
         prehravac: OnceLock::new(),
         kontrola: OnceLock::new(),
+        aktualizacia: OnceLock::new(),
         udalosti: udalosti.clone(),
         prikazov: AtomicU32::new(0),
     });
-    let okno = otvor(app, priecinok.join("okno.txt"))?;
+    let okno = otvor(app, priecinok.join("okno.txt"), rezim == Rezim::Bezny)?;
     let otvor_dielo = move |co: String, plati: &dyn Fn() -> bool| match film.clone() {
         Some(f) if co.contains(samotest::DIELO) => Ok(Dielo::zo_suboru(f)),
         _ => h.otvor(co, plati),
     };
     let obraz = Obraz::novy(&okno, &priecinok);
+    let zistovac = obraz.zistovac();
+    let u3 = udalosti.clone();
     // Nastavenia Windows sa otvárajú z vlákna okna
     let (a, u2) = (app.clone(), udalosti);
-    let k = Kontrola::spusti(
-        obraz.zistovac(),
-        Box::new(move |kam| drop(a.run_on_main_thread(move || system::otvor(kam)))),
-        move |t| u2.pridaj(t),
-        priecinok.join("kontrola.txt"),
-    );
+    let k = || {
+        Kontrola::spusti(
+            zistovac,
+            Box::new(move |kam| drop(a.run_on_main_thread(move || system::otvor(kam)))),
+            move |t| u2.pridaj(t),
+            priecinok.join("kontrola.txt"),
+        )
+    };
     let r = Riadic::spusti(
         Arc::new(obraz),
         Box::new(otvor_dielo),
-        move |t| u.prehravac(t),
+        move |t| u.stav(t),
         priecinok.join("prehravac.txt"),
     );
     let p = app.state::<Program>();
-    let _ = (p.prehravac.set(r), p.kontrola.set(k));
-    if let Some(s) = samotest {
-        s.spusti(app.clone());
+    let _ = p.prehravac.set(r);
+    if rezim == Rezim::Skuska {
+        aktualizacia::vyskusaj(app.clone());
+        return Ok(());
+    }
+    let _ = p.kontrola.set(k());
+    match samotest {
+        Some(s) => s.spusti(app.clone()),
+        None => aktualizacia::spusti(app, &p.hostitel, move |t| u3.stav(t)),
     }
     Ok(())
 }
@@ -275,7 +303,7 @@ fn ziadost(app: &AppHandle, z: ZiadostOkna, hostitel: Option<&Hostitel>) {
         }
         ZiadostOkna::Prehraj(co) => {
             app.state::<Program>()
-                .pre_okno(&format!(r#"{{"prikaz":"prehravac","urob":"prehrat","co":{co}}}"#));
+                .pre_okno(app, &format!(r#"{{"prikaz":"prehravac","urob":"prehrat","co":{co}}}"#));
         }
         ZiadostOkna::ZmenaRadu | ZiadostOkna::ZvukHudby(..) | ZiadostOkna::Vizualizer(_) => {
             let program = app.state::<Program>();
@@ -299,6 +327,7 @@ fn postav(
     nazov: &str,
     velkost: (f64, f64),
     najmenej: (f64, f64),
+    viditelne: bool,
 ) -> tauri::Result<WebviewWindow> {
     let okno = WebviewWindowBuilder::new(app, meno, WebviewUrl::App(stranka.into()))
         .title(nazov)
@@ -315,12 +344,15 @@ fn postav(
         // stránka nikam neodchádza – je len v programe
         .on_navigation(|u| matches!(u.scheme(), "tauri" | "about") || u.host_str() == Some("tauri.localhost"))
         .on_new_window(|_, _| NewWindowResponse::Deny)
-        .on_page_load(|okno, stav| {
-            if stav.event() == PageLoadEvent::Finished {
+        .on_page_load(move |okno, stav| {
+            if viditelne && stav.event() == PageLoadEvent::Finished {
                 let _ = okno.show();
             }
         })
         .build()?;
+    if !viditelne {
+        return Ok(okno);
+    }
     // keby sa stránka nenačítala, prázdne okno je zrozumiteľnejšie než žiadne
     let zaloha = okno.clone();
     thread::spawn(move || {
@@ -330,8 +362,8 @@ fn postav(
     Ok(okno)
 }
 
-fn otvor(app: &AppHandle, pamat: PathBuf) -> Result<WebviewWindow, Box<dyn Error>> {
-    let okno = postav(app, OKNO, "program.html", NAZOV, (1480.0, 900.0), (820.0, 560.0))?;
+fn otvor(app: &AppHandle, pamat: PathBuf, viditelne: bool) -> Result<WebviewWindow, Box<dyn Error>> {
+    let okno = postav(app, OKNO, "program.html", NAZOV, (1480.0, 900.0), (820.0, 560.0), viditelne)?;
     rozmery::obnov(&okno, &pamat);
     let zdroj = okno.clone();
     okno.on_window_event(move |u| {

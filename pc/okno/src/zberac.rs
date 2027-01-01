@@ -141,7 +141,7 @@ fn priprav(app: &AppHandle, samotest: Option<PathBuf>) -> Result<(), Box<dyn Err
         (n.clone(), Most::novy(n, Box::new(unix_s), system))
     };
     app.manage(Okno { most, prikazov: AtomicU32::new(0) });
-    let okno = postav(app, OKNO, "zberac.html", NAZOV, (1280.0, 800.0), (1000.0, 640.0))?;
+    let okno = postav(app, OKNO, "zberac.html", NAZOV, (1280.0, 800.0), (1000.0, 640.0), true)?;
     let pamat = nastavenia.join("zberac-okno.txt");
     rozmery::obnov(&okno, &pamat);
     let zdroj = okno.clone();
