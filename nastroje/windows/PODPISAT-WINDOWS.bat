@@ -8,7 +8,7 @@ rem Co robi: precita commit zo suboru VYDANIE.TXT (napise ho vlakno A), stiahne 
 rem podpise ho, nahra do vydania windows-skuska a skontroluje, ze na GitHube je presne to, co bolo podpisane.
 rem Podpisuje a kontroluje program orchidea-zberac.exe, ktory uz na tomto PC je.
 rem VYDANIE.TXT: riadok  commit_windows=(40 cislic)  vedla skriptu alebo v priecinku VYDANIE vedla priecinka KLUCE.
-rem PODPISAT-WINDOWS.bat stabilne = vydanie pre vsetkych (windows-stabilne), opyta sa Ano/Nie.
+rem Riadok  kanal_windows=stabilne  = vydanie pre vsetkych (windows-stabilne), skript sa opyta Ano/Nie. Inak skuska.
 title ORCHIDEA - podpis programu pre Windows
 set "REPO=tarzanislav/orchidea"
 set "GH_PROMPT_DISABLED=1"
@@ -17,14 +17,7 @@ for %%d in ("%~dp0.") do set "KLUCE=%%~fd"
 for %%d in ("%~dp0.") do set "MENO=%%~nxd"
 if /i not "%MENO%"=="KLUCE" for %%d in ("%~dp0KLUCE") do set "KLUCE=%%~fd"
 for %%d in ("%KLUCE%\..\VYDANIE") do set "VYD=%%~fd"
-set "ZNACKA=windows-skuska"
-set "NAZOV=ORCHIDEA pre Windows – skúšobná verzia"
-set "PRED=--prerelease"
-if /i "%~1"=="stabilne" (
-  set "ZNACKA=windows-stabilne"
-  set "NAZOV=ORCHIDEA pre Windows"
-  set "PRED=--latest=false"
-)
+set "KANAL=%~1"
 
 echo.
 echo  ORCHIDEA – podpis novej verzie programu pre Windows
@@ -49,7 +42,18 @@ set "SUBOR="
 for %%f in ("%~dp0VYDANIE.TXT" "%VYD%\VYDANIE.TXT") do if not defined SUBOR if exist "%%~f" set "SUBOR=%%~f"
 if not defined SUBOR goto bezcommitu
 set "COMMIT="
-for /f "usebackq tokens=1,* delims==" %%a in ("%SUBOR%") do if /i "%%a"=="commit_windows" set "COMMIT=%%b"
+for /f "usebackq tokens=1,* delims==" %%a in ("%SUBOR%") do (
+  if /i "%%a"=="commit_windows" set "COMMIT=%%b"
+  if /i "%%a"=="kanal_windows" if not defined KANAL set "KANAL=%%b"
+)
+set "ZNACKA=windows-skuska"
+set "NAZOV=ORCHIDEA pre Windows – skúšobná verzia"
+set "PRED=--prerelease"
+if /i "!KANAL!"=="stabilne" (
+  set "ZNACKA=windows-stabilne"
+  set "NAZOV=ORCHIDEA pre Windows"
+  set "PRED=--latest=false"
+)
 if not defined COMMIT goto bezcommitu
 set "SHA="
 for /f "usebackq delims=" %%c in (`gh api "repos/%REPO%/commits/!COMMIT!" --jq .sha 2^>nul`) do if not defined SHA set "SHA=%%c"

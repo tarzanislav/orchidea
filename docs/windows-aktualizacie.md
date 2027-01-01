@@ -109,8 +109,8 @@ Raz vopred: v Nastaveniach ORCHIDEY zapnúť skúšobné verzie, ak ich chceš d
 
 Pri každej verzii: **v priečinku `KLUCE` dvojklik na `PODPISAT-WINDOWS.bat`** a počkať na HOTOVO. Skript tam uloží zberač sám.
 Vlákno A predtým napíše do `VYDANIE\VYDANIE.TXT` riadok `commit_windows=<40 číslic>`. Skript stiahne inštalátor len z úspešného
-behu CI presne toho commitu, podpíše ho, nahrá do `windows-skuska` a overí, čo je naozaj na GitHube. Vydanie pre všetkých je to isté
-s parametrom `stabilne` a pýta sa Áno/Nie.
+behu CI presne toho commitu, podpíše ho, nahrá do `windows-skuska` a overí, čo je naozaj na GitHube. Vydanie pre všetkých je ten istý
+dvojklik: vlákno A pridá riadok `kanal_windows=stabilne` a skript sa opýta Áno/Nie.
 
 Tajné kľúče neopustia počítač vlastníka a v CI nie sú. Zberač nepodpíše iný commit, verziu z budúcnosti ani skúšobnú
 zostavu.
