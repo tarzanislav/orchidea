@@ -488,6 +488,8 @@ pub struct Prehravanie {
     zvuk_do_posunu: bool,
     /// H433: úprava zvuku pred prevodom na HDMI (432 Hz v LÝRE); predvolene žiadna – filmy sa nemenia
     uprava_zvuku: Option<Box<dyn crate::zvuk::UpravaZvuku>>,
+    /// oneskorenie úpravy zvuku, s ktorým hodiny počítajú
+    oneskorenie_upravy_ns: i64,
 }
 
 /// H81: nanosekundy od `od` (pre súčty v [`PracaJadra`]).
@@ -667,6 +669,7 @@ impl Prehravanie {
             vonkajsi_dekoder_zvuku: volby.vonkajsi_dekoder_zvuku.clone(),
             zvuk_do_posunu: false,
             uprava_zvuku: None,
+            oneskorenie_upravy_ns: 0,
         })
     }
 
@@ -1152,9 +1155,17 @@ impl Prehravanie {
                         continue;
                     }
                     // H433: úprava zvuku (432 Hz v LÝRE) – blok ostane rovnako dlhý, čas prvej vzorky sa nemení
-                    if let Some(u) = self.uprava_zvuku.as_mut() {
+                    let mut oneskorenie = 0;
+                    if let Some(u) = self.uprava_zvuku.as_mut().filter(|u| u.treba()) {
                         crate::zvuk::na_plavajuce(&mut z.blok);
                         u.uprav(&mut z.blok);
+                        oneskorenie = u.oneskorenie_ns();
+                    }
+                    // oneskorený zvuk: prvá vzorka bloku je v skutočnosti staršia, obraz na ňu počká
+                    z.blok.pts_ns = z.blok.pts_ns.map(|t| t - oneskorenie);
+                    let zmena = std::mem::replace(&mut self.oneskorenie_upravy_ns, oneskorenie) - oneskorenie;
+                    if let Some(h) = self.hodiny.as_mut().filter(|_| zmena != 0) {
+                        h.posun_zvuk(zmena);
                     }
                     // H81: buffer vrátený prehrávačom ([`Prehravanie::vrat_zvuk`]) – bez alokácie v slučke
                     let od = std::time::Instant::now();

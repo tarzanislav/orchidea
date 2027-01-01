@@ -30,6 +30,11 @@ const TP_ODBOCIEK: usize = 12;
 /// Index rámca v okolí, ktorého špička sa odhaduje (stred filtra; najnovší rámec má index 11, tento je o 5 starší).
 const TP_ONESKORENIE: usize = TP_ODBOCIEK / 2;
 
+/// Výhľad v rámcoch.
+fn vyhlad(fs: f64) -> usize {
+    ((VYHLAD_MS / 1000.0 * fs).round() as usize).max(1)
+}
+
 /// Obmedzovač skutočnej špičky prúdu prekladaných kanálov.
 #[derive(Clone, Debug)]
 pub struct Obmedzovac {
@@ -38,6 +43,8 @@ pub struct Obmedzovac {
     vyhlad: usize,
     uvolnenie: f32,
     filter: [[f32; TP_ODBOCIEK]; TP_FAZ],
+    /// koľkokrát môže byť špička medzi vzorkami najviac vyššia než najvyššia vzorka
+    najviac_filtra: f32,
     /// posledných TP_ODBOCIEK rámcov pre odhad špičky
     okolie: Vec<f32>,
     /// oneskorené vzorky (rámce) čakajúce na zisk
@@ -55,14 +62,17 @@ pub struct Obmedzovac {
 impl Obmedzovac {
     /// Obmedzovač so stropom `strop_dbtp` (napr. −1) pri frekvencii `fs`.
     pub fn novy(kanaly: usize, fs: f64, strop_dbtp: f64) -> Obmedzovac {
-        let vyhlad = ((VYHLAD_MS / 1000.0 * fs).round() as usize).max(1);
-        let spicka = crate::hlasitost::MeracSpicky::novy(1);
+        let vyhlad = vyhlad(fs);
+        let filter = crate::hlasitost::MeracSpicky::novy(1).filter();
+        let sucty = filter.iter().map(|faza| faza.iter().map(|h| h.abs()).sum::<f32>());
         Obmedzovac {
             kanaly,
             strop: matematika::mocnina(10.0, (strop_dbtp - REZERVA_DB) / 20.0) as f32,
             vyhlad,
             uvolnenie: (1.0 - matematika::exp(-1.0 / (UVOLNENIE_MS / 1000.0 * fs))) as f32,
-            filter: spicka.filter(),
+            // o tisícinu viac kvôli zaokrúhľovaniu
+            najviac_filtra: sucty.fold(1.0, f32::max) * 1.001,
+            filter,
             okolie: vec![0.0; TP_ODBOCIEK * kanaly],
             oneskorene: std::iter::repeat_n(0.0, (vyhlad - 1) * kanaly).collect(),
             minima: VecDeque::new(),
@@ -80,6 +90,11 @@ impl Obmedzovac {
         self.vyhlad - 1 + (TP_ODBOCIEK - 1 - TP_ONESKORENIE)
     }
 
+    /// [`Obmedzovac::oneskorenie`] pri frekvencii `fs`.
+    pub fn oneskorenie_pri(fs: f64) -> usize {
+        vyhlad(fs) - 1 + (TP_ODBOCIEK - 1 - TP_ONESKORENIE)
+    }
+
     /// Najmenší zisk od začiatku (koľko obmedzovač najviac ubral, lineárne).
     pub fn najmensi_zisk(&self) -> f32 {
         self.najmensi_zisk
@@ -88,13 +103,16 @@ impl Obmedzovac {
     /// Spracuje prekladané vzorky; výstup (rovnako veľa, oneskorený o [`Obmedzovac::oneskorenie`]) pridá do `vystup`.
     pub fn spracuj(&mut self, vstup: &[f32], vystup: &mut Vec<f32>) {
         let k = self.kanaly;
+        // v tichšom zvuku nemôže byť špička nad stropom ani medzi vzorkami: netreba ju počítať
+        let najvyssia = self.okolie.iter().chain(vstup).fold(0.0f32, |a, x| a.max(x.abs()));
+        let pod_stropom = najvyssia * self.najviac_filtra <= self.strop;
         for ramec in vstup.chunks_exact(k) {
             // 1. neplatné vzorky → 0; okolie pre odhad špičky
             self.okolie.drain(..k);
             self.okolie.extend(ramec.iter().map(|x| if x.is_finite() { *x } else { 0.0 }));
             // 2. odhad skutočnej špičky rámca v strede okolia (oneskorený o TP_ONESKORENIE)
             let mut tp = 0.0f32;
-            for c in 0..k {
+            for c in 0..if pod_stropom { 0 } else { k } {
                 tp = tp.max(self.okolie[(TP_ONESKORENIE - 1) * k + c].abs());
                 tp = tp.max(self.okolie[TP_ONESKORENIE * k + c].abs());
                 for faza in &self.filter {
@@ -210,6 +228,21 @@ mod skusky {
     use crate::hlasitost::{MeracSpicky, db};
 
     const FS: f64 = 48_000.0;
+
+    /// Preskočený odhad špičky v tichšom zvuku nič nezmení, ani na rozhraní s hlasným.
+    #[test]
+    fn tichsi_zvuk_bez_odhadu_spicky() {
+        let v: Vec<f32> =
+            [0.3, 0.79, 1.4, 0.6, 0.2].iter().flat_map(|a| sinus(11_000.0, *a, 3_000, 0.7)).collect();
+        let mut vysledky = [1.0, 1e9].map(|krat| {
+            let mut o = Obmedzovac::novy(1, FS, -1.0);
+            o.najviac_filtra *= krat;
+            let mut von = Vec::new();
+            v.chunks(700).for_each(|k| o.spracuj(k, &mut von));
+            von
+        });
+        assert_eq!(std::mem::take(&mut vysledky[0]), vysledky[1]);
+    }
 
     fn sinus(f: f64, a: f64, n: usize, faza: f64) -> Vec<f32> {
         (0..n)
