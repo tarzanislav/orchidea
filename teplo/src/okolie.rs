@@ -420,6 +420,7 @@ impl Prostredie {
 ///
 /// Programy podľa neho samy uberú prácu skôr, než strážca začne brzdiť (ako Android ADPF), a ťažkú prácu,
 /// ktorá počká, nechajú na chladné obdobie (ako dátové centrá a budova Eastgate):
+/// - `ciel`, `strop` (H497): teplotný profil strážcu – prehrávač podľa stropu smie v pauze uspať dekodér skôr,
 /// - `rezerva` 0–1: koľko zostáva po cieľ (1 = chladné, 0 = pri cieli),
 /// - `predpoved_30s`: teplota o 30 s pri terajšej práci,
 /// - `sprint_s`: koľko sekúnd plnej práce zostáva po cieľ (z nameraného ohrevu pri práci),
@@ -429,11 +430,12 @@ pub fn rozpocet(
     stav: &StavOkolia,
     teplota: Option<f64>,
     ciel: f64,
+    strop: f64,
     predpoved_30s: Option<f64>,
     vlakna: u32,
     takt_khz: u32,
 ) -> String {
-    let mut r = format!("vlakna={vlakna}\ntakt_khz={takt_khz}\nciel={ciel:.0}\n");
+    let mut r = format!("vlakna={vlakna}\ntakt_khz={takt_khz}\nciel={ciel:.0}\nstrop={strop:.0}\n");
     let c = |x: Option<f64>| x.map_or("nezname".to_string(), |v| format!("{v:.1}"));
     r += &format!(
         "teplota={}\nokolie={}\nprostredie={}\n",
@@ -695,7 +697,7 @@ mod skusky {
         simuluj(35 * 60, |_| 22.0, |s| if s >= 30.0 * 60.0 { 1.0 } else { 0.02 }, &mut d, &mut o);
         let s = o.stav();
         assert!(s.ohrev_pri_praci.is_some(), "{s:?}");
-        let r = rozpocet(&s, Some(45.0), 60.0, Some(46.0), 4, 1_400_000);
+        let r = rozpocet(&s, Some(45.0), 60.0, 70.0, Some(46.0), 4, 1_400_000);
         for k in [
             "vlakna=4",
             "takt_khz=1400000",
@@ -712,11 +714,13 @@ mod skusky {
         );
         assert!(r.contains("odlozit_tazku_pracu=nie") && r.contains("chladne_okno=ano"), "{r}");
         // pri cieli a v horúcom okolí sa ťažká práca odkladá
-        let r = rozpocet(&s, Some(58.0), 60.0, None, 4, 1_400_000);
+        let r = rozpocet(&s, Some(58.0), 60.0, 70.0, None, 4, 1_400_000);
         assert!(r.contains("odlozit_tazku_pracu=ano") && r.contains("chladne_okno=nie"), "{r}");
         let horuce = StavOkolia { prostredie: Prostredie::Teple, ..s };
-        assert!(rozpocet(&horuce, Some(40.0), 60.0, None, 1, 600_000).contains("odlozit_tazku_pracu=ano"));
-        let nic = rozpocet(&Okolie::nove().stav(), None, 60.0, None, 1, 0);
+        assert!(
+            rozpocet(&horuce, Some(40.0), 60.0, 70.0, None, 1, 600_000).contains("odlozit_tazku_pracu=ano")
+        );
+        let nic = rozpocet(&Okolie::nove().stav(), None, 60.0, 70.0, None, 1, 0);
         assert!(
             nic.contains("okolie=nezname") && nic.contains("sprint_s=nezname") && !nic.contains("rezerva"),
             "{nic}"

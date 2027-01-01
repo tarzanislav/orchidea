@@ -110,7 +110,12 @@ pub struct Sha256 {
 }
 
 impl Sha256 {
-    fn spracuj(h: &mut [u32; 8], b: &[u8]) {
+    /// Počiatočná hodnota H⁽⁰⁾ (FIPS 180-4, 5.3.3).
+    pub(crate) const POCIATOK: [u32; 8] =
+        [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+
+    /// Jeden blok 64 B (6.2.2). Priamo ho volá [`crate::slhdsa`] – pokračuje od rozpočítaného stavu.
+    pub(crate) fn spracuj(h: &mut [u32; 8], b: &[u8]) {
         let mut w = [0u32; 64];
         for (t, s) in b.chunks_exact(4).enumerate() {
             w[t] = u32::from_be_bytes([s[0], s[1], s[2], s[3]]);
@@ -148,15 +153,7 @@ impl Odtlacok for Sha256 {
     const BLOK: usize = 64;
 
     fn novy() -> Sha256 {
-        Sha256 {
-            h: [
-                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-                0x5be0cd19,
-            ],
-            blok: [0; 64],
-            v_bloku: 0,
-            dlzka: 0,
-        }
+        Sha256 { h: Self::POCIATOK, blok: [0; 64], v_bloku: 0, dlzka: 0 }
     }
 
     fn pridaj(&mut self, mut d: &[u8]) {

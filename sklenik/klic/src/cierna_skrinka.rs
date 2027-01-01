@@ -799,6 +799,9 @@ const DOLEZITE: &[&str] = &[
     "STRAZCA_SIETE",
     // H460: počty požiadaviek na server S3 podľa druhu raz za hodinu (len čísla)
     "S3_POZIADAVKY",
+    // H489: kartu mal iný proces, oddiel ostal pripojený po skončenom procese
+    "KARTA_ZANEPRAZDNENA",
+    "KARTA_ZVYSOK",
     // H483: zber pozadí z TMDB pre šetrič Filmy raz za hodinu (len čísla)
     "SETRIC_POZADIA_TMDB",
     // H462: robot „typický deň“ – začiatok a koniec bloku (ok, vynechané, filmov – len čísla)
@@ -831,6 +834,10 @@ const DOLEZITE: &[&str] = &[
     "SIET_POPIS",
     // H458: kláves pri otvorenom hľadaní (IPTV, Kinovňa) nad 300 ms – rozpis času (bez textu hľadania)
     "HLADANIE_KLAVES_POMALY",
+    // H497: ovládanie – počty stlačení a odozva raz za 10 min, len keď sa stláčalo (bez klávesov a názvov)
+    "OVLADANIE cast=",
+    // H497: pokračovanie filmu po pauze – čas od stlačenia po obraz a zvuk (jeden riadok za pauzu, len čísla)
+    "FILM_POKRACOVANIE",
     // H431 K0 (B): sonda sťahovania z Kinovne (sonda_k0=ano) – mená polí a čísla, bez adries, id a názvov
     "S3_K0",
     // H464: sonda archívu IPTV (iptv_sonda=ano) – stopy, jazyky, dni archívu, stavy HTTP; bez adries a mien
@@ -845,6 +852,8 @@ const DOLEZITE: &[&str] = &[
     "nepodaril",
     "neodpovedá",
     "NÁVRAT",
+    // H501: zmena cesty hlásení (relé / záloha) – len cesta, stav a počty
+    "HLASENIA_CESTA",
 ];
 
 /// Je riadok denníka dôležitý (pôjde do kruhu riadkov)?

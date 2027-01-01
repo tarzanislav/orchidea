@@ -61,6 +61,7 @@ use orchidea_media::json::Json;
 use sklenik_korene::sledovanie::{self as ks, Nastavenie, Prijate};
 use sklenik_korene::zber::Sprava;
 
+use crate::karta_pripojenie::dalsi_pokus;
 use crate::s3::{MiestoS3, OddielKarty, Otvorene};
 
 /// Priečinok na oddiele karty (vedľa `S3/`, `IPTV/`, `DOMOV/`, `DOPLNKY/`).
@@ -224,10 +225,11 @@ pub fn uloz_na_kartu(m: &impl MiestoS3, n: &Nastavenie, predosle: Option<&Nastav
 
 /// **H68:** meno služby sledovania na obrazovku z karty – `SLEDOVANIE/APLIKACIA.TXT`, riadok `meno=` (ako meno
 /// dlaždice S3 z `S3/APLIKACIA.TXT`); chýba = `None` (obrazovka napíše „Služba sledovania“).
-pub fn meno_z_karty(m: &impl MiestoS3) -> Option<String> {
-    let o = m.otvor().ok()?;
-    let b = std::fs::read(o.priecinok().join(crate::s3::SUBOR_MENA_DLAZDICE)).ok()?;
-    crate::s3::meno_dlazdice(&String::from_utf8_lossy(&b))
+/// H489: chyba = karta sa nedala otvoriť (nie „meno nie je“).
+pub fn meno_z_karty(m: &impl MiestoS3) -> io::Result<Option<String>> {
+    let o = m.otvor()?;
+    let b = std::fs::read(o.priecinok().join(crate::s3::SUBOR_MENA_DLAZDICE)).ok();
+    Ok(b.and_then(|b| crate::s3::meno_dlazdice(&String::from_utf8_lossy(&b))))
 }
 
 /// Zápis fronty (rovnaký tvar ako `lyra_pozrete::SuborFronty`).
@@ -369,6 +371,9 @@ pub struct Prikaz {
 /// Jadro vlákna sledovania (čistá logika, skúšky bez vlákna): nastavenie, fronta, klient, odstup, súhrn.
 pub struct Sledovanie<M: MiestoS3 + Clone> {
     miesto: M,
+    /// **H489:** nastavenie z karty sa ešte neprečítalo (kedy skúsiť znova, koľký raz) – dovtedy sa na kartu nič
+    /// nezapíše ani z nej nezmaže a `API-TOKENY.TXT` počká
+    neprecitane: Option<(Instant, usize)>,
     prijate: PathBuf,
     /// (čas zmeny, dĺžka) súboru `prijate` pri poslednom čítaní
     prijate_znacka: Option<(Option<SystemTime>, u64)>,
@@ -417,6 +422,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> Sledovanie<M> {
     ) -> Self {
         Sledovanie {
             miesto,
+            neprecitane: None,
             prijate,
             prijate_znacka: None,
             nastavenie: None,
@@ -459,23 +465,73 @@ impl<M: MiestoS3 + Clone + Send + 'static> Sledovanie<M> {
     }
 
     fn zverejni(&self) {
-        if self.zverejni_tmdb {
+        // H489: kým sa karta neprečítala, „nie je“ sa nezverejní
+        if self.zverejni_tmdb && (self.neprecitane.is_none() || self.nastavenie.is_some()) {
             nastav_zverejnene(self.nastavenie.clone());
         }
     }
 
     /// Štart vlákna: nastavenie z karty, potom prijaté od procesu 1 (spojí sa po častiach – H68). H68: meno služby
-    /// z karty a raz súbor `API-TOKENY.TXT` (1. oddiel karty).
+    /// z karty a raz súbor `API-TOKENY.TXT` (1. oddiel karty). **H489:** karta zaneprázdnená alebo nečitateľná →
+    /// prečíta sa neskôr ([`Self::docitaj`]).
     pub fn start(&mut self) {
         match nastavenie_na_karte(&self.miesto) {
             Ok(n) => self.nastavenie = n,
-            Err(e) => (self.hlas)(&format!("sledovanie pozretého: karta sa nedá prečítať ({:?})", e.kind())),
+            Err(e) => {
+                (self.hlas)(&format!(
+                    "sledovanie pozretého: karta sa nedá prečítať ({:?}) – skúsi sa znova, nič sa v nej nemení",
+                    e.kind()
+                ));
+                self.neprecitane = Some((Instant::now() + dalsi_pokus(0), 1));
+            }
         }
-        if self.zverejni_tmdb {
-            *MENO_SLUZBY.lock().unwrap_or_else(|e| e.into_inner()) = Some(meno_z_karty(&self.miesto));
+        if self.zverejni_tmdb
+            && let Ok(meno) = meno_z_karty(&self.miesto)
+        {
+            *MENO_SLUZBY.lock().unwrap_or_else(|e| e.into_inner()) = Some(meno);
         }
         self.skontroluj_prijate();
         self.zverejni();
+        self.prenes_subor_tokenov();
+    }
+
+    /// **H489:** nastavenie z karty, ktoré sa pri štarte nedalo prečítať. Čo medzitým prišlo od zberača, sa s ním
+    /// spojí ako pri štarte (novšia zmena časti vyhrá). `true` = karta je prečítaná.
+    fn docitaj(&mut self) -> bool {
+        let Some((_, pokusov)) = self.neprecitane else { return true };
+        let Ok(na_karte) = nastavenie_na_karte(&self.miesto) else {
+            self.neprecitane = Some((Instant::now() + dalsi_pokus(pokusov), pokusov + 1));
+            return false;
+        };
+        self.neprecitane = None;
+        (self.hlas)(&format!(
+            "sledovanie pozretého: karta prečítaná dodatočne (pokus {}){}",
+            pokusov + 1,
+            na_karte.as_ref().map(|n| format!(" – {}", n.popis())).unwrap_or_default()
+        ));
+        let zo_zberaca = std::mem::replace(&mut self.nastavenie, na_karte);
+        self.klient = None;
+        if let Some(n) = zo_zberaca {
+            self.pouzi(n);
+        }
+        self.zverejni();
+        self.prenes_subor_tokenov();
+        true
+    }
+
+    /// H489: ďalší pokus o prečítanie karty, keď je naň čas.
+    fn docitaj_ak_je_cas(&mut self) {
+        if self.neprecitane.is_some_and(|(t, _)| Instant::now() >= t) {
+            self.docitaj();
+        }
+    }
+
+    /// H68, H372: raz súbor `API-TOKENY.TXT`. H489: až po prečítaní nastavenia z karty – súbor sa po prenose prepíše
+    /// bez hodnôt, neuložené by sa stratili.
+    fn prenes_subor_tokenov(&mut self) {
+        if self.neprecitane.is_some() {
+            return;
+        }
         if let Some(m) = self.subor_tokenov.take() {
             // H372 (nález 22. 12.: súbor na kľúči X96 ostal nedotknutý, S3 bez adresy): 1. oddiel môže mať práve
             // pripojený iný proces KLÍČA len na čítanie (aktualizácia jadra H262, kontrola nosiča) – jadro potom
@@ -509,6 +565,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> Sledovanie<M> {
     /// **H68:** zmena zadaná v krabičke (ovládač, stránka v sieti, súbor na karte): nová verzia, na kartu (pri
     /// odobratí oba sloty) a až potom do pamäte procesu TV. Do záznamu len popis zmeny ([`ks::Zmena::popis`]).
     pub fn zmen(&mut self, z: &ks::Zmena) -> Result<(), String> {
+        if !self.docitaj() {
+            return Err("karta sa nedá prečítať".into());
+        }
         let teraz = (self.cas_siete)().unwrap_or(0);
         let n = Nastavenie::so_zmenou(self.nastavenie.as_ref(), z, teraz);
         if let Err(e) = uloz_na_kartu(&self.miesto, &n, self.nastavenie.as_ref()) {
@@ -535,7 +594,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> Sledovanie<M> {
             let cakalo = self.fronta.as_ref().map_or(0, |f| f.fronta().dlzka());
             self.fronta = None;
             self.rozpoznane.clear();
-            let vyprazdnena = vyprazdni_frontu(&self.miesto).is_ok();
+            let vyprazdnena = self.neprecitane.is_none() && vyprazdni_frontu(&self.miesto).is_ok();
             t = Some(format!(
                 ", čakajúce hlásenia zahodené ({cakalo}{})",
                 if vyprazdnena { "" } else { ", fronta na karte ostáva" }
@@ -580,8 +639,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> Sledovanie<M> {
         if self.nastavenie.as_ref() == Some(&n) {
             return;
         }
-        let ulozene = uloz_na_kartu(&self.miesto, &n, self.nastavenie.as_ref());
         let mut t = format!("sledovanie pozretého: nastavenie {}", n.popis());
+        // H489: nastavenie na karte ešte nepoznáme – platí len v pamäti, na kartu ho dá `docitaj` po spojení
+        if self.neprecitane.is_some() {
+            self.prevezmi(n);
+            return (self.hlas)(&(t + " – karta sa ešte neprečítala, nič sa v nej nemení"));
+        }
+        let ulozene = uloz_na_kartu(&self.miesto, &n, self.nastavenie.as_ref());
         let bez_sluzby = n.sluzba().is_none();
         let zahodene = self.prevezmi(n);
         if bez_sluzby {
@@ -780,9 +844,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> Sledovanie<M> {
 
     /// Kedy sa vlákno má zobudiť: najneskôr o minútu (súbor od procesu 1), skôr pri čakajúcej fronte po odstupe.
     pub fn dalsie_prebudenie(&self, teraz: Instant) -> Duration {
-        let minuta = Duration::from_secs(60);
+        let karta = self.neprecitane.map(|(t, _)| t.saturating_duration_since(teraz));
+        let minuta = Duration::from_secs(60).min(karta.unwrap_or(Duration::MAX));
         match (self.fronta.as_ref().is_some_and(|f| !f.fronta().je_prazdna()), self.dalsi_pokus) {
-            (true, Some(t)) => t.saturating_duration_since(teraz).clamp(Duration::from_secs(1), minuta),
+            (true, Some(t)) => t.saturating_duration_since(teraz).max(Duration::from_secs(1)).min(minuta),
             _ => minuta,
         }
     }
@@ -832,6 +897,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> Sledovanie<M> {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
+            self.docitaj_ak_je_cas();
             self.skontroluj_prijate();
             self.odosli_frontu(teraz_s());
             self.suhrn(false);
@@ -897,16 +963,33 @@ fn nastav_zverejnene(n: Option<Nastavenie>) {
     *ZVEREJNENE.lock().unwrap_or_else(|e| e.into_inner()) = Some(n);
 }
 
+/// H489: kedy najskôr znova skúsiť kartu pre [`zverejnene`] a [`meno_sluzby`] po chybe čítania.
+static ZVEREJNENE_ZNOVA: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// H489: číta z karty hodnotu, ktorú vlákno sledovania ešte nesprístupnilo (bez karty predvolená). Chyba = `None`
+/// a ďalší pokus najskôr o pol minúty – „nie je“ sa z nej nestane.
+fn z_karty_raz<T: Default>(citaj: impl FnOnce(&KartaSledovania) -> io::Result<T>) -> Option<T> {
+    let znova = || ZVEREJNENE_ZNOVA.lock().unwrap_or_else(|e| e.into_inner());
+    if znova().is_some_and(|t| Instant::now() < t) {
+        return None;
+    }
+    let Some(o) = crate::s3::disk_karty().and_then(|d| OddielKarty::spustacieho_disku(&d).ok()) else {
+        return Some(T::default());
+    };
+    let r = citaj(&KartaSledovania(o)).ok();
+    *znova() = r.is_none().then(|| Instant::now() + Duration::from_secs(30));
+    r
+}
+
 /// Nastavenie procesu TV; prvý raz (kým ho vlákno sledovania nesprístupnilo) z karty `SLEDOVANIE/` – jedno pripojenie.
 fn zverejnene() -> Option<Nastavenie> {
-    let mut k = ZVEREJNENE.lock().unwrap_or_else(|e| e.into_inner());
-    if k.is_none() {
-        let z_karty = crate::s3::disk_karty()
-            .and_then(|d| OddielKarty::spustacieho_disku(&d).ok())
-            .and_then(|o| nastavenie_na_karte(&KartaSledovania(o)).ok().flatten());
-        *k = Some(z_karty);
+    let k = || ZVEREJNENE.lock().unwrap_or_else(|e| e.into_inner());
+    let mam = k().clone();
+    if mam.is_some() {
+        return mam.flatten();
     }
-    k.clone().flatten()
+    let n = z_karty_raz(nastavenie_na_karte)?;
+    k().get_or_insert(n).clone()
 }
 
 /// **H64:** kľúč TMDB vlastníka pre proces TV (služba plagátov – výber plagátu podľa jazyka); `None` = nie je
@@ -943,14 +1026,13 @@ pub fn sluzba_v_krabicke() -> Option<(String, String)> {
 
 /// H68: meno služby sledovania z karty (`SLEDOVANIE/APLIKACIA.TXT`); prvý raz pred štartom vlákna z karty.
 pub fn meno_sluzby() -> Option<String> {
-    let mut m = MENO_SLUZBY.lock().unwrap_or_else(|e| e.into_inner());
-    if m.is_none() {
-        let z_karty = crate::s3::disk_karty()
-            .and_then(|d| OddielKarty::spustacieho_disku(&d).ok())
-            .and_then(|o| meno_z_karty(&KartaSledovania(o)));
-        *m = Some(z_karty);
+    let m = || MENO_SLUZBY.lock().unwrap_or_else(|e| e.into_inner());
+    let mam = m().clone();
+    if mam.is_some() {
+        return mam.flatten();
     }
-    m.clone().flatten()
+    let meno = z_karty_raz(meno_z_karty)?;
+    m().get_or_insert(meno).clone()
 }
 
 /// Najdlhšie čakanie na vlákno sledovania pri zmene v krabičke (vlákno môže práve posielať hlásenie).
@@ -1553,6 +1635,62 @@ mod skusky {
         assert!(r.iter().any(|x| x == "S3_ADRESA zdroj=ziadna dovod=v_subore_nie_je pokus=3"), "{r:?}");
         assert!(r.iter().all(|x| !x.contains(KLUC)), "{r:?}");
         let _ = std::fs::remove_dir_all(karta.parent().unwrap().parent().unwrap());
+    }
+
+    /// **H489 – karta zaneprázdnená pri štarte vlákna** (05, 30. 12. 2026): kľúč TMDB zadaný v krabičke a novší ako
+    /// nastavenie zberača nesmie z karty zmiznúť len preto, že sa pri štarte nedal prečítať a o chvíľu sa už dal
+    /// prepísať. Kým sa karta neprečíta, nič sa do nej nezapíše; po uvoľnení platí to, čo si človek nastavil.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn h489_nastavenie_cloveka_prezije_zaneprazdnenu_kartu() {
+        const KLUC: &str = "fedcba9876543210fedcba9876543210";
+        #[derive(Clone)]
+        struct Zaneprazdnena(crate::s3::Priecinok, Arc<Mutex<u32>>);
+        impl MiestoS3 for Zaneprazdnena {
+            fn otvor(&self) -> io::Result<Otvorene> {
+                let mut n = self.1.lock().unwrap();
+                if *n > 0 {
+                    *n -= 1;
+                    return Err(io::Error::from_raw_os_error(16));
+                }
+                self.0.otvor()
+            }
+        }
+        let d = docasny("h489");
+        let (karta, prijate) = (d.join("karta").join(PRIECINOK), d.join("run").join("nastavenie.txt"));
+        let miesto = crate::s3::Priecinok(karta.clone());
+        // človek: kľúč TMDB aj služba zadané v krabičke (novšie ako zberač)
+        let moje = Nastavenie::platne(1_796_472_000, ADRESA, TOKEN)
+            .unwrap()
+            .s_tmdb(ks::over_kluc_tmdb(KLUC).ok())
+            .s_verziami_casti(None);
+        uloz_na_kartu(&miesto, &moje, None).unwrap();
+        zapis_prijate(&prijate, &Nastavenie::odobrate(100)).unwrap();
+        let zaneprazdnena = Arc::new(Mutex::new(1));
+        let riadky = Arc::new(Mutex::new(Vec::new()));
+        let r = riadky.clone();
+        let mut s = Sledovanie::nove(
+            Zaneprazdnena(miesto.clone(), zaneprazdnena.clone()),
+            prijate,
+            Box::new(|_: &str, _: &str| Err(Chyba::Vstup("skúška bez siete"))),
+            Box::new(|| Some(1_796_473_000)),
+            Box::new(move |t: &str| r.lock().unwrap().push(t.to_string())),
+        );
+        s.start();
+        s.skontroluj_prijate();
+        let na_karte = nastavenie_na_karte(&miesto).unwrap().unwrap();
+        assert_eq!(
+            (na_karte.kluc_tmdb(), na_karte.sluzba().map(|x| x.1)),
+            (Some(KLUC), Some(TOKEN)),
+            "karta: {:?}",
+            riadky.lock().unwrap()
+        );
+        std::thread::sleep(dalsi_pokus(0));
+        s.docitaj_ak_je_cas();
+        assert!(s.nastavene(), "nastavenie sa po uvoľnení karty načíta");
+        assert_eq!(nastavenie_na_karte(&miesto).unwrap().unwrap(), na_karte, "karta bez zmeny");
+        assert!(riadky.lock().unwrap().iter().all(|r| !r.contains("token zmazaný")), "{riadky:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Vlákno a hlásič: hostiteľ len pošle hlásenie do kanála (nečaká), vlákno ho odošle službe; bez spusteného

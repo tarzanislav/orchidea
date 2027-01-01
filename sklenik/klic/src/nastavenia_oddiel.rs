@@ -30,9 +30,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::Once;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::karta_pripojenie::{je_zaneprazdnena, skus};
 use crate::s3::{OddielKarty, Otvorene};
 
 /// Spoločný priečinok nastavení aplikácií na 2. oddiele (vedľa `ORCHIDEA/PAMAT/`).
@@ -89,31 +90,42 @@ impl KartaNastaveni for OddielKarty {
     }
 }
 
-/// Prechod už bežal v tomto procese.
-static PRESUN: Once = Once::new();
+/// Prechod v tomto procese už prebehol celý (H489: so zaneprázdnenou kartou ešte nie – skúsi sa pri ďalšom otvorení).
+static PRESUNUTE: Mutex<bool> = Mutex::new(false);
 /// Riadok o záložnej ceste už je v denníku (raz za beh).
 static ZALOZNA_OHLASENA: AtomicBool = AtomicBool::new(false);
 
 /// **Priečinok nastavení aplikácie** (`aplikacia` z [`APLIKACIE`]) – volá ho `otvor()` miest aplikácií (S3, Domov,
 /// IPTV, doplnky, služba sledovania). Prvé volanie v procese najprv prenesie staré nastavenia ([`presun`], riadky
-/// do denníka); bez 2. oddielu alebo s 2. oddielom len na čítanie záložná cesta na 1. oddiele.
+/// do denníka); bez 2. oddielu alebo s 2. oddielom len na čítanie záložná cesta na 1. oddiele. H489: zaneprázdnená
+/// karta (`EBUSY`) sa skúsi znova ([`skus`]) – nikdy nie je „nič uložené“ ani dôvod záložnej cesty.
 pub fn otvor(karta: &OddielKarty, aplikacia: &str) -> io::Result<Otvorene> {
-    prechod_raz(karta);
-    otvor_s(karta, aplikacia, &mut |r| {
-        // riadok o záložnej ceste raz za beh (otvára sa pri každom čítaní a zápise); obnovenie je raz samo od seba
-        if !r.ends_with(ZALOZNA) || !ZALOZNA_OHLASENA.swap(true, Ordering::Relaxed) {
-            println!("{r}");
-        }
+    skus(|| {
+        prechod_raz(karta)?;
+        otvor_s(karta, aplikacia, &mut |r| {
+            // riadok o záložnej ceste raz za beh (otvára sa pri každom čítaní a zápise); obnovenie je raz samo od seba
+            if !r.ends_with(ZALOZNA) || !ZALOZNA_OHLASENA.swap(true, Ordering::Relaxed) {
+                println!("{r}");
+            }
+        })
     })
 }
 
-/// Prechod ([`presun`]) raz za beh procesu, riadky do denníka.
-fn prechod_raz(karta: &OddielKarty) {
-    PRESUN.call_once(|| {
-        for r in riadky(&presun(karta, &APLIKACIE)) {
+/// Prechod ([`presun`]) raz za beh procesu, riadky do denníka. **H489:** so zaneprázdnenou kartou sa nedokončil →
+/// `EBUSY` (nové miesto by vyzeralo prázdne a uložené v starom by sa už nepreniesli); ďalšie otvorenie ho zopakuje.
+fn prechod_raz(karta: &OddielKarty) -> io::Result<()> {
+    let mut hotovy = PRESUNUTE.lock().unwrap_or_else(|e| e.into_inner());
+    if !*hotovy {
+        let p = presun(karta, &APLIKACIE);
+        if p.zaneprazdnena {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        *hotovy = true;
+        for r in riadky(&p) {
             println!("{r}");
         }
-    });
+    }
+    Ok(())
 }
 
 /// **H156 (nález H155 D2) – tokeny S3 nikdy cez záložnú cestu:** priečinok nastavení aplikácie ako [`otvor`], ale
@@ -123,8 +135,10 @@ fn prechod_raz(karta: &OddielKarty) {
 /// zámkom obnovy = obnoviť tokenom v pamäti, značka sa nezapíše = nič neodíde, uloženie novej dvojice počká.
 /// Karta bez 2. oddielu → 1. oddiel (tam tokeny vždy boli).
 pub fn otvor_bez_zaloznej(karta: &OddielKarty, aplikacia: &str) -> io::Result<Otvorene> {
-    prechod_raz(karta);
-    otvor_bez_zaloznej_s(karta, aplikacia)
+    skus(|| {
+        prechod_raz(karta)?;
+        otvor_bez_zaloznej_s(karta, aplikacia)
+    })
 }
 
 /// [`otvor_bez_zaloznej`] bez prechodu.
@@ -337,6 +351,8 @@ pub struct Presun {
     pub nepremenovane: usize,
     /// „aplikácia: druh chyby“ – starý priečinok tejto aplikácie ostal celý
     pub chyby: Vec<String>,
+    /// **H489:** karta bola zaneprázdnená (`EBUSY`) – prechod treba zopakovať
+    pub zaneprazdnena: bool,
 }
 
 /// Výsledok prenesenia jednej aplikácie.
@@ -410,6 +426,7 @@ pub fn presun<K: KartaNastaveni + ?Sized>(k: &K, aplikacie: &[&str]) -> Presun {
         }
     });
     if let Err(e) = r {
+        v.zaneprazdnena = je_zaneprazdnena(&e);
         v.chyby.push(format!("karta: {e}"));
         return v;
     }
@@ -429,7 +446,10 @@ pub fn presun<K: KartaNastaveni + ?Sized>(k: &K, aplikacie: &[&str]) -> Presun {
                     premenuj.push((*a, *i, mena));
                 }
             }
-            Err(e) => v.chyby.push(format!("{a}: {e}")),
+            Err(e) => {
+                v.zaneprazdnena |= je_zaneprazdnena(&e);
+                v.chyby.push(format!("{a}: {e}"));
+            }
         }
     }
     // 3. až po zápise na nové miesto: staré na `.presunute` (nemaže sa)
@@ -453,6 +473,7 @@ pub fn presun<K: KartaNastaveni + ?Sized>(k: &K, aplikacie: &[&str]) -> Presun {
         });
         v.nepremenovane = premenuj.iter().map(|x| x.2.len()).sum::<usize>().saturating_sub(hotove);
         if let Err(e) = r {
+            v.zaneprazdnena |= je_zaneprazdnena(&e);
             v.chyby.push(format!("premenovanie starých: {e}"));
         }
     }

@@ -11,8 +11,9 @@
 //! časť Mozaiky sú dva rovnako široké bloky – **Pokračovať v sledovaní** a **Novo pridané** – s veľkými plagátmi
 //! a celými názvami ([`rady_mozaiky`]); blok Dnes má pri dlhých meninách tri či štyri riadky ([`riadky_dnes`]).
 //!
-//! **H440 (posudok Fable 25. 12., body 1–4 – menej stlačení):** OK aj ▶ na plagáte Pokračovať v sledovaní hneď
-//! pokračuje v prehrávaní ([`Akcia::PokracujHned`]; detail cez ☰ či Info), ▶ na Novo pridané prehrá od začiatku;
+//! **H440 (posudok Fable 25. 12., body 1–4 – menej stlačení):** ▶ na plagáte Pokračovať v sledovaní hneď
+//! pokračuje v prehrávaní ([`Akcia::PokracujHned`]), ▶ na Novo pridané prehrá od začiatku. **OK na plagáte vždy otvorí
+//! detail s tlačidlami** (vlastník 31. 12. 9:55 „všade rovnako“ – na Domove ako v Kinovni; do 31. 12. film spustilo);
 //! ▼ z Aplikácií ide na prvý plagát; číslice spúšťajú stanice Živej TV ([`Akcia::ZivaStanica`]); dlaždica Vypnúť pod
 //! správcom systému ukáže jeho ponuku vypnutia ([`Akcia::PonukaVypnutia`]).
 
@@ -1904,8 +1905,8 @@ impl Domov {
                 PrvokDomova::Aplikacia(a) => Akcia::Spusti(a),
                 PrvokDomova::PridatModul => Akcia::PridatModul,
                 PrvokDomova::Pocasie => Akcia::Pocasie,
-                // H440: Pokračovať v sledovaní – OK hneď pokračuje (detail cez ☰ či Info); Novo pridané – detail
-                PrvokDomova::Pokracovat(i) => Akcia::PokracujHned(i),
+                // vlastník 31. 12.: OK na plagáte vždy detail, ako v Kinovni (Pokračovať je zamerané)
+                PrvokDomova::Pokracovat(i) => Akcia::Pokracuj(i),
                 PrvokDomova::Novinka(i) => Akcia::OtvorNovinku(i),
                 // H410: ikona Zdroje – podmenu so zdrojmi, zameraný prvý pripojený
                 PrvokDomova::Zdroje => {
@@ -1927,7 +1928,7 @@ impl Domov {
                 PrvokDomova::Novinka(i) => Akcia::PrehrajNovinku(i),
                 _ => Akcia::Nic,
             },
-            // H440: ☰ a Info na plagáte – detail titulu (Pokračovať v sledovaní ho na OK už neotvára)
+            // H440: ☰ a Info na plagáte – detail titulu ako OK
             Kluc::Ponuka | Kluc::Info => match self.zamerany() {
                 PrvokDomova::Pokracovat(i) => Akcia::Pokracuj(i),
                 PrvokDomova::Novinka(i) => Akcia::OtvorNovinku(i),
@@ -2140,8 +2141,7 @@ mod skusky {
     fn ok_vrati_akciu_a_domov_vrati_zameranie() {
         let mut d = Domov::novy(udaje());
         d.zamer(PrvokDomova::Pokracovat(0));
-        // H440: OK na Pokračovať v sledovaní hneď pokračuje (detail cez ☰)
-        assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::PokracujHned(0));
+        assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::Pokracuj(0));
         d.zamer(PrvokDomova::Novinka(0));
         assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::OtvorNovinku(0));
         d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::Lyra));
@@ -2356,15 +2356,15 @@ mod skusky {
         }
     }
 
-    /// H440 (posudok Fable 25. 12., bod 1): Pokračovať v sledovaní na 1 stlačenie – OK aj ▶ hneď pokračujú, ☰ a Info
-    /// otvoria detail; Novo pridané: OK detail, ▶ od začiatku, ☰ a Info detail. Mimo plagátu ▶ = OK, Info nič;
+    /// OK, ☰ a Info na plagáte vždy otvoria detail (vlastník 31. 12.), film nikdy nespustia. H440: ▶ prehrá hneď –
+    /// Pokračovať v sledovaní od uloženej polohy, Novo pridané od začiatku. Mimo plagátu ▶ = OK, Info nič;
     /// v okne „Vypnúť?“ a v podmenu Zdrojov ▶ ako OK, Info nič.
     #[test]
     fn plagaty_ok_prehraj_info_h440() {
         let mut d = Domov::novy(udaje());
         for i in 0..2 {
             d.zamer(PrvokDomova::Pokracovat(i));
-            assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::PokracujHned(i));
+            assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::Pokracuj(i));
             assert_eq!(stlac(&mut d, Kluc::Prehraj), Akcia::PokracujHned(i));
             assert_eq!(stlac(&mut d, Kluc::Ponuka), Akcia::Pokracuj(i));
             assert_eq!(stlac(&mut d, Kluc::Info), Akcia::Pokracuj(i));
@@ -2387,7 +2387,7 @@ mod skusky {
         assert_eq!(d.potvrdenie_vypnutia(), None, "▶ v okne = OK na Zrušiť");
     }
 
-    /// H440: počet stlačení k pokračovaniu z Domova – na plagáte 1 (OK), z dolného radu Aplikácií 2 (▼ OK), po štarte
+    /// H440: počet stlačení k tlačidlu Pokračovať z Domova – na plagáte 1 (OK), z dolného radu Aplikácií 2 (▼ OK), po štarte
     /// v Mozaike (zameraná prvá aplikácia) najviac 3, po radoch najviac 5; pri každej veľkosti písma. Najkratšia cesta hľadaním do šírky cez
     /// skutočné klávesy Domova (▲▼◀▶ a OK).
     #[test]
@@ -2420,7 +2420,7 @@ mod skusky {
         }
     }
 
-    /// Najmenší počet klávesov, po ktorom Domov vráti `Akcia::PokracujHned` (hľadanie do šírky po stavoch zamerania).
+    /// Najmenší počet klávesov, po ktorom Domov vráti `Akcia::Pokracuj` (hľadanie do šírky po stavoch zamerania).
     fn stlacenia_k_pokracovaniu(d: &Domov) -> usize {
         let mut videne = vec![d.zamerany()];
         let mut front = vec![d.clone()];
@@ -2429,7 +2429,7 @@ mod skusky {
             for s in &front {
                 for k in [Kluc::Ok, Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
                     let mut e = s.clone();
-                    if matches!(stlac(&mut e, k), Akcia::PokracujHned(_)) {
+                    if matches!(stlac(&mut e, k), Akcia::Pokracuj(_)) {
                         return hlbka;
                     }
                     if e.potvrdenie_vypnutia().is_none()

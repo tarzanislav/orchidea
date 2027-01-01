@@ -20,13 +20,18 @@
 //!    Zlyhanie kdekoľvek → záloha ostane a Zapisovač napíše presnú cestu; ďalší zápis tej istej karty (rovnaký disk,
 //!    karta už bez 2. oddielu) zálohu použije sám, alebo `sadic zapis … zachovat-z=<priečinok>`.
 //!
+//! **H499:** kľúč hlásení krabičky (`ORCHIDEA/HLASENIA/KLUC.TXT`) sa medzi ostatné súbory zálohy nekopíruje – v zálohe je
+//! chránený Windows ([`KLUCE`]) a na kartu ho vráti [`crate::kluc_hlaseni`].
+//!
 //! Súkromie: do okna, výstupu a `zapisane.txt` len počty, veľkosti a cesta zálohy – nikdy mená súborov ani obsah.
 
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
+use crate::kluc_hlaseni::{NaStarejKarte, je_kluc};
 use orchidea_jadro::Hasovac;
+use sklenik_korene::hlasenia::{KlucKrabicky, kluce_pc};
 use sklenik_korene::oddiel;
 use sklenik_korene::zaloha_karty::{self as zk, Rozhodnutie};
 
@@ -41,6 +46,8 @@ pub const NEDOKONCENA: &str = "NEDOKONCENA.TXT";
 const ZNACKA: &str = "# ORCHIDEA Zapisovač – záloha údajov karty (H263); kým je tu, nič sa nemaže";
 const DRUHY: &str = "2-oddiel";
 const PRVY: &str = "1-oddiel";
+/// H499: priečinok s chráneným kľúčom hlásení v zálohe.
+const KLUCE: &str = "KLUC-HLASENI";
 /// Rezerva na PC (MiB) nad veľkosť zálohy.
 const REZERVA_PC: u64 = 256 << 20;
 
@@ -116,6 +123,8 @@ pub struct Plan {
     pub vynechanych: (usize, u64),
     /// Súbory z koreňa 1. oddielu ([`zk::SUBORY_PRVEHO`]).
     pub prvy: Vec<(String, Vec<u8>)>,
+    /// H499: kľúč hlásení krabičky (nie je medzi `zachovat`)
+    pub kluc: NaStarejKarte,
 }
 
 impl Plan {
@@ -160,13 +169,29 @@ fn meno_krabicky(sklenik: &[u8]) -> Option<String> {
     sklenik_karta::platne_meno(m).then(|| m.to_string())
 }
 
+/// H499: kľúč hlásení zo súboru `p` na karte.
+fn kluc_z_karty<D: Read + Seek>(disk: &mut D, zv: &zk::Zvazok, p: &zk::Polozka) -> NaStarejKarte {
+    let mut b = Vec::new();
+    if p.dlzka > 4096 || !zv.je_cely(p) || zv.citaj_subor(disk, p, &mut b).is_err() {
+        return NaStarejKarte::Poskodeny;
+    }
+    let k = KlucKrabicky::z_textu(&b);
+    sklenik_korene::hlasenia::kluc::vymaz_text(&mut b);
+    k.map_or(NaStarejKarte::Poskodeny, NaStarejKarte::Je)
+}
+
 /// **Krok 1:** čo je na karte `disk` (2. oddiel, súbory na zachovanie); `None` = karta bez nášho 2. oddielu.
 pub fn zisti<D: Read + Seek>(disk: &mut D) -> Result<Option<Plan>, String> {
     let Some(z) = zk::druhy_oddiel(disk) else { return Ok(None) };
     let zv = zk::Zvazok::otvor(disk, &z)?;
     let mut zachovat = Vec::new();
     let mut vynechanych = (0usize, 0u64);
+    let mut kluc = NaStarejKarte::Nie;
     for p in zv.subory(disk)? {
+        if je_kluc(&p.cesta) {
+            kluc = kluc_z_karty(disk, &zv, &p);
+            continue;
+        }
         // poškodený súbor (reťaz klastrov kratšia než dĺžka) sa vynechá – nezastaví zachovanie ostatných
         let ok = matches!(zk::rozhodni(&p.cesta), Rozhodnutie::Zachovat)
             && p.cesta.split('/').all(platne_vo_windows)
@@ -184,7 +209,7 @@ pub fn zisti<D: Read + Seek>(disk: &mut D) -> Result<Option<Plan>, String> {
     let meno = prvy.iter().find(|p| p.0 == "SKLENIK.TXT").and_then(|p| meno_krabicky(&p.1));
     let cislo = zk::cislo_zvazku(disk, &z).unwrap_or(0);
     let kod = format!("{}-{cislo:08X}", meno.as_deref().unwrap_or("karta"));
-    Ok(Some(Plan { kod, zachovat, vynechanych, prvy }))
+    Ok(Some(Plan { kod, zachovat, vynechanych, prvy, kluc }))
 }
 
 /// Priečinok záloh `%APPDATA%\ORCHIDEA\ZALOHA-KARIET` (inde priečinok nastavení ORCHIDEA).
@@ -280,6 +305,8 @@ pub struct Zaloha {
     pub subory: Vec<SuborZalohy>,
     /// Súbory 1. oddielu (meno, obsah).
     pub prvy: Vec<(String, Vec<u8>)>,
+    /// H499: kľúč hlásení krabičky (v priečinku zálohy chránený Windows)
+    pub kluc: NaStarejKarte,
 }
 
 impl Zaloha {
@@ -347,7 +374,12 @@ pub fn zalohuj<D: Read + Seek>(
     }
     let pc = |e: std::io::Error, p: &Path| format!("{}: {e}", p.display());
     std::fs::create_dir_all(priecinok.join(DRUHY)).map_err(|e| pc(e, &priecinok))?;
-    let mut zaloha = Zaloha { priecinok: priecinok.clone(), subory: Vec::new(), prvy: plan.prvy.clone() };
+    let mut zaloha = Zaloha {
+        priecinok: priecinok.clone(),
+        subory: Vec::new(),
+        prvy: plan.prvy.clone(),
+        kluc: plan.kluc.clone(),
+    };
     let spolu = 2 * plan.zachovat.iter().map(|p| p.dlzka).sum::<u64>();
     let mut hotovo = 0u64;
     for p in &plan.zachovat {
@@ -399,6 +431,10 @@ pub fn zalohuj<D: Read + Seek>(
     for (m, _) in &plan.prvy {
         t += &format!("prvy={m}\r\n");
     }
+    if let NaStarejKarte::Je(k) = &zaloha.kluc {
+        kluce_pc::uloz(&priecinok.join(KLUCE), k)?;
+        t += &format!("kluc_hlaseni={}\r\n", k.pseudonym());
+    }
     for s in &zaloha.subory {
         t += &format!("subor={}\t{}\t{}\t{}\t{}\r\n", s.odtlacok, s.dlzka, s.cas.0, s.cas.1, s.cesta);
     }
@@ -437,12 +473,20 @@ pub fn nacitaj(priecinok: &Path) -> Result<Zaloha, String> {
     if !t.starts_with(ZNACKA) {
         return Err(format!("{} nie je zoznam zálohy karty", zoznam.display()));
     }
-    let mut z = Zaloha { priecinok: priecinok.to_path_buf(), subory: Vec::new(), prvy: Vec::new() };
+    let mut z = Zaloha {
+        priecinok: priecinok.to_path_buf(),
+        subory: Vec::new(),
+        prvy: Vec::new(),
+        kluc: NaStarejKarte::Nie,
+    };
     for r in t.lines() {
         if let Some(m) = r.strip_prefix("prvy=") {
             let p = priecinok.join(PRVY).join(m);
             let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
             z.prvy.push((m.to_string(), b));
+        } else if let Some(p) = r.strip_prefix("kluc_hlaseni=") {
+            let k = kluce_pc::nacitaj(&priecinok.join(KLUCE), p)?;
+            z.kluc = NaStarejKarte::Je(k.ok_or("v zálohe chýba kľúč hlásení krabičky")?);
         } else if let Some(v) = r.strip_prefix("subor=") {
             let c: Vec<&str> = v.splitn(5, '\t').collect();
             let zle = || format!("{}: zlý riadok zoznamu", zoznam.display());
@@ -524,12 +568,14 @@ pub fn bez_odpovede_tv(z: &Zaloha, nove: &[&str]) -> Vec<(String, Vec<u8>)> {
 
 /// **Krok 4:** `SKLENIK.TXT` (ak `aj_sklenik` – v okne nie je nové meno ani Wi-Fi), `API-TOKENY.TXT` (ak
 /// `aj_tokeny` – nezapisujú sa nové z PC) a **H357** `POLOHA.TXT` (obec kľúča u používateľa – vždy) zo zálohy do koreňa 1. oddielu karty (KORENE `zapis_do_korena` – disk po
-/// sektoroch, kontrola čítaním). Vráti mená vrátených súborov.
+/// sektoroch, kontrola čítaním). `rele` – vlastné relé hlásení do `SKLENIK.TXT` karty pre používateľa (H501). Vráti mená
+/// vrátených súborov.
 pub fn vrat_prvy<D: Read + Write + Seek>(
     disk: &mut D,
     z: &Zaloha,
     aj_sklenik: bool,
     aj_tokeny: bool,
+    rele: Option<&sklenik_karta::ReleHlaseni>,
     unix_s: i64,
 ) -> Result<Vec<&'static str>, String> {
     let zaklad = oddiel::citaj_sektor(disk, 0)
@@ -547,6 +593,12 @@ pub fn vrat_prvy<D: Read + Write + Seek>(
                 _ => true,
             };
         if let (true, Some(b)) = (chce, z.prvy(meno)) {
+            // H501: do zachovaného SKLENIK.TXT karty pre používateľa patrí terajšie relé hlásení z počítača
+            let text = String::from_utf8_lossy(b);
+            let s_rele = rele
+                .filter(|_| meno == "SKLENIK.TXT" && sklenik_karta::rezim_pouzivatela_v_texte(&text))
+                .map(|r| r.do_textu(&text));
+            let b = s_rele.as_deref().map_or(b, str::as_bytes);
             oddiel::zapis_do_korena(disk, zaklad, meno, Some(b), unix_s)
                 .map_err(|e| format!("{meno}: {e}"))?;
             v.push(meno);
@@ -574,11 +626,10 @@ pub fn text_ostala(priecinok: &Path) -> String {
     format!(
         concat!(
             "Záloha údajov starej karty ostala na PC: ",
-            "{} – kartu zapíšte znova (Zapisovač zálohu použije sám; príkaz: sadic zapis <obraz> <disk> zachovat-z=",
-            "{})"
+            "{0} – kartu zapíšte znova (Zapisovač zálohu použije sám; príkaz: sadic zapis <obraz> <disk> zachovat-z=",
+            "\"{0}\")"
         ),
-        priecinok.display(),
-        format!("\"{}\"", priecinok.display())
+        priecinok.display()
     )
 }
 
@@ -807,7 +858,7 @@ mod skusky {
             assert_eq!(z2.zaciatok, if zalozne { 2_105_344 } else { 8_396_800 });
             // 4. 1. oddiel: SKLENIK.TXT a API-TOKENY.TXT zo starej karty
             assert_eq!(
-                vrat_prvy(&mut f, &zal, true, true, UNIX as i64).unwrap(),
+                vrat_prvy(&mut f, &zal, true, true, None, UNIX as i64).unwrap(),
                 ["SKLENIK.TXT", "API-TOKENY.TXT"]
             );
             assert!(
@@ -891,16 +942,19 @@ mod skusky {
             ("ORCHIDEA/NASTAVENIA/IPTV/zdroj-1", 400),
             ("ORCHIDEA/NASTAVENIA/DOMOV/pocasie-1", 120),
         ];
-        let subory: Vec<oddiel::SuborNaOddiel> = DRUHE
-            .iter()
-            .map(|(c, n)| oddiel::SuborNaOddiel {
-                cesta: (*c).into(),
-                dlzka: *n,
-                cas: Some((0x5B8E, 0x9C20)),
-            })
+        // H499: kľúč hlásení krabičky a číslo poslednej správy
+        let kluc = KlucKrabicky::novy(&std::array::from_fn(|i| (i as u8).wrapping_mul(67) ^ 0x4e)).unwrap();
+        let text_kluca = kluc.do_textu();
+        let cislo: &[u8] = b"pocitadlo=1798718400\n";
+        let hlasenia =
+            [("ORCHIDEA/HLASENIA/KLUC.TXT", &text_kluca[..]), ("ORCHIDEA/HLASENIA/POCITADLO.TXT", cislo)];
+        let dlzky = DRUHE.into_iter().chain(hlasenia.iter().map(|(c, d)| (*c, d.len() as u64)));
+        let subory: Vec<oddiel::SuborNaOddiel> = dlzky
+            .map(|(c, n)| oddiel::SuborNaOddiel { cesta: c.into(), dlzka: n, cas: Some((0x5B8E, 0x9C20)) })
             .collect();
-        oddiel::zapis_subory(&mut f, &z, 1_797_000_000, &subory, &mut |i, w| {
-            w.write_all(&obsah(DRUHE[i].0, DRUHE[i].1))
+        oddiel::zapis_subory(&mut f, &z, 1_797_000_000, &subory, &mut |i, w| match DRUHE.get(i) {
+            Some((c, n)) => w.write_all(&obsah(c, *n)),
+            None => w.write_all(hlasenia[i - DRUHE.len()].1),
         })
         .unwrap();
         // 1. zistenie a záloha
@@ -909,9 +963,19 @@ mod skusky {
             plan.prvy.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
             ["SKLENIK.TXT", "API-TOKENY.TXT", "POLOHA.TXT"]
         );
-        assert_eq!(plan.zachovat.len(), DRUHE.len());
+        assert_eq!(plan.zachovat.len(), DRUHE.len() + 1, "kľúč hlásení nie je medzi obyčajnými súbormi");
+        assert!(matches!(&plan.kluc, NaStarejKarte::Je(k) if k.rovnaky(&kluc)));
         let koren = k.join(PRIECINOK);
         let zal = zalohuj(&mut f, &plan, &koren, UNIX, &mut |_, _| {}).unwrap();
+        // H499: v zálohe je kľúč len v chránenom priečinku a dá sa z nej načítať (ďalší zápis po zlyhaní)
+        assert!(!zal.priecinok.join(DRUHY).join("ORCHIDEA").join("HLASENIA").join("KLUC.TXT").exists());
+        let zal = nacitaj(&zal.priecinok).unwrap();
+        assert!(matches!(&zal.kluc, NaStarejKarte::Je(k) if k.rovnaky(&kluc)));
+        let na_pc = k.join("KLUCE");
+        let kluc_na_kartu = crate::kluc_hlaseni::pre_zapis(Some(&zal), true, Some(&na_pc), || unreachable!());
+        assert!(crate::kluc_hlaseni::bude_pouzivatel(Some(&zal), true, false));
+        assert!(!crate::kluc_hlaseni::bude_pouzivatel(Some(&zal), false, false));
+        assert!(kluce_pc::nacitaj(&na_pc, kluc.pseudonym()).unwrap().unwrap().rovnaky(&kluc));
         // 2. nový obraz u používateľa (súhlas nie – predvolené) cez celý kľúč
         let novy =
             s_nastavenim(8_388_608, &sklenik_karta::Nastavenie { pouzivatel: true, ..Default::default() });
@@ -923,24 +987,35 @@ mod skusky {
             KARTA,
             0x0357_0002,
             &k.join("obraz.img"),
-            &[],
+            &[kluc_na_kartu.subor().unwrap()],
             Some(&zal),
             UNIX as i64,
             &mut |_, _| {},
             &mut |f| f.sync_all(),
         );
         assert_eq!(v.chyba(), None);
-        assert_eq!(v.zachovane, Some(Ok(DRUHE.len())));
+        assert_eq!((v.zachovane, v.dalsie), (Some(Ok(DRUHE.len() + 1)), Some(Ok(1))));
         // 3. 1. oddiel: nové tokeny z okna → API-TOKENY.TXT sa nevráti, obec áno
-        assert_eq!(vrat_prvy(&mut f, &zal, true, false, UNIX as i64).unwrap(), ["SKLENIK.TXT", "POLOHA.TXT"]);
+        assert_eq!(
+            vrat_prvy(&mut f, &zal, true, false, None, UNIX as i64).unwrap(),
+            ["SKLENIK.TXT", "POLOHA.TXT"]
+        );
         // bez nových tokenov všetko
         assert_eq!(
-            vrat_prvy(&mut f, &zal, true, true, UNIX as i64).unwrap(),
+            vrat_prvy(&mut f, &zal, true, true, None, UNIX as i64).unwrap(),
             ["SKLENIK.TXT", "API-TOKENY.TXT", "POLOHA.TXT"]
         );
         let sk = zk::subor_prveho(&mut f, "SKLENIK.TXT").unwrap();
         let (n, _) = sklenik_karta::NastavenieZariadenia::z_textu(&String::from_utf8_lossy(&sk));
         assert!(n.pouzivatel, "rezim=pouzivatel ostal");
+        // H501: relé z počítača sa doplní do zachovaného SKLENIK.TXT, ostatné ostane
+        let r = sklenik_karta::ReleHlaseni::nove("https://rele.example.org", "skusobna_tema-0123456789ABCD")
+            .unwrap();
+        vrat_prvy(&mut f, &zal, true, false, Some(&r), UNIX as i64).unwrap();
+        let s_rele = zk::subor_prveho(&mut f, "SKLENIK.TXT").unwrap();
+        assert!(s_rele.starts_with(sk.trim_ascii_end()));
+        let (m, _) = sklenik_karta::NastavenieZariadenia::z_textu(&String::from_utf8_lossy(&s_rele));
+        assert_eq!(m, sklenik_karta::NastavenieZariadenia { hlasenia_rele2: Some(r), ..n.clone() });
         assert_eq!(n.hlasenia_von, Some(true), "súhlas s hláseniami ostal");
         assert_eq!(zk::subor_prveho(&mut f, "API-TOKENY.TXT").unwrap(), tokeny);
         assert_eq!(zk::subor_prveho(&mut f, "POLOHA.TXT").unwrap(), poloha);
@@ -948,6 +1023,12 @@ mod skusky {
         let z2 = v.oddiel.unwrap();
         let zv = zk::Zvazok::otvor(&mut f, &z2).unwrap();
         let na_karte = zv.subory(&mut f).unwrap();
+        for (c, d) in hlasenia {
+            let p = na_karte.iter().find(|p| p.cesta == c).unwrap_or_else(|| panic!("{c}"));
+            let mut b = Vec::new();
+            zv.citaj_subor(&mut f, p, &mut b).unwrap();
+            assert_eq!(b, d, "{c}");
+        }
         for (c, d) in DRUHE {
             let p = na_karte.iter().find(|p| p.cesta == c).unwrap_or_else(|| panic!("{c} chýba"));
             let mut w = Vec::new();
@@ -1056,7 +1137,7 @@ mod skusky {
         assert_eq!(citaj(&mut f, "ORCHIDEA/NASTAVENIA/DOMOV/nastavenia-1"), slot(3, "# x\njazyk=cs\n"));
         assert_eq!(citaj(&mut f, "ORCHIDEA/NASTAVENIA/DOMOV/pocasie-1"), druhe[2].1, "ostatné bajt po bajte");
         // SKLENIK.TXT: `hlasenia_von=ano` ostane – znamená len „pri prvom štarte sa opýtať“
-        vrat_prvy(&mut f, &zal, true, true, UNIX as i64).unwrap();
+        vrat_prvy(&mut f, &zal, true, true, None, UNIX as i64).unwrap();
         let sk = zk::subor_prveho(&mut f, "SKLENIK.TXT").unwrap();
         let (n, _) = sklenik_karta::NastavenieZariadenia::z_textu(&String::from_utf8_lossy(&sk));
         assert_eq!(n.hlasenia_von, Some(true));
@@ -1077,7 +1158,7 @@ mod skusky {
         #[cfg(target_os = "windows")]
         crate::windows::riedky(&f);
         f.set_len(KARTA * 512).unwrap();
-        let zal = Zaloha { priecinok: k.clone(), subory: vec![], prvy: vec![] };
+        let zal = Zaloha { priecinok: k.clone(), subory: vec![], prvy: vec![], kluc: NaStarejKarte::Nie };
         let s = &mut |f: &mut File| f.sync_all();
         let v =
             crate::zip::druhy_oddiel_s_hybridom(&mut f, KARTA, 1, &o, &[], Some(&zal), 0, &mut |_, _| {}, s);
@@ -1112,6 +1193,7 @@ mod skusky {
             priecinok: PathBuf::from("C:\\Z\\03-x96-1A2B3C4D\\2026-12-14_19-05-33"),
             subory: Vec::new(),
             prvy: Vec::new(),
+            kluc: NaStarejKarte::Nie,
         };
         let t = popis(&z, 7, &["SKLENIK.TXT", "API-TOKENY.TXT"]);
         assert!(
@@ -1129,6 +1211,7 @@ mod skusky {
             zachovat: Vec::new(),
             vynechanych: (0, 0),
             prvy: vec![("A".into(), vec![0; 10])],
+            kluc: NaStarejKarte::Nie,
         };
         let e = over_miesto_pc(&plan, Some(1000), Path::new("C:\\Z")).unwrap_err();
         assert!(

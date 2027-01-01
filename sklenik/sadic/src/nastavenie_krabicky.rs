@@ -139,9 +139,9 @@ pub const SEKCIE: [Sekcia; 12] = [
         id: "setric",
         nazov: ["Spořič obrazovky", "Šetrič obrazovky", "Screen saver"],
         popis: [
-            "Rodinné album: fotky (JPEG, PNG) ze složky ORCHIDEA\\ALBUM na 2. oddílu karty místo černé obrazovky. Filmy: pozadí filmů ze serveru médií, které krabička už má. Střídat: spořiče se střídají.",
-            "Rodinný album: fotky (JPEG, PNG) z priečinka ORCHIDEA\\ALBUM na 2. oddiele karty namiesto čiernej obrazovky. Filmy: pozadia filmov zo servera médií, ktoré krabička už má. Striedať: šetriče sa striedajú.",
-            "Family album: photos (JPEG, PNG) from the folder ORCHIDEA\\ALBUM on the 2nd card partition instead of a black screen. Films: backdrops from the media server the box already keeps. Rotate: screen savers take turns.",
+            "Rodinné album: fotky (JPEG, PNG) ze složky ORCHIDEA\\ALBUM na 2. oddílu karty místo černé obrazovky. Filmy: pozadí filmů z Kinovny, které krabička už má. Střídat: spořiče se střídají.",
+            "Rodinný album: fotky (JPEG, PNG) z priečinka ORCHIDEA\\ALBUM na 2. oddiele karty namiesto čiernej obrazovky. Filmy: pozadia filmov z Kinovne, ktoré krabička už má. Striedať: šetriče sa striedajú.",
+            "Family album: photos (JPEG, PNG) from the folder ORCHIDEA\\ALBUM on the 2nd card partition instead of a black screen. Films: backdrops from Kinovna the box already keeps. Rotate: screen savers take turns.",
         ],
     },
     // H174: vzhľad – vianočný vzhľad (krabička `nastavenia_krabicky::sekcia_vzhladu`)
@@ -400,11 +400,11 @@ pub const POLIA: [Pole; 31] = [
         na_kartu: true,
         nazov: ["Spořič", "Šetrič", "Screen saver"],
         // H173 (S8 kontroly H180): aj „Čierna obrazovka“ (KLÍČ ju prijme)
-        // H216: aj filmy zo servera médií (`s3`) a striedanie
+        // H216: aj filmy z Kinovne (`s3`) a striedanie
         napoveda: [
-            "nocna, album, s3 (filmy ze serveru médií), slovensko, zem (fotky – Slovensko, Země z vesmíru), maliarstvo, umenie (Světové malířství, Slovenské umění), striedat nebo cierna",
-            "nocna, album, s3 (filmy zo servera médií), slovensko, zem (fotky – Slovensko, Zem z vesmíru), maliarstvo, umenie (Svetové maliarstvo, Slovenské umenie), striedat alebo cierna",
-            "nocna (night orchid), album, s3 (media server films), slovensko, zem (photos – Slovakia, Earth from space), maliarstvo, umenie (World painting, Slovak art), striedat (rotate) or cierna (black)",
+            "nocna, album, s3 (filmy z Kinovny), slovensko, zem (fotky – Slovensko, Země z vesmíru), maliarstvo, umenie (Světové malířství, Slovenské umění), striedat nebo cierna",
+            "nocna, album, s3 (filmy z Kinovne), slovensko, zem (fotky – Slovensko, Zem z vesmíru), maliarstvo, umenie (Svetové maliarstvo, Slovenské umenie), striedat alebo cierna",
+            "nocna (night orchid), album, s3 (Kinovna films), slovensko, zem (photos – Slovakia, Earth from space), maliarstvo, umenie (World painting, Slovak art), striedat (rotate) or cierna (black)",
         ],
     },
     Pole {

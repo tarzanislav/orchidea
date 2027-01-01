@@ -1,9 +1,11 @@
 //! Kódovanie Base64 podľa **RFC 4648**: §4 (abeceda A–Z, a–z, 0–9, „+“, „/“, doplnenie „=“) a §5 Base64url
 //! (namiesto „+“ a „/“ znaky „-“ a „_“, bez doplnenia – telá tokenov JWT).
 //!
-//! Dve čítania:
+//! Tri čítania:
 //! - [`dekoduj`] – **presné**: dĺžka násobkom 4, najviac dve „=“ len na konci, žiadne iné znaky (certifikáty,
 //!   šifrované hlásenia, polia JSON);
+//! - [`dekoduj_url`] – **presné a jednoznačné** čítanie Base64url bez doplnenia (hlásenia OH2): jeden obsah má práve
+//!   jeden zápis;
 //! - [`dekoduj_volne`] – **zhovievavé**: biele znaky preskočí a pri prvom „=“ skončí (vložené obaly v značkách
 //!   zvuku, text zo služieb, ktoré zalamujú riadky).
 //!
@@ -77,6 +79,36 @@ pub fn dekoduj(t: &str) -> Option<Vec<u8>> {
     Some(v)
 }
 
+/// Presné čítanie Base64url (RFC 4648 §5) bez doplnenia: len znaky abecedy, dĺžka, ktorá dáva celé bajty, a nulové
+/// nevyužité bity posledného znaku (§3.5) – každý obsah má práve jeden platný zápis; inak `None`.
+pub fn dekoduj_url(t: &str) -> Option<Vec<u8>> {
+    let b = t.as_bytes();
+    if b.len() % 4 == 1 {
+        return None;
+    }
+    let mut v = Vec::with_capacity(b.len() / 4 * 3 + 2);
+    for k in b.chunks(4) {
+        let mut n = 0u32;
+        for &c in k {
+            let h = match c {
+                b'-' => 62,
+                b'_' => 63,
+                b'+' | b'/' => return None,
+                _ => hodnota(c)?,
+            };
+            n = (n << 6) | u32::from(h);
+        }
+        n <<= 6 * (4 - k.len()) as u32;
+        let bajtov = k.len() - 1;
+        let [_, celok @ ..] = n.to_be_bytes();
+        if celok[bajtov..].iter().any(|&x| x != 0) {
+            return None;
+        }
+        v.extend_from_slice(&celok[..bajtov]);
+    }
+    Some(v)
+}
+
 /// Zhovievavé čítanie Base64 (abeceda §4): medzera, tabulátor, CR a LF sa preskočia, prvé „=“ ukončí čítanie,
 /// neúplná posledná skupina sa dočíta (bez kontroly dĺžky); iný znak → `None`.
 pub fn dekoduj_volne(d: &[u8]) -> Option<Vec<u8>> {
@@ -125,6 +157,22 @@ mod skusky {
         let d: Vec<u8> = (0..=255).collect();
         assert_eq!(dekoduj(&zakoduj(&d)).unwrap(), d);
         assert_eq!(zakoduj_url(&[0xFB, 0xFF]), "-_8");
+    }
+
+    /// H499: Base64url bez doplnenia tam a späť pre všetky dĺžky; doplnenie, cudzie znaky, nemožná dĺžka a nenulové
+    /// nevyužité bity neplatia.
+    #[test]
+    fn h499_base64url() {
+        for (a, b) in VEKTORY {
+            assert_eq!(dekoduj_url(b.trim_end_matches('=')).unwrap(), a.as_bytes());
+        }
+        let d: Vec<u8> = (0..=255u8).rev().chain(0..=255).collect();
+        for n in 0..d.len() {
+            assert_eq!(dekoduj_url(&zakoduj_url(&d[..n])).unwrap(), &d[..n], "{n}");
+        }
+        for zly in ["Zg==", "Zg=", "Z", "Zm9vZ", "Zm+v", "Zm/v", "Zm 9v", "Zm9v\n", "Zh", "Zm9", "žž"] {
+            assert_eq!(dekoduj_url(zly), None, "{zly}");
+        }
     }
 
     #[test]

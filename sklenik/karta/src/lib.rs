@@ -468,6 +468,80 @@ pub struct Nastavenie {
     /// **H357, H364:** pri prvom štarte sa opýtať na hlásenia chýb (`hlasenia_von=ano|nie`) – píše sa len pri obraze
     /// u používateľa; súhlas nedáva (ten je len voľba na krabičke).
     pub hlasenia_von: Option<bool>,
+    /// **H501:** hlavná cesta hlásení – vlastné relé (`hlasenia_rele2=`, `hlasenia_tema2=`), z `KLUCE/rele.txt`
+    /// počítača vlastníka; píše sa len pri obraze u používateľa.
+    pub hlasenia_rele2: Option<ReleHlaseni>,
+}
+
+/// **H501:** adresa a téma vlastného relé hlásení v `SKLENIK.TXT`. Adresa nie je v kóde ani v obraze.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReleHlaseni {
+    adresa: String,
+    tema: String,
+}
+
+impl std::fmt::Debug for ReleHlaseni {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReleHlaseni(…)")
+    }
+}
+
+impl ReleHlaseni {
+    /// `None` = neplatná adresa ([`platna_adresa_rele`]) alebo téma ([`platna_tema_rele`]).
+    pub fn nove(adresa: &str, tema: &str) -> Option<ReleHlaseni> {
+        (platna_adresa_rele(adresa) && platna_tema_rele(tema))
+            .then(|| ReleHlaseni { adresa: adresa.into(), tema: tema.into() })
+    }
+
+    pub fn adresa(&self) -> &str {
+        &self.adresa
+    }
+
+    pub fn tema(&self) -> &str {
+        &self.tema
+    }
+
+    /// Riadky do `SKLENIK.TXT`.
+    fn riadky(&self) -> String {
+        format!("{KLUC_RELE2}={}\n{KLUC_TEMA2}={}\n", self.adresa, self.tema)
+    }
+
+    /// Text `SKLENIK.TXT` s týmto relé namiesto doterajšieho (karta zapisovaná so „Zachovať nastavenia“).
+    pub fn do_textu(&self, text: &str) -> String {
+        let mut t = bez_rele_hlaseni(text);
+        t += &self.riadky();
+        t
+    }
+}
+
+const KLUC_RELE2: &str = "hlasenia_rele2";
+const KLUC_TEMA2: &str = "hlasenia_tema2";
+
+/// Text `SKLENIK.TXT` bez riadkov relé hlásení (obraz na rozdávanie adresu relé nenesie).
+pub fn bez_rele_hlaseni(text: &str) -> String {
+    text.lines()
+        .filter(|r| !matches!(r.split('=').next().unwrap_or("").trim(), KLUC_RELE2 | KLUC_TEMA2))
+        .map(|r| format!("{r}\n"))
+        .collect()
+}
+
+/// Adresa relé: `https://` a meno hostiteľa malými písmenami, bez cesty, portu a prihlásenia; nie verejné `ntfy.sh`
+/// (tam ide záložná cesta). Rovnaké pravidlo má KLÍČ (`sklenik_korene::hlasenia::rele`).
+pub fn platna_adresa_rele(a: &str) -> bool {
+    a.strip_prefix("https://").is_some_and(|h| {
+        (3..=100).contains(&h.len())
+            && h.contains('.')
+            && !h.starts_with(['.', '-'])
+            && !h.ends_with(['.', '-'])
+            && h.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+            && h != "ntfy.sh"
+            && !h.ends_with(".ntfy.sh")
+    })
+}
+
+/// Téma relé: 24–64 znakov `A–Z a–z 0–9 _ -`.
+pub fn platna_tema_rele(t: &str) -> bool {
+    (24..=64).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// **H340 – obraz u používateľa** (kľúč rodiny kamaráta vlastníka): riadok `rezim=pouzivatel` v `SKLENIK.TXT`. Zapíše
@@ -599,6 +673,8 @@ impl Nastavenie {
             t += &format!("# obraz u používateľa (H340)\nrezim={REZIM_POUZIVATEL}\n");
             // H357, H364: otázka na hlásenia chýb pri prvom štarte – predvolene nie
             t += &format!("hlasenia_von={}\n", if self.hlasenia_von == Some(true) { "ano" } else { "nie" });
+            // H501: hlavná cesta hlásení
+            t += &self.hlasenia_rele2.as_ref().map_or(String::new(), ReleHlaseni::riadky);
         }
         // H340: obraz u používateľa nemá kľúč domácnosti – krabička nič neposiela zberaču
         if let Some(k) = self.zberac.as_ref().filter(|_| !self.pouzivatel) {
@@ -609,7 +685,16 @@ impl Nastavenie {
         if let Some(r) = &self.rola {
             t += &format!("rola={r}\n");
         }
-        t += &blok_prepinacov();
+        let blok = blok_prepinacov();
+        if self.hlasenia_rele2.is_some() {
+            // H501: s adresou relé by sa text s vysvetlivkami nezmestil do 4 KB miesta v obraze – prepínače sú všetky,
+            // z vysvetliviek ostane len nadpis
+            t.extend(
+                blok.lines().filter(|r| !r.starts_with("# ") || r.contains("---")).map(|r| format!("{r}\n")),
+            );
+        } else {
+            t += &blok;
+        }
         t
     }
 }
@@ -729,6 +814,9 @@ pub struct NastavenieZariadenia {
     /// šifrované súhrny a kritické chyby vlastníkovi, `docs/hlasenia-pouzivatel.md`). Do šablóny sa nepíše (4 KB) –
     /// píše ho Zapisovač pri obraze u používateľa.
     pub hlasenia_von: Option<bool>,
+    /// **H501** – vlastné relé hlásení (`hlasenia_rele2=https://…`, `hlasenia_tema2=…`); platí, len keď sú oba riadky a
+    /// oba platné, inak idú hlásenia doterajšou (záložnou) cestou. Na diaľku sa nemení.
+    pub hlasenia_rele2: Option<ReleHlaseni>,
     /// **H347 (vlastník 21. 12.: „chyba siete nesmie byť taká, že sa sieťový adaptér prepne do spánku, do režimu
     /// 10 Mb ani z gigabitu na nižší režim“)** – úspory, ktoré siahajú na linku (`siet_uspora=`): uspanie čipu siete
     /// (R170/R191), 10 Mb/s v pokoji a prepínanie rýchlosti za behu (R159, H281, H300, H303), kratší časovač EEE
@@ -1025,6 +1113,7 @@ impl NastavenieZariadenia {
     pub fn z_textu(text: &str) -> (NastavenieZariadenia, Vec<String>) {
         let mut n = NastavenieZariadenia::default();
         let mut upozornenia = Vec::new();
+        let mut rele2 = (None, None);
         for (i, riadok) in text.lines().enumerate() {
             let riadok = riadok.trim();
             if riadok.is_empty() || riadok.starts_with('#') {
@@ -1234,6 +1323,14 @@ impl NastavenieZariadenia {
                     None if v.is_empty() => n.hlasenia_von = None,
                     None => upozornenia.push(format!("riadok {}: hlasenia_von má byť ano alebo nie", i + 1)),
                 },
+                // H501: vlastné relé hlásení – dvojica sa zloží po poslednom riadku; hodnoty sa nevypisujú
+                KLUC_RELE2 | KLUC_TEMA2 if v.is_empty() => {}
+                KLUC_RELE2 if platna_adresa_rele(v) => rele2.0 = Some(v.to_string()),
+                KLUC_TEMA2 if platna_tema_rele(v) => rele2.1 = Some(v.to_string()),
+                KLUC_RELE2 => upozornenia
+                    .push(format!("riadok {}: {KLUC_RELE2} má byť https://<relé> bez cesty", i + 1)),
+                KLUC_TEMA2 => upozornenia
+                    .push(format!("riadok {}: {KLUC_TEMA2} má mať 24 až 64 znakov A–Z a–z 0–9 _ -", i + 1)),
                 "nocny_pokus" if v.is_empty() => n.nocny_pokus = None,
                 "nocny_pokus"
                     if v.len() <= 16 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') =>
@@ -1267,6 +1364,9 @@ impl NastavenieZariadenia {
                 }
                 _ => upozornenia.push(format!("riadok {}: neznáme nastavenie „{k}“", i + 1)),
             }
+        }
+        if let (Some(a), Some(t)) = rele2 {
+            n.hlasenia_rele2 = ReleHlaseni::nove(&a, &t);
         }
         n.uplatni_rezim_pouzivatela();
         (n, upozornenia)
@@ -1792,6 +1892,7 @@ mod skusky {
             rola: None,
             pouzivatel: false,
             hlasenia_von: None,
+            hlasenia_rele2: None,
         };
         let mut text = n.text();
         assert!(text.contains("meranie=nie\n"));
@@ -1844,6 +1945,7 @@ mod skusky {
             rola: Some(ROLY.iter().max_by_key(|r| r.len()).unwrap().to_string()),
             pouzivatel: false,
             hlasenia_von: None,
+            hlasenia_rele2: None,
         }
         .text();
         assert!(najdlhsie.len() < miesto, "SKLENIK.TXT {} B, miesto {miesto} B", najdlhsie.len());
@@ -2106,6 +2208,7 @@ mod skusky {
             rola: None,
             pouzivatel: true,
             hlasenia_von: Some(true),
+            hlasenia_rele2: None,
         };
         let t = n.text();
         let miesto = include_bytes!("../../boot/sklenik.txt").len();
@@ -2118,6 +2221,59 @@ mod skusky {
         // bez režimu kľúč zberača ostáva
         let t = Nastavenie { zberac: Some([7; 32]), ..Nastavenie::default() }.text();
         assert!(t.contains("zberac=") && !t.contains("rezim=") && !t.contains("hlasenia_von="));
+    }
+
+    /// **H501:** riadky vlastného relé hlásení – zápis, čítanie, doplnenie do zachovaného SKLENIK.TXT, zlé hodnoty.
+    #[test]
+    fn h501_rele_hlaseni() {
+        const T: &str = "skusobna_tema-0123456789ABCD";
+        let r = ReleHlaseni::nove("https://rele.example.org", T).unwrap();
+        let n = Nastavenie { pouzivatel: true, hlasenia_rele2: Some(r.clone()), ..Nastavenie::default() };
+        let (z, u) = NastavenieZariadenia::z_textu(&n.text());
+        assert_eq!((z.hlasenia_rele2.as_ref(), u.len()), (Some(&r), 0), "{u:?}");
+        assert!(!format!("{n:?}").contains("example.org"));
+        // aj najdlhšie hodnoty sa zmestia do miesta pre SKLENIK.TXT v obraze (4 KB)
+        let najdlhsie = Nastavenie {
+            meno: Some("a".repeat(32)),
+            wifi: Some("b".repeat(32)),
+            wifi_heslo: Some("c".repeat(63)),
+            jazyk: Some("sk".into()),
+            meranie: Some(true),
+            hlasenia_von: Some(true),
+            hlasenia_rele2: ReleHlaseni::nove(&format!("https://{}.sk", "d".repeat(97)), &"e".repeat(64)),
+            ..n.clone()
+        };
+        assert!(
+            najdlhsie.hlasenia_rele2.is_some() && najdlhsie.text().len() <= 4096,
+            "{}",
+            najdlhsie.text().len()
+        );
+        // krabička vlastníka riadky nemá
+        assert!(!Nastavenie { pouzivatel: false, ..n.clone() }.text().contains("hlasenia_rele2"));
+        // zachovaný SKLENIK.TXT: doplnenie a nahradenie, ostatné riadky ostanú
+        let stary = format!(
+            "meno=a\r\nrezim=pouzivatel\r\nhlasenia_rele2=https://stare.example\r\nhlasenia_tema2={T}\r\n"
+        );
+        let t = r.do_textu(&stary);
+        assert!(
+            t.starts_with("meno=a\nrezim=pouzivatel\n") && !t.contains("stare") && t.matches(T).count() == 1
+        );
+        assert_eq!(NastavenieZariadenia::z_textu(&t).0.hlasenia_rele2, Some(r));
+        assert_eq!(bez_rele_hlaseni(&t), "meno=a\nrezim=pouzivatel\n");
+        // jeden riadok alebo zlá hodnota – relé nie je; upozornenie hodnotu nevypíše
+        for (t, upozorneni) in [
+            (format!("hlasenia_tema2={T}\n"), 0),
+            ("hlasenia_rele2=https://rele.example.org\n".to_string(), 0),
+            (format!("hlasenia_rele2=http://rele.example.org\nhlasenia_tema2={T}\n"), 1),
+            (format!("hlasenia_rele2=https://ntfy.sh\nhlasenia_tema2={T}\n"), 1),
+            (format!("hlasenia_rele2=https://rele.example.org/x\nhlasenia_tema2={T}\n"), 1),
+            ("hlasenia_rele2=https://rele.example.org\nhlasenia_tema2=kratka\n".to_string(), 1),
+            ("hlasenia_rele2=\nhlasenia_tema2=\n".to_string(), 0),
+        ] {
+            let (z, u) = NastavenieZariadenia::z_textu(&t);
+            assert_eq!((z.hlasenia_rele2, u.len()), (None, upozorneni), "{t}");
+            assert!(!u.concat().contains("example"), "{u:?}");
+        }
     }
 
     /// **H357, H364:** otázka na hlásenia chýb pri prvom štarte – Zapisovač ju píše len pri obraze u používateľa

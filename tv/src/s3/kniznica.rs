@@ -1010,6 +1010,13 @@ impl KniznicaS3 {
         self.hlasenie
     }
 
+    /// **H497:** hlásenie preč (detail, na ktorý sa čakalo, prišiel).
+    pub fn zrus_hlasenie(&mut self) {
+        if self.hlasenie.take().is_some() {
+            self.verzia = crate::domov::nova_verzia();
+        }
+    }
+
     /// H194: po ▶ z menu bez titulov – prvý titul, keď prišli (zameranie je ešte v hlavičke).
     fn zameraj_po_vstupe(&mut self) {
         if self.do_mriezky && matches!(self.zona, ZonaKniznice::Hlavicka(_)) && !self.polozky.is_empty() {

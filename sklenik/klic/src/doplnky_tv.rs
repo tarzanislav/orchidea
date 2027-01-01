@@ -1372,6 +1372,9 @@ impl RelaciaDoplnkov {
     /// s ľavým menu; keď je menu zamerané, obsah pod pásom menu sa uloží pre [`RelaciaDoplnkov::kresli_menu`]
     /// (inak nie – pohyb v obsahu nič nekopíruje).
     pub fn kresli(&mut self, v: &orchidea_tv::kreslenie::Vzhlad) -> Option<Kreslic> {
+        // H497: iná obrazovka doplnkov – OK a Späť stlačené pred ňou sa na nej nevykonajú
+        let druh = std::mem::discriminant(&self.obrazovka);
+        crate::ovladanie::brana::obrazovka(crate::ovladanie::brana::stopa(("doplnky", druh)));
         let mut k = match &self.obrazovka {
             ObrazovkaDoplnkov::Ziadna => return None,
             ObrazovkaDoplnkov::Sprava(s) => s.kresli(v, self.mierka),
