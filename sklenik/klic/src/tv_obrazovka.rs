@@ -4807,8 +4807,9 @@ fn prehraj_s3(
     };
     let mut dieta = match Command::new("/proc/self/exe")
         .args(["--prehraj", "--s3"])
-        // H26: jazyk OSD a karta zvuku z Nastavení na TV
+        // H26: jazyk OSD a karta zvuku z Nastavení na TV; H504: film, ktorý minule potreboval vyrovnať hlasitosť
         .envs(prostredie_prehravaca())
+        .envs([crate::vyrovnanie_filmov::prostredie(uloha)])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -4911,6 +4912,7 @@ fn prehraj_s3(
                     }
                 }
                 beh.hralo |= r.starts_with("FILM verzia=");
+                crate::vyrovnanie_filmov::riadok_prehravaca(&r, uloha);
                 // H325: film 4K trvalo nad prahom – zastaviť ako tlačidlom Stop (poloha sa uloží), ďalší diel sám
                 // nepôjde; vlákno S3 pripraví okno detailu s ponukou FHD (príde po filme ako odložená správa)
                 if let Some(z) = brzda.as_mut().and_then(|b| b.riadok(&r)) {
@@ -5012,6 +5014,7 @@ fn prehraj_s3(
     drop(vstup_prehravaca);
     // proces TV nie je správca systému – dieťa pozbiera sám (H195: opustené až vo vlákne, keď raz skončí)
     pozbieraj_prehravac(dieta, opusteny);
+    crate::vyrovnanie_filmov::zosulad_na_pozadi();
     // H215: prehrávač skončil hneď po `S3_DALSI` (odpočet ďalšieho dielu, koniec prúdu v závere dielu) a úloha
     // ďalšieho dielu ešte neprišla – počkať na ňu (vlákno žiada plán); „koniec filmu“ by vláknu zrušil nový diel
     // (HLS) a obrazovka by na chvíľu skočila do detailu. Stop, Domov či Späť čakanie skončia.
@@ -5517,6 +5520,7 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         .then(|| crate::cesta_zvuku::priestorovy_zvuk(volba_zvuku_karty())),
         // H331: tretia voľba riadka – výslovný priechod (`zvuk_vystup=priechod`)
         priechod_vzdy: crate::cesta_zvuku::vzdy_priechod(volba_zvuku_karty()),
+        vyrovnanie_filmov: Some(crate::vyrovnanie_filmov::volba()),
         // H240: stav balíkov šetriča s fotkami (len pri fotkách – karta sa inak nepripája)
         stav_balikov: nt::setric()
             .druh
@@ -5814,8 +5818,8 @@ fn relacia_nastaveni(
                 }
                 obnov_udaje!();
             }
-            // H239: priestorový zvuk do TV – `zvuk_vystup=` v SKLENIK.TXT, zapamätané zlyhania priechodu preč (platí
-            // od ďalšieho filmu)
+            PrikazSystemu::VyrovnanieFilmov(r) => crate::vyrovnanie_filmov::nastav(r),
+            // H239: priestorový zvuk do TV – `zvuk_vystup=` v SKLENIK.TXT, zlyhania priechodu preč (od ďalšieho filmu)
             // H331: tretia voľba „Vždy AC-3 do TV“ – `zvuk_vystup=priechod` (aj do televízora s 2 reproduktormi)
             p @ (PrikazSystemu::PriestorovyZvuk(_) | PrikazSystemu::PriestorovyZvukVzdy) => {
                 let volba = match p {
@@ -7760,6 +7764,7 @@ fn beh(
     let karta_domova = pd::karta();
     // H73: softvérová hlasitosť – úroveň z karty (vo vlákne) a jej ukladanie
     crate::hlasitost::spusti_domov(karta_domova.clone());
+    crate::vyrovnanie_filmov::zosulad_na_pozadi();
     // H26: voľby Nastavení na TV (`DOMOV/nastavenia`) – jazyk, kalendár, písmo, režim, zvuk; inak `SKLENIK.TXT`
     let mut volby = VolbyTv::nacitaj(&nastavenie, karta_domova.clone());
     volby.uplatni();

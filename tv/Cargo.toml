@@ -21,8 +21,7 @@ orchidea-vzhlad.workspace = true
 # H473: jadro TV programu (Večernica) – model, označovanie, pohyb šípkami, nastavenia
 orchidea-tvprogram.workspace = true
 lyra-klaviatura.workspace = true
-
-[dev-dependencies]
+# voľba vyrovnania hlasitosti filmov (Nastavenia, OSD prehrávača)
 lyra-ladenie.workspace = true
 
 [lints]

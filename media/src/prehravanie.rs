@@ -951,6 +951,11 @@ impl Prehravanie {
         self.uprava_zvuku.is_some()
     }
 
+    /// Čo na konci filmu povie úprava zvuku do záznamu.
+    pub fn zaznam_upravy(&self) -> Option<String> {
+        self.uprava_zvuku.as_ref()?.zaznam()
+    }
+
     /// **H351:** neskorú snímku pri obnove ≥ 2× snímkovej frekvencie (23,976 na 60 Hz) radšej o jedno obnovenie
     /// oneskoriť ako vynechať ([`crate::hodiny::Synchronizacia::nastav_odklad`]).
     pub fn nastav_odklad(&mut self, zapnuty: bool) {
@@ -1156,7 +1161,7 @@ impl Prehravanie {
                     }
                     // H433: úprava zvuku (432 Hz v LÝRE) – blok ostane rovnako dlhý, čas prvej vzorky sa nemení
                     let mut oneskorenie = 0;
-                    if let Some(u) = self.uprava_zvuku.as_mut().filter(|u| u.treba()) {
+                    if let Some(u) = self.uprava_zvuku.as_mut().and_then(|u| u.treba().then_some(u)) {
                         crate::zvuk::na_plavajuce(&mut z.blok);
                         u.uprav(&mut z.blok);
                         oneskorenie = u.oneskorenie_ns();

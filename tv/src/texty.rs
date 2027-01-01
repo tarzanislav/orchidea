@@ -858,6 +858,35 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Automaticky: 2 reproduktory = stereo.",
         "Automatic: 2 speakers = stereo.",
     ),
+    // H504: vyrovnanie hlasitosti filmov a televízie (hudba v LÝRE má svoje)
+    (
+        "nastavenia.vyrovnanie_filmov",
+        "Vyrovnání hlasitosti filmů",
+        "Vyrovnanie hlasitosti filmov",
+        "Film volume levelling",
+    ),
+    ("nastavenia.vyrovnanie_filmov.automaticky", "Automaticky", "Automaticky", "Automatic"),
+    (
+        "nastavenia.vyrovnanie_filmov.automaticky_opis",
+        "Automaticky – po prvním výbuchu",
+        "Automaticky – po prvom výbuchu",
+        "Automatic – after the first blast",
+    ),
+    ("nastavenia.vyrovnanie_filmov.vzdy", "Vždy", "Vždy", "Always"),
+    (
+        "nastavenia.vyrovnanie_filmov.vzdy_opis",
+        "Vždy – od začátku filmu",
+        "Vždy – od začiatku filmu",
+        "Always – from the start",
+    ),
+    (
+        "nastavenia.vyrovnanie_filmov.poznamka",
+        "Zvuk AC-3 přímo do TV se nevyrovnává.",
+        "Zvuk AC-3 priamo do TV sa nevyrovnáva.",
+        "AC-3 sent to the TV is not levelled.",
+    ),
+    ("s3.osd.vyrovnanie", "Vyrovnat zvuk", "Vyrovnať zvuk", "Level volume"),
+    ("s3.osd.vyrovnanie.automaticky", "Auto", "Auto", "Auto"),
     (
         "s3.osd.hlasitost_tv",
         "Hlasitost nastavíte ovladačem TV",

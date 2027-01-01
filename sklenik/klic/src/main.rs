@@ -418,6 +418,9 @@ mod zdravie_verzie;
 // H229 (A, 12. 12. 2026): automatický výber cesty zvuku filmu podľa EDID – priechod, LPCM s viac kanálmi, stereo
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod cesta_zvuku;
+// H504 (A, 1. 1. 2027): vyrovnanie hlasitosti filmov – voľba, pamäť filmov, poistka tepla
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod vyrovnanie_filmov;
 // H274 (A, 15. 12. 2026): pokus – priechod AC-3/E-AC-3 cez I2S do vysielača dw-hdmi (02 X96 Max Plus): varianty
 // tvaru slova (B, P, C, U, V) a bitu NLPCM po štartoch filmu
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

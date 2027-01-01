@@ -23,7 +23,7 @@ struct Ticho {
 }
 
 impl UpravaZvuku for Ticho {
-    fn treba(&self) -> bool {
+    fn treba(&mut self) -> bool {
         !self.netreba.load(Ordering::Relaxed)
     }
 

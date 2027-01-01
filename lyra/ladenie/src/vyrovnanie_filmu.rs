@@ -208,7 +208,7 @@ impl VyrovnanieFilmu {
 }
 
 impl UpravaZvuku for VyrovnanieFilmu {
-    fn treba(&self) -> bool {
+    fn treba(&mut self) -> bool {
         VyrovnanieFilmu::treba(self)
     }
 
