@@ -6077,7 +6077,10 @@ fn kresli_domov_s_temou(o: &mut Obrazovka, d: &Domov, v: &mut Vzhlad) {
 /// H68: kláves z ovládača alebo klávesnice (pri písaní textu znak – `znaky`); `None` = nič.
 fn kluce_vstupu(x: &Vstup, pise: bool, znaky: Option<&mut crate::s3::VstupZnakov>) -> Vec<Kluc> {
     match (x, znaky) {
-        (Vstup::Klaves(kod, m), Some(z)) if pise => z.klaves(*kod, *m).unwrap_or_default(),
+        // H509: aj tlačidlá ovládača IR (OK, Späť, číslice) – `klaves` ich pri písaní nepozná a stratili by sa
+        (Vstup::Klaves(kod, m), Some(z)) if pise => {
+            klavesy_pri_pisani(z, *kod, *m, std::time::Instant::now())
+        }
         (Vstup::Klaves(kod, _), _) => kluc_klavesu(*kod).into_iter().collect(),
         (Vstup::Tlacidlo(Tlacidlo::Cislo(c)), Some(z)) if pise => z.cislica(*c, std::time::Instant::now()),
         (Vstup::Tlacidlo(t), _) => kluc_domova(*t).into_iter().collect(),
