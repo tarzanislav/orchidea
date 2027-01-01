@@ -45,13 +45,19 @@ fn main() {
             0
         }
         ("release", "download") => {
-            let (vzor, kam) = (za("-p"), PathBuf::from(za("-D")));
-            let (od, po) = vzor.split_once('*').unwrap_or((&vzor, ""));
+            let kam = PathBuf::from(za("-D"));
+            let vzory = || a.windows(2).filter(|d| d[0] == "-p").map(|d| d[1].as_str());
+            let patri = |meno: &str| {
+                vzory().any(|v| match v.split_once('*') {
+                    Some((od, po)) => meno.starts_with(od) && meno.ends_with(po),
+                    None => meno == v,
+                })
+            };
             fs::create_dir_all(&kam).unwrap();
             let mut n = 0;
             for s in fs::read_dir(&vydanie).unwrap().flatten() {
                 let meno = s.file_name().to_string_lossy().to_string();
-                if meno.starts_with(od) && meno.ends_with(po) {
+                if patri(&meno) {
                     fs::copy(s.path(), kam.join(&meno)).unwrap();
                     n += 1;
                 }

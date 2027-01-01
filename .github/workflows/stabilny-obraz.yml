@@ -27,7 +27,9 @@ jobs:
           OVERENE: ${{ inputs.overene }}
         run: |
           case "$VERZIA" in *[!0-9a-f]*|"") echo "zlá verzia"; exit 1;; esac
-          gh release download obraz-skusobny -p sklenik-rpi.zip -p popis-obrazu.txt
+          gh release download obraz-skusobny -p sklenik-rpi.zip -p popis-obrazu.txt -p popis-obrazu.podpis
+          # H508: podpis vydavateľa platí aj pre stabilné vydanie (nekryje len kanal= a overene=)
+          [ -f popis-obrazu.podpis ] || { echo "❌ skúšobný obraz nemá podpis vydavateľa – najprv PODPISAT-DOMACE.bat"; exit 1; }
           grep -qx "verzia=$VERZIA" popis-obrazu.txt || { echo "❌ skúšobné vydanie nie je $VERZIA:"; cat popis-obrazu.txt; exit 1; }
           sha=$(grep '^subor=' popis-obrazu.txt | grep -o 'sha256:[0-9a-f]*' | cut -d: -f2)
           [ "$(sha256sum sklenik-rpi.zip | cut -d' ' -f1)" = "$sha" ] || { echo "❌ odtlačok nesedí"; exit 1; }
@@ -37,7 +39,7 @@ jobs:
           sed -i 's/^kanal=skusobny$/kanal=stabilny/' popis-obrazu.txt
           printf 'overene=%s\n' "$OVERENE" >> popis-obrazu.txt
           gh release view "$znacka" > /dev/null 2>&1 && { echo "### ⏭ $znacka už je" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
-          gh release create "$znacka" sklenik-rpi.zip popis-obrazu.txt --target "$commit" --latest \
+          gh release create "$znacka" sklenik-rpi.zip popis-obrazu.txt popis-obrazu.podpis --target "$commit" --latest \
             --title "Obraz ORCHIDEA OS $datum ($VERZIA) – stabilný" \
             --notes "Stabilný obraz karty ORCHIDEA OS (Raspberry Pi, Odroid C4, X96 Max Plus) – overený: $OVERENE. Zapisuje sa Zapisovačom (sadic.exe): Vybrať → sklenik-rpi.zip. popis-obrazu.txt: verzia, čas, veľkosti a odtlačky SHA-256."
           echo "### ✅ Stabilné vydanie $znacka ($OVERENE)" | tee -a "$GITHUB_STEP_SUMMARY"

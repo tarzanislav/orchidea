@@ -23,6 +23,7 @@ vlastné overenie podľa tohto dokumentu a vzorov.
 |---|---|
 | `ORCHIDEA kanal pouzivatel v2` | `stav-pouzivatel.txt` (kanál krabičiek u používateľa) |
 | `ORCHIDEA balik zberaca v2` | `popis.txt` balíka pre domáce krabičky, server zberača a PC (H505) |
+| `ORCHIDEA obraz karty v2` | výťah z `popis-obrazu.txt` (obraz karty, H508) |
 | `ORCHIDEA windows v2` | programy pre Windows (pripravené) |
 
 Iný projekt si zvolí vlastný: `<PROJEKT> <účel> v<číslo>`. **Vlastný projekt = vlastné kľúče**, nie len vlastný kontext.
@@ -151,6 +152,19 @@ Podpisy sú samostatné súbory vydaní: `aktualizacia-klic-aarch64.podpis`, `ak
 **Odmietnutie** (podpis nesedí, patrí inému balíku, balík je starší, súbor je zmenený) je **jeden riadok** v denníku. Server
 si zapamätá dvojicu čísel podpis + balík a nesťahuje ju znova; nový podpis alebo nové vydanie skúsi hneď. Krabička a PC sa na
 čakajúcu verziu spýtajú znova o 30 min, len na popis a podpis. Verzia, ktorá čaká, nie je medzi zlyhanými.
+
+### Obraz karty (H508)
+
+Vydanie `obraz-skusobny` má aj `popis-obrazu.podpis`; pridá ho ten istý dvojklik. Podpisuje sa výťah z `popis-obrazu.txt`:
+riadky `druh`, `verzia`, `commit`, `cas_commitu`, `subor` a `obraz` (veľkosť a SHA-256 zipu aj obrazu) v tomto poradí, každý
+`kľúč=hodnota` ukončený `0x0A`. Riadky `kanal`, `beh` a `overene` podpis nekryje, preto ten istý podpis platí aj pre stabilné
+vydanie – postup *Stabilný obraz* ho len skopíruje a bez neho sa nespustí. Kód: `sklenik/korene/src/podpis_obrazu.rs`.
+
+- **Zberač na PC** overí podpis pred sťahovaním zipu a uloží ho vedľa popisu (`popis.podpis`). Keď je podpis na tomto PC už
+  povinný, obraz bez neho neuloží. **Pokyn na stiahnutie preto patrí až po podpise.**
+- **Zapisovač** pred zápisom ukáže `Podpis vydavateľa: platný / chýba / neplatný`. Overuje obsah presne toho obrazu,
+  z ktorého zapisuje. Neplatný nezapíše, pri chýbajúcom len upozorní.
+- **Obraz upravený na PC** (pre používateľa, so S2, bez S2) je iný súbor a podpis nemá. Overí sa pôvodný obraz pri príprave.
 
 ### Odkedy je podpis povinný
 

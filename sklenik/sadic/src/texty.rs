@@ -582,6 +582,31 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "(upravené z „{povodne}“)",
         "(adjusted from “{povodne}”)",
     ),
+    (
+        "okno.podpis.platny",
+        "Podpis vydavatele: platný (verze {co})",
+        "Podpis vydavateľa: platný (verzia {co})",
+        "Publisher's signature: valid (version {co})",
+    ),
+    (
+        "okno.podpis.chyba",
+        "Podpis vydavatele: chybí – u obrazu upraveného na tomto PC je to v pořádku, u staženého ověřte, odkud je",
+        "Podpis vydavateľa: chýba – pri obraze upravenom na tomto PC je to v poriadku, pri stiahnutom overte, odkiaľ je",
+        "Publisher's signature: missing – fine for an image modified on this PC; for a downloaded one, check where it \
+         comes from",
+    ),
+    (
+        "okno.podpis.neplatny",
+        "Podpis vydavatele: neplatný – obraz se nezapíše ({co})",
+        "Podpis vydavateľa: neplatný – obraz sa nezapíše ({co})",
+        "Publisher's signature: invalid – the image will not be written ({co})",
+    ),
+    (
+        "jadro.podpis_neplatny",
+        "podpis vydavatele: neplatný – obraz se nepoužil ({dovod})",
+        "podpis vydavateľa: neplatný – obraz sa nepoužil ({dovod})",
+        "publisher's signature: invalid – the image was not used ({dovod})",
+    ),
     ("okno.potvrd.wifi", "Wi-Fi: {wifi}", "Wi-Fi: {wifi}", "Wi-Fi: {wifi}"),
     ("okno.potvrd.jazyk", "Jazyk zařízení: {jazyk}", "Jazyk zariadenia: {jazyk}", "Device language: {jazyk}"),
     (
@@ -1854,6 +1879,7 @@ mod skusky {
             include_str!("zachovaj.rs"),
             include_str!("priprava.rs"),
             include_str!("kluc_hlaseni.rs"),
+            include_str!("podpis_obrazu.rs"),
         ];
         for (k, _, sk, _) in KATALOG.iter().filter(|(k, ..)| k.starts_with("jadro.")) {
             if !sk.contains('{') {

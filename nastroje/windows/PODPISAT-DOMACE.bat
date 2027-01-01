@@ -56,10 +56,14 @@ set "PRAC=%VYD%\podpis-doma-%CAS%"
 mkdir "%PRAC%\baliky"
 if not exist "%PRAC%\baliky" goto chyba
 set "ZNACKY="
+set "VYNECHANE="
 call :priprav aktualizacia-klic sklenik.yml aktualizacia-klic-aarch64 aktualizacia-zavadzanie-aarch64
 if errorlevel 1 goto chyba
 call :priprav aktualizacia-zberac zostavenie.yml aktualizacia-zberac-windows
 if errorlevel 1 goto chyba
+rem obraz karty (H508): popis z behu CI, k nemu zip a popis z vydania
+call :priprav obraz-skusobny sklenik.yml popis-obrazu
+if errorlevel 1 set "VYNECHANE=!VYNECHANE! obraz-skusobny"
 if not defined ZNACKY goto nicnove
 
 rem --- 4. podpis (program skontroluje commit, cas zostavenia a kazdy subor; pri chybe nepodpise nic)
@@ -91,7 +95,9 @@ if "%ZLE%"=="2" goto nesedi
 if defined ZLE goto chyba
 echo.
 echo  HOTOVO. Podpisy sú na GitHube. Server si novú verziu vezme sám do pár minút,
-echo  potom PC a krabičky. Napíš vláknu A: „podpísané“.
+echo  potom PC a krabičky. Obraz karty stiahne zberač, keď mu to vlákno A povie.
+if defined VYNECHANE echo  POZOR, bez podpisu ostalo:!VYNECHANE!
+echo  Napíš vláknu A: „podpísané“.
 set "KOD=0"
 goto koniec
 
@@ -124,6 +130,7 @@ rem :priprav (znacka vydania) (postup CI) (balik) [druhy balik] - stiahne baliky
 call :cielvydania %1
 if not "!CIEL!"=="!SHA!" (
   echo  %1: vydanie na GitHube je z iného commitu alebo ešte nie je – vynechávam.
+  set "VYNECHANE=!VYNECHANE! %1"
   exit /b 0
 )
 set "BEH="
@@ -145,7 +152,7 @@ if not "%~4"=="" (
   gh run download !BEH! -R %REPO% -n %4 -D "%PRAC%\baliky"
   if errorlevel 1 echo  POZOR: balík %4 v behu CI nie je.
 )
-gh release download %1 -R %REPO% -p "aktualizacia-*.tar.gz" -D "%PRAC%\vydania\%1"
+gh release download %1 -R %REPO% -p "aktualizacia-*.tar.gz" -p "sklenik-rpi.zip" -p "popis-obrazu.txt" -D "%PRAC%\vydania\%1"
 if errorlevel 1 exit /b 1
 set "ZNACKY=!ZNACKY! %1"
 exit /b 0

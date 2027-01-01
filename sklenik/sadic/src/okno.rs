@@ -1698,6 +1698,13 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
     let j = s.jazyk;
     let obraz = s.obraz.clone().ok_or(tx(j, "okno.chyba.najprv_obraz"))?;
     let disk = vybrany_disk(s).ok_or(tx(j, "okno.chyba.vlozte_disk"))?;
+    // H508: podpis vydavateľa – neplatný hneď odmietne, inak veta do otázky (obsah sa overí pri zápise)
+    let podpis = crate::podpis_obrazu::rychlo(&obraz, sklenik_korene::kanal::VEREJNY_KLUC);
+    let (kluc, co) = podpis.kluc_textu();
+    let veta_podpisu = txs(j, kluc, &[("co", co)]);
+    if matches!(podpis, crate::podpis_obrazu::Podpis::Neplatny(_)) {
+        return Err(veta_podpisu);
+    }
     let meno_text = text(prvok(s.hwnd, ID_MENO));
     let meno = navrhni_meno(&meno_text);
     let mut wifi = text(prvok(s.hwnd, ID_WIFI)).trim().to_string();
@@ -1776,6 +1783,7 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
     if let Some(o) = &obec {
         zhrnutie += &format!("\n{}", txs(j, "okno.potvrd.obec", &[("obec", &o.popis())]));
     }
+    zhrnutie += &format!("\n\n{veta_podpisu}");
     // H263: zachovanie údajov karty a záložné rozloženie
     let (zachovat, prvy_1gib) = (zaskrtnute(s, ID_ZACHOVAT), zaskrtnute(s, ID_PRVY_1GIB));
     zhrnutie +=
@@ -3593,6 +3601,14 @@ fn hotovo(hwnd: Hwnd) {
         // H165: meno a ikona S2/S3 z priečinka meraní (riadok bez mien) za výsledkom zápisu karty
         let t = match (&r, s.druh_prace, platforma::DOMOV_KARTY.lock().ok().and_then(|g| g.clone())) {
             (Some(Ok(_)), 0, Some(d)) if !pouzivatel => format!("{t} · {d}"),
+            _ => t,
+        };
+        // H508: obraz, z ktorého sa zapísalo, mal platný podpis aj obsah
+        let podpis = platforma::PODPIS_OBRAZU.lock().ok().and_then(|g| g.clone());
+        let t = match (&r, s.druh_prace, podpis) {
+            (Some(Ok(_)), 0, Some(crate::podpis_obrazu::Podpis::Platny(v))) => {
+                format!("{t} · {}", txs(j, "okno.podpis.platny", &[("co", &v)]))
+            }
             _ => t,
         };
         FARBA_STAVU.store(if ok { 0x0028_8A2E } else { 0x0020_20C8 }, Ordering::Relaxed);
