@@ -38,6 +38,8 @@ pub mod oddiel;
 pub mod oprava_fat;
 /// H252: spoločná pamäť označení S3 (id položky → TMDB, IMDb) krabičiek cez zberač – nič sa nepýta dvakrát.
 pub mod oznacenia_s3;
+/// H511: plagáty cez server zberača v domácej sieti – protokol a súbor archívu.
+pub mod plagaty_doma;
 /// Počasie Open-Meteo bez siete – adresa, rozbor odpovede, časy otázok; zberač (R276) aj Domov TV (A14, 4. 12. 2026).
 pub mod pocasie;
 /// H505: dvojitý podpis balíkov pre domáce krabičky, server zberača a zberač na PC.

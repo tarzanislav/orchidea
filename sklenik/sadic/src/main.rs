@@ -1192,6 +1192,25 @@ mod platforma {
                 priebeh(Faza::Overenie, posun, dlzka);
             }
             let mut skutocny = h2.dokonci();
+            // H513 (1. 1. 2027, vlastník: „už tretíkrát chyba“ – `SKLENIK.TXT: Access is denied`): súbory na 1. oddiel
+            // (nastavenia z PC H182, SKLENIK.TXT starej karty H263) ešte **pred** tabuľkou oddielov – kým na karte nie
+            // je, Windows 1. oddiel nepripojí a zápis naň neodmietne
+            let mut riadok_tokenov = None;
+            let mut vratene_prvy = None;
+            if let Some(p) = prvy_sektor.as_deref().filter(|_| orchidea && skutocny == ocakavany) {
+                riadok_tokenov = tokeny.map(|t| tokeny_na_kartu(&mut zariadenie, p, t));
+                vratene_prvy = zaloha.as_ref().map(|(z, _)| {
+                    crate::zachovaj::vrat_prvy(
+                        &mut DiskPrudom { d: &mut zariadenie, poz: 0, sektor0: p },
+                        z,
+                        aj_sklenik,
+                        tokeny.is_none(),
+                        rele.as_ref().ok().and_then(Option::as_ref),
+                        oddiely::teraz() as i64,
+                    )
+                });
+                zariadenie.dokonci()?;
+            }
             // prvý sektor až teraz – a len keď zvyšok sedí (inak ostane karta bez tabuľky oddielov)
             if let Some(p) = &prvy_sektor
                 && skutocny == ocakavany
@@ -1231,32 +1250,14 @@ mod platforma {
             if let Ok(mut g) = DOMOV_KARTY.lock() {
                 *g = domov_riadok.clone();
             }
-            // H182: nastavenia z PC (API-TOKENY.TXT) na 1. oddiel – len na overený obraz, pred ohlásením oddielov
-            let riadok_tokenov = match tokeny {
-                Some(t) if u.zapisovat && orchidea && skutocny == ocakavany && chyba_druheho.is_none() => {
-                    Some(tokeny_na_kartu(&mut zariadenie, t))
-                }
-                _ => None,
-            };
             if let Ok(mut g) = NASTAVENIA_KARTY.lock() {
                 *g = riadok_tokenov;
             }
             // H263: krok 4 – SKLENIK.TXT (v okne nie je meno ani Wi-Fi) a API-TOKENY.TXT (nie nové z PC) zo starej karty
             let mut chyba_prveho = None;
-            if let (Some((z, koren)), Some(n)) = (&zaloha, vratenych)
-                && skutocny == ocakavany
+            if let (Some((z, koren)), Some(n), Some(r)) = (&zaloha, vratenych, vratene_prvy)
                 && chyba_druheho.is_none()
             {
-                let mut p = DiskPrudom { d: &mut zariadenie, poz: 0 };
-                let r = crate::zachovaj::vrat_prvy(
-                    &mut p,
-                    z,
-                    aj_sklenik,
-                    tokeny.is_none(),
-                    rele.as_ref().ok().and_then(Option::as_ref),
-                    oddiely::teraz() as i64,
-                );
-                let _ = p.d.dokonci();
                 match r {
                     Ok(v) => {
                         let t = crate::zachovaj::popis(z, n, &v);
@@ -1369,7 +1370,7 @@ mod platforma {
             zch::over_miesto_karty(&dlzky, &zdroj, koniec_prveho, d.velkost).map_err(|e| Chyba(2, e))?;
             Ok::<_, Chyba>(Some((z, koren.clone())))
         };
-        let mut p = DiskPrudom { d: zariadenie, poz: 0 };
+        let mut p = DiskPrudom { d: zariadenie, poz: 0, sektor0: &[] };
         let plan = match &u.zachovat {
             Zachovat::Zo(dir) => return nacitaj(dir),
             Zachovat::Nie => return Ok(None),
@@ -1393,6 +1394,11 @@ mod platforma {
                 None => Ok(None),
             };
         };
+        // H513: karta po nepodarenom zápise (2. oddiel už má, SKLENIK.TXT ešte prázdny) – nastavenia z prvej zálohy
+        if let Some(stara) = zch::nedokoncena(&koren, &d.model, d.velkost).and_then(|p| zch::nacitaj(&p).ok())
+        {
+            plan.nastavenia_z(&stara);
+        }
         // súbory, ktoré prinesie nový zdroj (hybrid zo ZIP-u), sa nezálohujú
         plan.bez_novych(&zo_zdroja.iter().map(|s| s.0.as_str()).collect::<Vec<_>>());
         std::fs::create_dir_all(&koren)
@@ -1429,9 +1435,9 @@ mod platforma {
 
     /// H182: `API-TOKENY.TXT` priamo na 1. oddiel zapísanej karty (KORENE `zapis_do_korena` – disk po sektoroch,
     /// kontrola čítaním). Vráti riadok bez hodnôt.
-    fn tokeny_na_kartu(zariadenie: &mut Disk, t: &str) -> String {
+    fn tokeny_na_kartu(zariadenie: &mut Disk, sektor0: &[u8], t: &str) -> String {
         use sklenik_korene::oddiel;
-        let mut p = DiskPrudom { d: zariadenie, poz: 0 };
+        let mut p = DiskPrudom { d: zariadenie, poz: 0, sektor0 };
         let zaklad = oddiel::citaj_sektor(&mut p, 0)
             .ok()
             .and_then(|m| oddiel::zaznamy(&m))
@@ -1460,11 +1466,17 @@ mod platforma {
     struct DiskPrudom<'a> {
         d: &'a mut Disk,
         poz: u64,
+        /// H513: začiatok obrazu (tabuľka oddielov), kým na karte ešte nie je; prázdne = čo je na karte
+        sektor0: &'a [u8],
     }
 
     impl std::io::Read for DiskPrudom<'_> {
         fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
             self.d.citaj(self.poz, b)?;
+            if let Some(z) = self.sektor0.get(self.poz as usize..).filter(|z| !z.is_empty()) {
+                let n = z.len().min(b.len());
+                b[..n].copy_from_slice(&z[..n]);
+            }
             self.poz += b.len() as u64;
             Ok(b.len())
         }
@@ -1528,7 +1540,7 @@ mod platforma {
         };
         dalsie.extend(kluc.subor());
         let cislo = oddiely::teraz() as u32;
-        let mut p = DiskPrudom { d: zariadenie, poz: 0 };
+        let mut p = DiskPrudom { d: zariadenie, poz: 0, sektor0: &[] };
         let v = zip::druhy_oddiel_s_hybridom(
             &mut p,
             d.velkost / oddiel::SEKTOR,

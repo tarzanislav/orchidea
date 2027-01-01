@@ -119,7 +119,7 @@ pub struct Plan {
     /// Kód karty do mena priečinka: meno krabičky zo SKLENIK.TXT a číslo zväzku 2. oddielu.
     pub kod: String,
     pub zachovat: Vec<zk::Polozka>,
-    /// Vynechané súbory: počet a bajty (plagáty, šetriče, merania …).
+    /// Vynechané súbory: počet a bajty (merania a dočasné súbory).
     pub vynechanych: (usize, u64),
     /// Súbory z koreňa 1. oddielu ([`zk::SUBORY_PRVEHO`]).
     pub prvy: Vec<(String, Vec<u8>)>,
@@ -137,6 +137,30 @@ impl Plan {
         self.zachovat = zostanu;
         self.vynechanych.0 += nahradi.len();
         self.vynechanych.1 += nahradi.iter().map(|p| p.dlzka).sum::<u64>();
+    }
+
+    /// **H513:** karta po nepodarenom zápise – údaje 2. oddielu už vrátené, `SKLENIK.TXT` ešte z nového obrazu (bez
+    /// nastavení). Súbory 1. oddielu sa vezmú z nedokončenej zálohy `stara` – len keď je to tá istá karta (má všetky
+    /// súbory zálohy s rovnakou dĺžkou). `true` = prevzaté.
+    pub fn nastavenia_z(&mut self, stara: &Zaloha) -> bool {
+        let prazdny = |v: &[(String, Vec<u8>)]| {
+            v.iter().find(|p| p.0 == "SKLENIK.TXT").is_none_or(|p| {
+                let t = String::from_utf8_lossy(&p.1);
+                sklenik_karta::NastavenieZariadenia::z_textu(&t).0 == Default::default()
+            })
+        };
+        let na_karte: std::collections::HashSet<(&str, u64)> =
+            self.zachovat.iter().map(|p| (p.cesta.as_str(), p.dlzka)).collect();
+        // nastavenia Domova prináša aj počítač – ich dĺžka sa pri nepodarenom zápise mohla zmeniť
+        let mut stare =
+            stara.subory.iter().filter(|s| !s.cesta.starts_with("ORCHIDEA/NASTAVENIA/DOMOV/")).peekable();
+        let ta_ista =
+            stare.peek().is_some() && stare.all(|s| na_karte.contains(&(s.cesta.as_str(), s.dlzka)));
+        if !prazdny(&self.prvy) || prazdny(&stara.prvy) || !ta_ista {
+            return false;
+        }
+        self.prvy = stara.prvy.clone();
+        true
     }
 
     /// Bajtov zálohy.
@@ -425,7 +449,7 @@ pub fn zalohuj<D: Read + Seek>(
     }
     let mut t = format!("{ZNACKA}\r\nkod={}\r\ncas_unix={unix_s}\r\n", plan.kod);
     t += &format!(
-        "vynechane={} súborov, {} B (plagáty, šetriče, merania – stiahnu sa znova)\r\n",
+        "vynechane={} súborov, {} B (merania a dočasné súbory)\r\n",
         plan.vynechanych.0, plan.vynechanych.1
     );
     for (m, _) in &plan.prvy {
@@ -773,13 +797,13 @@ mod skusky {
             // 1. zistenie
             let plan = zisti(&mut f).unwrap().expect("stará karta má 2. oddiel");
             assert_eq!(plan.kod, "03-x96-03000001");
-            assert_eq!(plan.zachovat.len(), 8, "bez plagátov a meraní");
-            assert_eq!(plan.vynechanych, (2, 30_099));
+            assert_eq!(plan.zachovat.len(), 9, "aj plagáty (H511), bez meraní");
+            assert_eq!(plan.vynechanych, (1, 99));
             // karta s hybridom: starý hybridný obraz sa nezálohuje (ZIP prinesie nový)
             let mut plan = plan;
             if hybrid {
                 plan.bez_novych(&["hybrid/DEBIAN13-arm64.sqfs", "HYBRID/doplnky/balik_2.0_arm64.deb"]);
-                assert_eq!((plan.zachovat.len(), plan.vynechanych.0), (7, 3));
+                assert_eq!((plan.zachovat.len(), plan.vynechanych.0), (8, 2));
             }
             assert_eq!(
                 plan.prvy.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
@@ -851,11 +875,20 @@ mod skusky {
             assert_eq!(v.chyba(), None);
             assert_eq!(
                 v.zachovane,
-                Some(Ok(if hybrid { 5 } else { 6 })),
+                Some(Ok(if hybrid { 6 } else { 7 })),
                 "bez slotov DOMOV (z PC) a starého hybridu"
             );
             let z2 = v.oddiel.unwrap();
             assert_eq!(z2.zaciatok, if zalozne { 2_105_344 } else { 8_396_800 });
+            // H513: zápis zlyhal pred krokom 4 – ďalší pokus vezme nastavenia z prvej zálohy, nie prázdne z obrazu
+            if !hybrid {
+                let mut po = zisti(&mut f).unwrap().unwrap();
+                let mut ina = zal.clone();
+                ina.subory.iter_mut().for_each(|s| s.dlzka += 1);
+                assert!(!po.nastavenia_z(&ina), "iná karta");
+                assert!(po.nastavenia_z(&zal) && po.prvy == zal.prvy);
+                assert!(!po.nastavenia_z(&zal), "nastavenia už má");
+            }
             // 4. 1. oddiel: SKLENIK.TXT a API-TOKENY.TXT zo starej karty
             assert_eq!(
                 vrat_prvy(&mut f, &zal, true, true, None, UNIX as i64).unwrap(),
@@ -876,7 +909,7 @@ mod skusky {
             };
             for (c, n) in STARE {
                 let ocakavane = match c {
-                    "ORCHIDEA/PAMAT/PLAGATY/f-123.jpg" | "MERANIA/03 X96 – meranie č. 1.txt" => None,
+                    "MERANIA/03 X96 – meranie č. 1.txt" => None,
                     "ORCHIDEA/NASTAVENIA/DOMOV/zberac-2" => None,
                     "ORCHIDEA/NASTAVENIA/DOMOV/zberac-1" => Some(b"novsie z PC".to_vec()),
                     "HYBRID/debian13-arm64.sqfs" if hybrid => Some(obsah("nový hybrid", 1 << 20)),

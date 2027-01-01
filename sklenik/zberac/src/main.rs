@@ -90,6 +90,8 @@ mod obrazy;
 // H212: verejné tematické zoznamy – výťah z krabičky vlastníka do `_verejne-zoznamy` (krabička → zberač)
 mod verejne;
 // H484: pozadia šetriča Filmy z TMDB – zber na serveri do `_setric-pozadia`, zdroje so strážcom tempa
+mod plagaty;
+mod plagaty_tmdb;
 mod pozadia_tmdb;
 mod pozadia_zdroje;
 // H240: šetriče s fotkami z voľných zdrojov – sťahovanie na serveri do `_setrice`, balíky zip (server aj PC)
@@ -1309,7 +1311,9 @@ fn main() {
             let brana = brana_obrazkov(&z);
             setrice::spusti_stahovanie(priecinok.clone(), hlas_sieti.clone(), brana.clone());
             // H484: pozadia šetriča Filmy z TMDB – len server, najnovšie tituly najprv, šetrne; PC synchronizáciou
-            pozadia_tmdb::spusti(priecinok.clone(), z.sledovanie.clone(), hlas_sieti.clone(), brana);
+            pozadia_tmdb::spusti(priecinok.clone(), z.sledovanie.clone(), hlas_sieti.clone(), brana.clone());
+            // H512: plagáty titulov z TMDB vopred – krabičky ich potom nežiadajú od Kinovne
+            plagaty_tmdb::spusti(priecinok.clone(), z.sledovanie.clone(), hlas_sieti.clone(), brana);
         }
     }
     // H240: balíky zip šetričov – každý zberač zo svojich obrázkov (na PC v zdieľanom priečinku `_setrice\balicky\`)

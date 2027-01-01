@@ -19,7 +19,7 @@
 //! | `ORCHIDEA/DENNIK/` a ostatné súbory | denník prehrávača a iné menšie súbory | **zachová sa** |
 //! | `HYBRID/data.img`, `HYBRID/doplnky/`, ostatné v `HYBRID/` | dátový obraz hybridu, doplnky | **zachová sa** (súbor nového zdroja má prednosť) |
 //! | `HYBRID/debian13-arm64.sqfs` | hybridný obraz | **zachová sa**, ak ho nový zdroj (ZIP karty s hybridom) neprináša |
-//! | `ORCHIDEA/PAMAT/PLAGATY/`, `ORCHIDEA/PAMAT/SETRICE/`, `ORCHIDEA/PAMAT/POZADIA/` | plagáty, šetriče, pozadia | vynechá sa – krabička ich stiahne/vytvorí znova |
+//! | `ORCHIDEA/PAMAT/PLAGATY/`, `ORCHIDEA/PAMAT/SETRICE/`, `ORCHIDEA/PAMAT/POZADIA*/` | plagáty, šetriče, pozadia | **zachová sa** (H511 – čo je stiahnuté, sa nesmie sťahovať znova) |
 //! | `MERANIA/`, `MERANIA-ARCHIV/` | merania (sú už v priečinku meraní na PC) | vynechá sa |
 //! | `ORCHIDEA/OBRAZ.TXT`, `System Volume Information/`, `$RECYCLE.BIN/` | zoznam obrazu, priečinky Windows | vynechá sa |
 //!
@@ -67,11 +67,7 @@ pub enum Rozhodnutie {
 pub fn rozhodni(cesta: &str) -> Rozhodnutie {
     let c = cesta.to_ascii_lowercase();
     let pod = |p: &str| c.starts_with(p);
-    if pod("orchidea/pamat/plagaty/") {
-        Rozhodnutie::Vynechat("plagáty – stiahnu sa znova")
-    } else if pod("orchidea/pamat/setrice/") || pod("orchidea/pamat/pozadia/") {
-        Rozhodnutie::Vynechat("šetriče a pozadia – stiahnu sa znova")
-    } else if pod("merania/") || pod("merania-archiv/") {
+    if pod("merania/") || pod("merania-archiv/") {
         Rozhodnutie::Vynechat("merania – sú v priečinku meraní na PC")
     } else if c == "orchidea/obraz.txt" || pod("system volume information/") || pod("$recycle.bin/") {
         Rozhodnutie::Vynechat("súbory obrazu a Windows")
@@ -546,10 +542,11 @@ mod skusky {
             .filter(|p| rozhodni(&p.cesta) == Rozhodnutie::Zachovat)
             .map(|p| p.cesta.as_str())
             .collect();
-        assert_eq!(zachovane.len(), 6, "{zachovane:?}");
-        assert!(!zachovane.iter().any(|c| c.contains("PLAGATY") || c.starts_with("MERANIA")));
+        assert_eq!(zachovane.len(), 7, "{zachovane:?}");
+        assert!(zachovane.iter().any(|c| c.contains("PLAGATY")), "H511");
+        assert!(!zachovane.iter().any(|c| c.starts_with("MERANIA")));
         assert!(matches!(rozhodni("System Volume Information/WPSettings.dat"), Rozhodnutie::Vynechat(_)));
-        assert!(matches!(rozhodni("orchidea/pamat/setrice/x/ZOZNAM.TXT"), Rozhodnutie::Vynechat(_)));
+        assert_eq!(rozhodni("orchidea/pamat/setrice/x/ZOZNAM.TXT"), Rozhodnutie::Zachovat);
         assert_eq!(rozhodni("ORCHIDEA/PAMAT/S3/pamat-1"), Rozhodnutie::Zachovat);
         assert_eq!(rozhodni("HYBRID/debian13-arm64.sqfs"), Rozhodnutie::Zachovat);
         assert!(s.iter().all(|p| zv.je_cely(p)));

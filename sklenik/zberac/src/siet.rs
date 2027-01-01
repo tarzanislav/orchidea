@@ -300,6 +300,24 @@ fn obsluz_kniznice(
     }
 }
 
+/// **H511:** plagáty domácnosti ([`crate::plagaty`]) – do okna len počty.
+fn obsluz_plagaty(
+    z: &Zberac,
+    kluc: &[u8; 32],
+    nonce: &[u8; 12],
+    sprava: &Sprava,
+) -> (Vec<u8>, Option<String>) {
+    let teraz = crate::nasadenie::teraz_s();
+    match crate::plagaty::odpoved_krabicke(&z.sklad.koren, &sprava.obsah, z.server, teraz) {
+        Ok((d, popis)) => (zber::odpoved_bajty(kluc, nonce, Ok(&d)), popis),
+        Err(e) => {
+            let kto = z.sklad.kto(sprava);
+            let t = format!("{kto}: plagáty – odmietnuté ({e})");
+            (zber::odpoved_bajty(kluc, nonce, Err(&e)), Some(t).filter(|t| z.ponuky.prvy_raz(&kto, t)))
+        }
+    }
+}
+
 /// **H484:** pozadia šetriča Filmy pre krabičku v domácej sieti ([`sklenik_korene::pozadia_tmdb::odpoved_zberaca`]) –
 /// do okna len počet pri novom indexe, raz na krabičku.
 fn obsluz_pozadia(
@@ -526,6 +544,7 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
             // inak najnovší `_radia\RADIA-*.TXT`; do okna raz na krabičku a odtlačok, len počet staníc a veľkosť
             Some(sklenik_korene::radia::ZIADOST) => obsluz_radia(z, &kluc, &nonce, &sprava),
             // H460: uložená knižnica titulov S3 – nahrá jedna krabička, ostatné stiahnu (do okna len veľkosť)
+            Some(sklenik_korene::plagaty_doma::ZIADOST) => obsluz_plagaty(z, &kluc, &nonce, &sprava),
             Some(sklenik_korene::kniznica_s3::ZIADOST) => obsluz_kniznice(z, &kluc, &nonce, &sprava),
             // H337: TV krabička sa pýta na miesto domácnosti pre počasie Domova so svojím odtlačkom – rovnaký =
             // prázdna odpoveď, inak miesto z `_poloha.txt` tohto zberača (aj „nič“); do okna raz na krabičku

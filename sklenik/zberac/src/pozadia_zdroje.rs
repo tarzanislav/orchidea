@@ -417,7 +417,7 @@ pub struct Tmdb {
 
 impl Tmdb {
     /// Jedna otázka na API (JSON; 404 = `Ok(None)`; iný stav či zastavenie = `Err(())`).
-    fn api(&self, adresa: &str, poziadaj: &mut Poziadaj<'_>) -> Result<Option<Json>, ()> {
+    pub fn api(&self, adresa: &str, poziadaj: &mut Poziadaj<'_>) -> Result<Option<Json>, ()> {
         let k = self.kluc.as_ref().ok_or(())?;
         let (adresa, auth) = match k {
             KlucTmdb::Token(t) => (adresa.to_string(), Some(format!("Bearer {}", t.odhal()))),
