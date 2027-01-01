@@ -15,10 +15,15 @@ publish = false
 name = "orchidea-okno"
 path = "src/main.rs"
 
+[features]
+# Zostava na skúšku aktualizácie v CI: verejné skúšobné kľúče, vydania len z tohto počítača. Nesmie sa vydať.
+skusobne-aktualizacie = ["orchidea-aktualizacia/skusobne"]
+
 [build-dependencies]
 tauri-build = { version = "2.8.1", default-features = false }
 
 [dependencies]
+orchidea-aktualizacia = { path = "../../aplikacia/aktualizacia" }
 orchidea-stahovac = { path = "../../aplikacia/stahovac" }
 orchidea-media = { path = "../../media" }
 # okno zberača (--zberac); s vymysleným priečinkom meraní na jeho skúšku

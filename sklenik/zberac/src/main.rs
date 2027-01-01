@@ -20,6 +20,7 @@
 //! `media.txt` – nástroj CI) · `--podpis-balika <priečinok balíka> <priečinok KLUCE>` (H328: podpis balíka –
 //! nástroj vydania, pozri [`podpis`]) · `--kanal-vydanie <priečinok KLUCE> <priečinok balíka> <výstup>
 //! [stabilny|skuska]` (H350: kanál obrazu u používateľa – `sklenik_korene::kanal`; H356: voľba kanála) ·
+//! `--windows-vydanie`, `--windows-over` (H507: program pre Windows, pozri [`vydanie_windows`]) ·
 //! `--kanal-kluce`, `--kluce-zaloha`, `--kluce-obnova` (H500: tajné kľúče vydavateľa, pozri [`kluce`]),
 //! `--kluce-odtlacok` (H503: odtlačok verejných kľúčov v programe).
 //!
@@ -86,6 +87,8 @@ mod oznacenia_s3;
 mod obrazy;
 // H212: verejné tematické zoznamy – výťah z krabičky vlastníka do `_verejne-zoznamy` (krabička → zberač)
 mod verejne;
+/// H507: podpis vydania programu ORCHIDEA pre Windows (len počítač vlastníka)
+mod vydanie_windows;
 // H484: pozadia šetriča Filmy z TMDB – zber na serveri do `_setric-pozadia`, zdroje so strážcom tempa
 mod pozadia_tmdb;
 mod pozadia_zdroje;
@@ -683,6 +686,7 @@ fn zaciatok_dennika(hlas: &dyn Fn(&str), zostavenie: &str, priecinok: &std::path
 
 fn main() {
     let arg: Vec<String> = std::env::args().skip(1).collect();
+    vydanie_windows::pripadne(&arg);
     // Windows: zberač s oknom (bez konzoly); príkazy `--balik` a `--server` píšu do príkazového riadka
     let s_oknom = cfg!(windows)
         && !arg.iter().any(|a| {

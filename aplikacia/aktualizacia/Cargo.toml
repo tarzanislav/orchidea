@@ -1,0 +1,37 @@
+[package]
+name = "orchidea-aktualizacia"
+description = "ORCHIDEA pre Windows (H507) – program sa aktualizuje sám: podpísané vydanie, šetrné stiahnutie, inštalácia, skúška novej verzie a návrat; vlastný kód, bez cudzích knižníc a bez okna"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# profil ako aplikacia/stahovac: skladá schopnosti (vrstva 2) pre okno programu
+vrstva = 4
+
+[features]
+# Zostava na skúšku v CI: verejné skúšobné kľúče a vydania z tohto počítača. Program z nej sa nesmie vydať; nástroj
+# vydania ho spozná a nepodpíše.
+skusobne = []
+
+[dependencies]
+orchidea-jadro.workspace = true
+orchidea-kryptografia.workspace = true
+orchidea-media.workspace = true
+orchidea-siet.workspace = true
+sklenik-korene.workspace = true
+
+[[example]]
+name = "skusobne_vydanie"
+required-features = ["skusobne"]
+
+# skutočné procesy: skúška sa sama tvári ako program, strážca aj inštalátor
+[[test]]
+name = "procesy"
+harness = false
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["jadro", "pomocky", "gpu", "neuron", "pismo", "zariadenie", "teplo", "dlazdice", "farba", "formaty", "pohlad", "vzhlad", "lupen", "tv", "hevc", "hevc-dekoder", "h264", "h264-dekoder", "mpeg2-dekoder", "mpeg4-dekoder", "aac-dekoder", "media", "siet", "kryptografia", "lokalizacia", "sklenik/karta", "sklenik/klic", "sklenik/korene", "sklenik/sadic", "sklenik/v4l2", "sklenik/zberac", "sklenik/kreslenie", "sklenik/merania", "lyra/mpv", "lyra/sledovanie", "lyra/zvuk", "lyra/s3", "lyra/pozrete", "lyra/prud", "lyra/doplnky", "lyra/iptv", "lyra/radia", "lyra/stiahnutie", "tvprogram", "vymena", "aplikacia/stahovac", "aplikacia/zberac-okno", "lyra/ladenie", "lyra/klaviatura"]
+members = ["jadro", "pomocky", "gpu", "neuron", "pismo", "zariadenie", "teplo", "dlazdice", "farba", "formaty", "pohlad", "vzhlad", "lupen", "tv", "hevc", "hevc-dekoder", "h264", "h264-dekoder", "mpeg2-dekoder", "mpeg4-dekoder", "aac-dekoder", "media", "siet", "kryptografia", "lokalizacia", "sklenik/karta", "sklenik/klic", "sklenik/korene", "sklenik/sadic", "sklenik/v4l2", "sklenik/zberac", "sklenik/kreslenie", "sklenik/merania", "lyra/mpv", "lyra/sledovanie", "lyra/zvuk", "lyra/s3", "lyra/pozrete", "lyra/prud", "lyra/doplnky", "lyra/iptv", "lyra/radia", "lyra/stiahnutie", "tvprogram", "vymena", "aplikacia/stahovac", "aplikacia/zberac-okno", "aplikacia/aktualizacia", "lyra/ladenie", "lyra/klaviatura"]
 
 [workspace.package]
 version = "0.1.0"

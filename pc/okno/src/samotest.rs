@@ -65,7 +65,8 @@ impl Samotest {
                 }
             }
             let mut ok = n >= 2 && program;
-            let mut t = format!("príkazov {n}, program bez IPTV {program}\n");
+            let v = crate::aktualizacia::VERZIA;
+            let mut t = format!("verzia {} {}\npríkazov {n}, program bez IPTV {program}\n", v.cas, v.commit);
             if self.film.is_some() {
                 let v = app.get_webview_window(crate::OKNO).ok_or("okno chýba".to_string());
                 match v.and_then(|okno| self.prehravac(&app, &okno, &mut t)) {
@@ -286,7 +287,7 @@ impl Clovek<'_> {
 
     fn spytaj(&self, prikaz: &str) -> Result<Json, String> {
         let p = self.app.state::<Program>();
-        let o = p.pre_okno(prikaz).unwrap_or_else(|| p.hostitel.prikaz(prikaz.into()));
+        let o = p.pre_okno(self.app, prikaz).unwrap_or_else(|| p.hostitel.prikaz(prikaz.into()));
         let j = rozober(o.as_bytes()).map_err(|_| "neplatná odpoveď")?;
         j.kluc("ok").cloned().ok_or(o)
     }

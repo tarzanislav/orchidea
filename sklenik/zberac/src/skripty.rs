@@ -1,19 +1,21 @@
-//! **H503 – skripty vlastníka v priečinku `KLUCE`:** `KLUCE-VYTVORIT.bat`, `KLUCE-ZALOHA.bat` a `KLUCE-OBNOVA.bat` sú
+//! **H503 – skripty vlastníka v priečinku `KLUCE`:** `KLUCE-VYTVORIT.bat`, `KLUCE-ZALOHA.bat`, `KLUCE-OBNOVA.bat`
+//! a `PODPISAT-WINDOWS.bat` (H507) sú
 //! zabudované v programe (z `nastroje/windows/`). Zberač na PC ich pri štarte – teda aj po každej aktualizácii – uloží do
 //! `KLUCE` vedľa priečinka meraní s koncami riadkov CRLF, bez ktorých sa v `cmd.exe` môžu pokaziť skoky na návestia.
 //! Vlastník tak nič nesťahuje a skripty patria k tomu istému programu.
 //!
-//! Zapisuje sa **len keď priečinok už je**, len tieto tri mená a len keď sa obsah líši. Iných súborov sa nedotkne.
+//! Zapisuje sa **len keď priečinok už je**, len tieto mená a len keď sa obsah líši. Iných súborov sa nedotkne.
 
 use std::fs;
 use std::io;
 use std::path::Path;
 
 /// Meno a obsah (konce riadkov podľa toho, ako si ich vzal git).
-const SKRIPTY: [(&str, &str); 3] = [
+const SKRIPTY: [(&str, &str); 4] = [
     ("KLUCE-VYTVORIT.bat", include_str!("../../../nastroje/windows/KLUCE-VYTVORIT.bat")),
     ("KLUCE-ZALOHA.bat", include_str!("../../../nastroje/windows/KLUCE-ZALOHA.bat")),
     ("KLUCE-OBNOVA.bat", include_str!("../../../nastroje/windows/KLUCE-OBNOVA.bat")),
+    ("PODPISAT-WINDOWS.bat", include_str!("../../../nastroje/windows/PODPISAT-WINDOWS.bat")),
 ];
 
 /// Obsah s CRLF.
@@ -66,6 +68,7 @@ mod skusky {
             let prikaz = match meno {
                 "KLUCE-VYTVORIT.bat" => "--kanal-kluce",
                 "KLUCE-ZALOHA.bat" => "--kluce-zaloha",
+                "PODPISAT-WINDOWS.bat" => "--windows-vydanie",
                 _ => "--kluce-obnova",
             };
             assert!(t.contains(&format!("\"%ZBERAC%\" {prikaz} ")), "{meno}");
@@ -91,7 +94,7 @@ mod skusky {
         }
         assert!(po_starte(&koren).is_none(), "druhý raz nič");
         assert_eq!(fs::read_to_string(kluce.join("rele.txt")).unwrap(), "x");
-        assert_eq!(fs::read_dir(&kluce).unwrap().count(), 4);
+        assert_eq!(fs::read_dir(&kluce).unwrap().count(), SKRIPTY.len() + 1);
         let _ = fs::remove_dir_all(&d);
     }
 }

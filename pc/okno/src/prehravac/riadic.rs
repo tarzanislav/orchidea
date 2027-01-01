@@ -261,6 +261,12 @@ impl Riadic {
         }
     }
 
+    /// Prehráva sa niečo? Aj pozastavené – človek sa k tomu vráti.
+    pub fn hra(&self) -> bool {
+        let faza = zamok(&self.spolocne.ohlasene).stav.faza.clone();
+        matches!(faza, Faza::Hra | Faza::Pozastavene | Faza::Nacitava)
+    }
+
     /// V rade skladieb má po hrajúcej hrať niečo iné ako doteraz.
     pub fn zmena_radu(&self) {
         let _ = self.posli.send(Uloha::ZmenaRadu);
