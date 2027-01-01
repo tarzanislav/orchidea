@@ -307,3 +307,85 @@ pub const AKTUALIZACIA: Pravdepodobnosti = [
         [[255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255], [254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255], [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]],
     ],
 ];
+
+// ------------------------------------------------------------------------- snímky závislé od predošlých (film)
+
+/// Strom režimu jasu v medzisnímke (16.1) – iný ako v kľúčovej.
+pub const STROM_Y_MEDZI: [i8; 8] = [-(DC as i8), 2, 4, 6, -(V as i8), -(H as i8), -(TM as i8), -(B as i8)];
+/// Začiatočné pravdepodobnosti režimov jasu a farby v medzisnímke; platia od kľúčovej snímky.
+pub const PRAV_Y_MEDZI: [u8; 4] = [112, 86, 140, 37];
+pub const PRAV_UV_MEDZI: [u8; 3] = [162, 101, 204];
+/// Režim bloku 4 × 4 v medzisnímke nezávisí od susedov.
+pub const PRAV_B_MEDZI: [u8; 9] = [120, 90, 79, 133, 87, 85, 80, 111, 151];
+
+/// Odkiaľ má makroblok pohybový vektor (16.2).
+pub const MV_NULA: u8 = 0;
+pub const MV_NAJBLIZSI: u8 = 1;
+pub const MV_BLIZKY: u8 = 2;
+pub const MV_NOVY: u8 = 3;
+pub const MV_DELENY: u8 = 4;
+pub const STROM_MV: [i8; 8] = [
+    -(MV_NULA as i8),
+    2,
+    -(MV_NAJBLIZSI as i8),
+    4,
+    -(MV_BLIZKY as i8),
+    6,
+    -(MV_NOVY as i8),
+    -(MV_DELENY as i8),
+];
+/// Pravdepodobnosti stromu podľa váhy, ktorú v okolí dostal nulový, najbližší a blízky vektor a delené makrobloky.
+pub const PRAV_MV: [[u8; 4]; 6] = [
+    [7, 1, 1, 143],
+    [14, 18, 14, 107],
+    [135, 64, 57, 68],
+    [60, 56, 128, 65],
+    [159, 134, 128, 34],
+    [234, 188, 128, 28],
+];
+
+/// Delenie makrobloku na časti s vlastným vektorom (16.4): 0 = hore a dole, 1 = vľavo a vpravo, 2 = štvrtiny,
+/// 3 = šestnásť blokov.
+pub const STROM_DELENIA: [i8; 6] = [-3, 2, -2, 4, 0, -1];
+pub const PRAV_DELENIA: [u8; 3] = [110, 111, 150];
+pub const CASTI: [[u8; 16]; 4] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1],
+    [0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3],
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+];
+
+/// Vektor jednej časti: 0 = ako vľavo, 1 = ako hore, 2 = nulový, 3 = nový.
+pub const STROM_CASTI: [i8; 6] = [0, 2, -1, 4, -2, -3];
+/// Podľa susedov časti: bežne, vľavo nulový, hore nulový, rovnaké, oba nulové.
+pub const PRAV_CASTI: [[u8; 3]; 5] =
+    [[147, 136, 18], [106, 145, 1], [179, 121, 1], [223, 1, 34], [208, 1, 1]];
+
+/// Pravdepodobnosti zložky vektora (17.1): dlhý tvar, znamienko, strom 0–7, bity dlhého tvaru.
+pub type PravVektora = [u8; 19];
+pub const MV_DLHY: usize = 0;
+pub const MV_ZNAMIENKO: usize = 1;
+pub const MV_KRATKY: usize = 2;
+pub const MV_BITY: usize = 9;
+pub const STROM_MV_KRATKY: [i8; 14] = [2, 8, 4, 6, 0, -1, -2, -3, 10, 12, -4, -5, -6, -7];
+/// Zložky v poradí zvislá, vodorovná.
+pub const PRAV_VEKTORA: [PravVektora; 2] = [
+    [162, 128, 225, 146, 172, 147, 214, 39, 156, 128, 129, 132, 75, 145, 178, 206, 239, 254, 254],
+    [164, 128, 204, 170, 119, 235, 140, 230, 228, 128, 130, 130, 74, 148, 180, 203, 236, 254, 254],
+];
+pub const AKTUALIZACIA_VEKTORA: [PravVektora; 2] = [
+    [237, 246, 253, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 250, 250, 252, 254, 254],
+    [231, 243, 245, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 251, 251, 254, 254, 254],
+];
+
+/// Váhy šiestich bodov medzi celými bodmi po osminách (18.3). Druhý a piaty bod sa odčítavajú, tu sú bez znamienka.
+pub const SEST_BODOV: [[u16; 6]; 8] = [
+    [0, 0, 128, 0, 0, 0],
+    [0, 6, 123, 12, 1, 0],
+    [2, 11, 108, 36, 8, 1],
+    [0, 9, 93, 50, 6, 0],
+    [3, 16, 77, 77, 16, 3],
+    [0, 6, 50, 93, 9, 0],
+    [1, 8, 36, 108, 11, 2],
+    [0, 1, 12, 123, 6, 0],
+];

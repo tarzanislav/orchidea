@@ -1,4 +1,4 @@
-//! Stratový WebP (VP8) – kľúčová snímka podľa RFC 6386.
+//! Stratový WebP (VP8) – kľúčová snímka podľa RFC 6386; celé filmy VP8 dekóduje [`film`] nad tými istými časťami.
 //!
 //! Postup: hlavička snímky a booleovský (aritmetický) dekodér (časť 7, 9), režimy makroblokov (11), koeficienty
 //! (13), spätná kvantizácia (14.1), inverzná Walshova–Hadamardova a diskrétna kosínusová transformácia (14.3,
@@ -7,9 +7,12 @@
 //!
 //! Výstup sú roviny Y, U, V (4 : 2 : 0) v rozmere zaokrúhlenom nahor na makrobloky 16 × 16.
 
+pub mod film;
+
 use super::vp8_tabulky as tab;
 use crate::obraz::Limity;
 use orchidea_jadro::{Chyba, Vysledok};
+use std::sync::Arc;
 
 fn chyba(s: &str) -> Chyba {
     Chyba::PoskodeneData(format!("WebP (VP8): {s}"))
@@ -138,7 +141,7 @@ struct Kvant {
     uv: [i32; 2],
 }
 
-/// Sila slučkového filtra (0 = bez filtra).
+/// Limity slučkového filtra pre jednu úroveň (0 = bez filtra).
 #[derive(Debug, Clone, Copy, Default)]
 struct SilaFiltra {
     uroven: i32,
@@ -149,212 +152,20 @@ struct SilaFiltra {
 /// Údaje makrobloku pre slučkový filter.
 #[derive(Debug, Clone, Copy, Default)]
 struct InfoMb {
-    segment: u8,
-    b_pred: bool,
-    /// filtrovať aj vnútorné hrany (makroblok má koeficienty alebo režim 4 × 4)
+    /// 0–63, podľa segmentu, predlohy a režimu
+    uroven: u8,
+    /// filtrovať aj vnútorné hrany (makroblok má koeficienty alebo je delený na bloky)
     vnutri: bool,
 }
 
 /// Dekóduje kľúčovú snímku VP8 (obsah kusu „VP8 “).
 pub fn dekoduj(data: &[u8], limity: &Limity) -> Vysledok<Snimka> {
-    let (sirka, vyska) = rozmery(data)?;
-    limity.over(sirka as u64, vyska as u64, 4)?;
-    let tag = data[0] as usize | (data[1] as usize) << 8 | (data[2] as usize) << 16;
-    if (tag >> 1) & 7 > 3 {
-        return Err(chyba("neznáma verzia"));
-    }
-    let dlzka_prveho = tag >> 5;
-    let prvy = data.get(10..10 + dlzka_prveho).ok_or_else(|| chyba("prvý oddiel presahuje údaje"))?;
-    let mut b = Bool::novy(prvy);
-    let _farebny_priestor = b.cislo(1);
-    let _orezavanie = b.cislo(1);
-    // segmentácia (9.3)
-    let segmentacia = b.cislo(1) == 1;
-    let (mut mapa, mut absolutne) = (false, false);
-    let (mut seg_q, mut seg_f, mut seg_p) = ([0i32; 4], [0i32; 4], [255u8; 3]);
-    if segmentacia {
-        mapa = b.cislo(1) == 1;
-        if b.cislo(1) == 1 {
-            absolutne = b.cislo(1) == 1;
-            for q in &mut seg_q {
-                *q = b.volitelne(7);
-            }
-            for f in &mut seg_f {
-                *f = b.volitelne(6);
-            }
-        }
-        if mapa {
-            for p in &mut seg_p {
-                *p = if b.bit(128) { b.cislo(8) as u8 } else { 255 };
-            }
-        }
-    }
-    // slučkový filter (9.6)
-    let jednoduchy = b.cislo(1) == 1;
-    let uroven = b.cislo(6) as i32;
-    let ostrost = b.cislo(3) as i32;
-    let (mut delta_ref, mut delta_rezim) = ([0i32; 4], [0i32; 4]);
-    let delty = b.cislo(1) == 1;
-    if delty && b.cislo(1) == 1 {
-        for d in &mut delta_ref {
-            *d = b.volitelne(6);
-        }
-        for d in &mut delta_rezim {
-            *d = b.volitelne(6);
-        }
-    }
-    let pocet_oddielov = 1usize << b.cislo(2);
-    // kvantizácia (9.6)
-    let q_zaklad = b.cislo(7) as i32;
-    let dq: [i32; 5] = std::array::from_fn(|_| b.volitelne(4));
-    let _obnov_pravdepodobnosti = b.cislo(1);
-    let mut prav: tab::Pravdepodobnosti = tab::KOEF;
-    for (i, druh) in prav.iter_mut().enumerate() {
-        for (j, pasmo) in druh.iter_mut().enumerate() {
-            for (k, kontext) in pasmo.iter_mut().enumerate() {
-                for (l, p) in kontext.iter_mut().enumerate() {
-                    if b.bit(tab::AKTUALIZACIA[i][j][k][l]) {
-                        *p = b.cislo(8) as u8;
-                    }
-                }
-            }
-        }
-    }
-    let preskakovanie = b.cislo(1) == 1;
-    let p_preskok = if preskakovanie { b.cislo(8) as u8 } else { 0 };
-    // oddiely koeficientov (9.5)
-    let mut poz = 10 + dlzka_prveho;
-    let tabulka = 3 * (pocet_oddielov - 1);
-    let velkosti = data.get(poz..poz + tabulka).ok_or_else(|| chyba("chýba tabuľka oddielov"))?;
-    poz += tabulka;
-    let mut oddiely: Vec<Bool> = Vec::with_capacity(pocet_oddielov);
-    for i in 0..pocet_oddielov {
-        let n = if i + 1 < pocet_oddielov {
-            velkosti[3 * i] as usize
-                | (velkosti[3 * i + 1] as usize) << 8
-                | (velkosti[3 * i + 2] as usize) << 16
-        } else {
-            data.len().saturating_sub(poz)
-        };
-        let kus = data.get(poz..poz + n).ok_or_else(|| chyba("oddiel presahuje údaje"))?;
-        oddiely.push(Bool::novy(kus));
-        poz += n;
-    }
-    // kvantizácia a filter po segmentoch
-    let kvant: [Kvant; 4] = std::array::from_fn(|s| {
-        let q = if segmentacia { if absolutne { seg_q[s] } else { q_zaklad + seg_q[s] } } else { q_zaklad };
-        let i = |d: i32| (q + d).clamp(0, 127) as usize;
-        Kvant {
-            y1: [tab::DC_Q[i(dq[0])], tab::AC_Q[i(0)]],
-            y2: [tab::DC_Q[i(dq[1])] * 2, (tab::AC_Q[i(dq[2])] * 155 / 100).max(8)],
-            uv: [tab::DC_Q[i(dq[3])].min(132), tab::AC_Q[i(dq[4])]],
-        }
-    });
-    let sily: [[SilaFiltra; 2]; 4] = std::array::from_fn(|s| {
-        let zaklad = if segmentacia { if absolutne { seg_f[s] } else { uroven + seg_f[s] } } else { uroven };
-        std::array::from_fn(|b4| {
-            let mut u = zaklad;
-            if delty {
-                // kľúčová snímka: referenčná snímka je vnútorná (delta 0), režim 4 × 4 má deltu režimu 0
-                u += delta_ref[0];
-                if b4 == 1 {
-                    u += delta_rezim[0];
-                }
-            }
-            let u = u.clamp(0, 63);
-            let mut vnutorna = u;
-            if ostrost > 0 {
-                vnutorna >>= if ostrost > 4 { 2 } else { 1 };
-                vnutorna = vnutorna.min(9 - ostrost);
-            }
-            SilaFiltra {
-                uroven: u,
-                vnutorna: vnutorna.max(1),
-                hev: if u >= 40 {
-                    2
-                } else if u >= 15 {
-                    1
-                } else {
-                    0
-                },
-            }
-        })
-    });
-    // makrobloky
-    let (mbw, mbh) = (sirka.div_ceil(16), vyska.div_ceil(16));
-    let (y_krok, uv_krok) = (mbw * 16, mbw * 8);
-    let mut s = Snimka {
-        sirka,
-        vyska,
-        y: vec![0; y_krok * mbh * 16],
-        u: vec![0; uv_krok * mbh * 8],
-        v: vec![0; uv_krok * mbh * 8],
-        y_krok,
-        uv_krok,
-    };
-    let mut info = vec![InfoMb::default(); mbw * mbh];
-    // kontexty: režimy blokov 4 × 4 nad (dolný rad makrobloku nad) a vľavo; nenulové bloky nad a vľavo
-    let mut rezimy_nad = vec![[tab::B_DC; 4]; mbw];
-    let mut nz_nad = vec![Nenulove::default(); mbw];
-    for mby in 0..mbh {
-        let mut rezimy_vlavo = [tab::B_DC; 4];
-        let mut nz_vlavo = Nenulove::default();
-        let oddiel = mby & (pocet_oddielov - 1);
-        for mbx in 0..mbw {
-            let segment = if mapa {
-                if !b.bit(seg_p[0]) { b.bit(seg_p[1]) as u8 } else { 2 + b.bit(seg_p[2]) as u8 }
-            } else {
-                0
-            };
-            let preskoc = preskakovanie && b.bit(p_preskok);
-            let ymod = b.strom(&tab::STROM_Y, &tab::PRAV_Y);
-            let mut bmody = [0u8; 16];
-            if ymod == tab::B {
-                for i in 0..16 {
-                    let nad = if i < 4 { rezimy_nad[mbx][i] } else { bmody[i - 4] };
-                    let vlavo = if i & 3 == 0 { rezimy_vlavo[i >> 2] } else { bmody[i - 1] };
-                    bmody[i] = b.strom(&tab::STROM_B, &tab::PRAV_B[nad as usize][vlavo as usize]);
-                }
-            } else {
-                let implicitny = match ymod {
-                    tab::V => tab::B_VE,
-                    tab::H => tab::B_HE,
-                    tab::TM => tab::B_TM,
-                    _ => tab::B_DC,
-                };
-                bmody = [implicitny; 16];
-            }
-            rezimy_nad[mbx] = [bmody[12], bmody[13], bmody[14], bmody[15]];
-            rezimy_vlavo = [bmody[3], bmody[7], bmody[11], bmody[15]];
-            let uvmod = b.strom(&tab::STROM_UV, &tab::PRAV_UV);
-            let i16 = ymod != tab::B;
-            let mut koef = [0i32; 25 * 16];
-            let mut stav = [Zvysok::Ziadny; 25];
-            let nenulove = if preskoc {
-                nz_nad[mbx].vynuluj(i16);
-                nz_vlavo.vynuluj(i16);
-                false
-            } else {
-                koeficienty(
-                    &mut oddiely[oddiel],
-                    &prav,
-                    &kvant[segment as usize],
-                    i16,
-                    &mut nz_nad[mbx],
-                    &mut nz_vlavo,
-                    &mut koef,
-                    &mut stav,
-                )
-            };
-            rekonstruuj(&mut s, mbx, mby, mbw, ymod, &bmody, uvmod, &koef, &stav);
-            info[mby * mbw + mbx] = InfoMb { segment, b_pred: !i16, vnutri: !i16 || nenulove };
-        }
-    }
-    // úroveň 0 v hlavičke vypne filter celej snímky (aj keď by segmenty alebo delty dali viac)
-    if uroven > 0 {
-        filtruj_snimku(&mut s, mbw, mbh, &info, &sily, jednoduchy);
-    }
-    Ok(s)
+    // obrázok musí byť kľúčová snímka
+    rozmery(data)?;
+    let mut d = film::Dekoder::novy(*limity);
+    let (snimka, _) = d.dekoduj(data)?;
+    drop(d);
+    Ok(Arc::unwrap_or_clone(snimka))
 }
 
 // ----------------------------------------------------------------------------------- koeficienty
@@ -893,16 +704,31 @@ fn rekonstruuj(
         }
     } else {
         predikcia_bloku(&mut s.y, yk, x0, y0, 16, ymod, mby > 0, mbx > 0);
-        for i in 0..16 {
-            let (r, c) = (i >> 2, i & 3);
-            let ciel = &mut s.y[(y0 + 4 * r) * yk + x0 + 4 * c..];
-            pripocitaj_zvysok(stav[i], &koef[i * 16..i * 16 + 16], ciel, yk);
-        }
+        zvysky_jasu(s, mbx, mby, koef, stav);
     }
     let uk = s.uv_krok;
     let (cx, cy) = (mbx * 8, mby * 8);
-    for (rovina, zaciatok) in [(&mut s.u, 16usize), (&mut s.v, 20)] {
+    for rovina in [&mut s.u, &mut s.v] {
         predikcia_bloku(rovina, uk, cx, cy, 8, uvmod, mby > 0, mbx > 0);
+    }
+    zvysky_farby(s, mbx, mby, koef, stav);
+}
+
+/// Pripočíta zvyšky 16 blokov jasu k hotovej predikcii makrobloku.
+fn zvysky_jasu(s: &mut Snimka, mbx: usize, mby: usize, koef: &[i32; 400], stav: &[Zvysok; 25]) {
+    let yk = s.y_krok;
+    for i in 0..16 {
+        let (r, c) = (i >> 2, i & 3);
+        let ciel = &mut s.y[(mby * 16 + 4 * r) * yk + mbx * 16 + 4 * c..];
+        pripocitaj_zvysok(stav[i], &koef[i * 16..i * 16 + 16], ciel, yk);
+    }
+}
+
+/// Pripočíta zvyšky 4 blokov U a 4 blokov V.
+fn zvysky_farby(s: &mut Snimka, mbx: usize, mby: usize, koef: &[i32; 400], stav: &[Zvysok; 25]) {
+    let uk = s.uv_krok;
+    let (cx, cy) = (mbx * 8, mby * 8);
+    for (rovina, zaciatok) in [(&mut s.u, 16usize), (&mut s.v, 20)] {
         for j in 0..4 {
             let (r, c) = (j >> 1, j & 1);
             let i = zaciatok + j;
@@ -1127,7 +953,7 @@ fn filtruj_snimku(
     mbw: usize,
     mbh: usize,
     info: &[InfoMb],
-    sily: &[[SilaFiltra; 2]; 4],
+    sily: &[SilaFiltra; 64],
     jednoduchy: bool,
 ) {
     let (yk, uk) = (s.y_krok, s.uv_krok);
@@ -1136,7 +962,7 @@ fn filtruj_snimku(
     for mby in 0..mbh {
         for mbx in 0..mbw {
             let m = info[mby * mbw + mbx];
-            let f = sily[m.segment as usize][m.b_pred as usize];
+            let f = sily[m.uroven as usize];
             if f.uroven == 0 {
                 continue;
             }

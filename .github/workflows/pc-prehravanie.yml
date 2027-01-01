@@ -86,6 +86,11 @@ jobs:
           # nahrávka zo starého fotoaparátu: Motion JPEG a zvuk s 8 bitmi
           ffmpeg -loglevel error -f lavfi -i testsrc2=s=1280x720:r=25:d=14 $ton -c:v mjpeg -q:v 4 -pix_fmt yuvj422p \
             -c:a pcm_u8 -ar 11025 -ac 1 film/fotoaparat.avi
+          # starší WebM: VP8 so skrytými predlohami (kodér ich robí len pri dvoch prechodoch) a Vorbis
+          for prechod in 1 2; do
+            ffmpeg -loglevel error -y -f lavfi -i testsrc2=s=1280x720:r=25:d=14 $ton -c:v libvpx -b:v 3M -g 100 -auto-alt-ref 1 \
+              -lag-in-frames 16 -arnr-maxframes 5 -cpu-used 4 -pass $prechod -pix_fmt yuv420p -c:a libvorbis -ac 2 film/stary.webm
+          done
           ls -l film
       - uses: actions/upload-artifact@v4
         with:
@@ -94,7 +99,7 @@ jobs:
           retention-days: 3
 
   rozhodca:
-    name: titulky, MPEG-2, MPEG-4 a Motion JPEG proti FFmpeg
+    name: titulky, MPEG-2, MPEG-4, VP8 a Motion JPEG proti FFmpeg
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -117,6 +122,11 @@ jobs:
         run: |
           cargo build --locked --release -p orchidea-mpeg4-dekoder --example mpeg4_yuv
           python3 -I nastroje/mpeg4_rozhodca.py target/release/examples/mpeg4_yuv "$RUNNER_TEMP/mpeg4" 400
+      - name: Dekodér VP8 proti libvpx na filmoch a na náhodných tokoch so všetkými prvkami normy
+        working-directory: .
+        run: |
+          cargo build --locked --release -p orchidea-formaty --example vp8_yuv
+          python3 -I nastroje/vp8_rozhodca.py target/release/examples/vp8_yuv "$RUNNER_TEMP/vp8" 1000
       - name: Motion JPEG
         working-directory: .
         run: |
@@ -159,7 +169,7 @@ jobs:
       - name: Beh s umelými filmami
         shell: pwsh
         run: |
-          foreach ($f in 'film.mkv', 'prekladany.ts', 'mpeg2.ts', 'dvd.vob', 'web.flv', 'vorbis.mkv', 'xvid.avi', 'divx.mkv', 'fotoaparat.avi') {
+          foreach ($f in 'film.mkv', 'prekladany.ts', 'mpeg2.ts', 'dvd.vob', 'web.flv', 'vorbis.mkv', 'xvid.avi', 'divx.mkv', 'fotoaparat.avi', 'stary.webm') {
             Write-Output "== $f"
             ./skuska-prehravania/ci.ps1 "$env:RUNNER_TEMP/hotove/ORCHIDEA-skuska-prehravania.exe" "$env:RUNNER_TEMP/film/$f" "$env:RUNNER_TEMP/vysledok-$f"
           }
