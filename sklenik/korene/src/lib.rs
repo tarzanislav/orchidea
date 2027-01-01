@@ -22,7 +22,7 @@ pub mod hlasenia;
 pub mod hyfa;
 /// H428: jazyk originálu a anglický názov titulov zo zberača – rovnaká žiadosť ako krajiny, pamäť `_krajiny\JAZYKY.TXT`.
 pub mod jazyky;
-/// H350: kanál aktualizácií obrazu u používateľa (vydanie GitHubu `pouzivatel-stabilne`, podpis ECDSA P-256).
+/// H350: kanál aktualizácií obrazu u používateľa (vydanie GitHubu `pouzivatel-stabilne`, dvojitý podpis).
 pub mod kanal;
 /// H460: uložená knižnica titulov S3 krabičiek cez zberač – zo servera S3 ju stiahne len jedna krabička.
 pub mod kniznica_s3;
@@ -40,8 +40,10 @@ pub mod oprava_fat;
 pub mod oznacenia_s3;
 /// Počasie Open-Meteo bez siete – adresa, rozbor odpovede, časy otázok; zberač (R276) aj Domov TV (A14, 4. 12. 2026).
 pub mod pocasie;
-mod pole;
+/// H505: dvojitý podpis balíkov pre domáce krabičky, server zberača a zberač na PC.
+pub mod podpis_balika;
 /// H337: miesto domácnosti (`_poloha.txt`) pre počasie Domova – samostatná cesta zberač → krabička, odtlačok BLAKE3.
+mod pole;
 pub mod poloha;
 /// H484: pozadia šetriča Filmy z TMDB – priečinok `_setric-pozadia` zberača, ZOZNAM.TXT, index pre krabičky (LAN).
 pub mod pozadia_tmdb;

@@ -19,6 +19,8 @@
 //! Cesty sú relatívne, len písmená, číslice a `._-/`, bez `..` – zberač z priečinka balíka nič iné nepošle
 //! a krabička nič iné nezapíše.
 
+use crate::podpis_balika;
+use orchidea_kryptografia::dvojpodpis::VerejneKluce;
 use std::path::Path;
 
 /// Meno popisu v priečinku balíka.
@@ -154,7 +156,7 @@ impl Balik {
     }
 }
 
-/// Zostaví balík zo všetkých súborov v priečinku `koren` (okrem popisu) a zapíše `popis.txt` (nástroj CI).
+/// Zostaví balík zo všetkých súborov v priečinku `koren` (okrem popisu a jeho podpisu) a zapíše `popis.txt` (nástroj CI).
 pub fn zbal_priecinok(
     koren: &Path,
     druh: &str,
@@ -179,7 +181,7 @@ pub fn zbal_priecinok(
     }
     let mut cesty = Vec::new();
     prejdi(koren, koren, &mut cesty)?;
-    cesty.retain(|c| c != POPIS);
+    cesty.retain(|c| c != POPIS && c != podpis_balika::SUBOR);
     cesty.sort();
     let mut b =
         Balik { druh: druh.into(), arch: arch.into(), verzia: verzia.into(), cas, subory: Vec::new() };
@@ -205,39 +207,80 @@ pub struct Stiahnuty {
     pub subory: Vec<Vec<u8>>,
 }
 
-/// Stiahne balík `druh`-`arch` vo verzii `nova` od zberača. `ziadaj` pošle správu (polia `zaklad` – identita
-/// krabičky – plus žiadosť) a vráti bajty odpovede. Každý súbor sa skladá po kusoch [`KUS_B`] a overí sa
-/// veľkosť aj odtlačok BLAKE3; čokoľvek nesedí → chyba (nič sa nepoužije). `priebeh` dostane (stiahnuté, spolu).
+/// Prečo sa balík od zberača neprijal (H505).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chyba {
+    /// Balík nemá podpis – vlastník ho ešte nepodpísal, alebo zberač podpisy nepozná.
+    BezPodpisu,
+    /// Podpis neplatí, alebo je podpísaný balík iný či starší. Opakovať sťahovanie nemá zmysel.
+    Odmietnuty(String),
+    /// Spojenie, poškodený prenos a podobne – neskôr sa skúsi znova.
+    Ina(String),
+}
+
+impl From<String> for Chyba {
+    fn from(e: String) -> Chyba {
+        Chyba::Ina(e)
+    }
+}
+
+impl std::fmt::Display for Chyba {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Chyba::BezPodpisu => f.write_str(podpis_balika::CHYBA_BEZ_PODPISU),
+            Chyba::Odmietnuty(e) | Chyba::Ina(e) => f.write_str(e),
+        }
+    }
+}
+
+/// Žiadosť o balík `druh` vo verzii `nova`: `ziadaj` pošle správu (polia `zaklad` – identita krabičky – plus žiadosť)
+/// a vráti bajty odpovede.
+pub struct Ziadost<'a> {
+    pub ziadaj: &'a mut dyn FnMut(crate::zber::Sprava) -> Result<Vec<u8>, String>,
+    pub zaklad: &'a crate::zber::Sprava,
+    pub druh: &'a str,
+    pub arch: &'a str,
+    pub nova: &'a str,
+    /// Verejné kľúče, ktorými musí byť popis podpísaný (program: [`crate::kanal::VEREJNY_KLUC`]).
+    pub kluce: &'a VerejneKluce<'a>,
+}
+
+/// Stiahne celý balík. Popis sa najprv overí podpisom, potom o ňom rozhodne `prijmi` (vek balíka) a až potom sa sťahujú
+/// súbory. Každý súbor sa skladá po kusoch [`KUS_B`] a overí sa veľkosť aj odtlačok BLAKE3; čokoľvek nesedí → chyba
+/// (nič sa nepoužije). `priebeh` dostane (stiahnuté, spolu).
 pub fn stiahni(
-    ziadaj: &mut dyn FnMut(crate::zber::Sprava) -> Result<Vec<u8>, String>,
-    zaklad: &crate::zber::Sprava,
-    druh: &str,
-    arch: &str,
-    nova: &str,
+    z: &mut Ziadost<'_>,
+    prijmi: &mut dyn FnMut(&Balik) -> Result<(), String>,
     priebeh: &mut dyn FnMut(u64, u64),
-) -> Result<Stiahnuty, String> {
-    let (b, popis) = stiahni_popis(ziadaj, zaklad, druh, arch, nova)?;
-    let subory = stiahni_subory(ziadaj, zaklad, &b, &b.subory, priebeh)?;
+) -> Result<Stiahnuty, Chyba> {
+    let (b, popis) = stiahni_popis(z)?;
+    prijmi(&b).map_err(Chyba::Odmietnuty)?;
+    let subory = stiahni_subory(z.ziadaj, z.zaklad, &b, &b.subory, priebeh)?;
     Ok(Stiahnuty { balik: b, popis, subory })
 }
 
-/// Len popis balíka `druh`-`arch` vo verzii `nova` (overený: druh, procesor, verzia) a jeho presný text.
+/// Len popis balíka a jeho presný text – **vždy s overeným podpisom vydavateľa** (H505), druhom, procesorom a verziou.
 /// H33: krabička najprv porovná popis s kartou a stiahne len súbory, ktoré potrebuje.
-pub fn stiahni_popis(
-    ziadaj: &mut dyn FnMut(crate::zber::Sprava) -> Result<Vec<u8>, String>,
-    zaklad: &crate::zber::Sprava,
-    druh: &str,
-    arch: &str,
-    nova: &str,
-) -> Result<(Balik, Vec<u8>), String> {
-    let popis = ziadaj(zaklad.clone().s("ziadost", "popis").s("druh", druh).s("nova", nova))?;
-    let text = std::str::from_utf8(&popis).map_err(|_| "popis nie je text")?;
-    let b = Balik::z_textu(text)?;
-    if b.druh != druh || b.arch != arch || b.verzia != nova {
-        return Err(format!("zberač poslal iný balík ({}-{} {})", b.druh, b.arch, b.verzia));
+pub fn stiahni_popis(z: &mut Ziadost<'_>) -> Result<(Balik, Vec<u8>), Chyba> {
+    let ziadost = |co: &str| z.zaklad.clone().s("ziadost", co).s("druh", z.druh).s("nova", z.nova);
+    let popis = (z.ziadaj)(ziadost("popis"))?;
+    let kus = ziadost("kus").s("subor", podpis_balika::SUBOR).s("od", "0").s("kolko", &KUS_B.to_string());
+    let podpis = (z.ziadaj)(kus).map_err(|e| {
+        // zberač podpis nemá, alebo (spred H505) pozná len súbory z popisu
+        if e.contains(NIE_JE_V_BALIKU) { Chyba::BezPodpisu } else { Chyba::Ina(e) }
+    })?;
+    let b = podpis_balika::over_popis(&popis, &podpis, z.kluce, z.druh, z.arch).map_err(Chyba::Odmietnuty)?;
+    if b.verzia != z.nova {
+        return Err(Chyba::Odmietnuty(format!(
+            "zberač poslal inú verziu ({}, čakal som {})",
+            b.verzia, z.nova
+        )));
     }
     Ok((b, popis))
 }
+
+/// Koniec odpovede zberača na kus súboru, ktorý v popise balíka nie je (od R264 rovnaký).
+pub const NIE_JE_V_BALIKU: &str = "nie je v balíku";
 
 /// Stiahne vybrané súbory `subory` balíka `b` (každý musí byť v popise) po kusoch [`KUS_B`]; overí veľkosť aj
 /// odtlačok BLAKE3. Vráti obsahy v poradí `subory`.
@@ -282,6 +325,61 @@ pub fn stiahni_subory(
 #[cfg(test)]
 mod skusky {
     use super::*;
+    use orchidea_kryptografia::dvojpodpis::{SKUSOBNE_KLUCE, SKUSOBNE_SEMENO, TajneKluce};
+
+    /// Podpis popisu verejným skúšobným kľúčom.
+    fn podpisane(popis: &str) -> Vec<u8> {
+        let t = TajneKluce::z_nahody(&SKUSOBNE_SEMENO);
+        t.podpis(podpis_balika::KONTEXT, popis.as_bytes(), &[0; 16]).unwrap().into_bytes()
+    }
+
+    /// H505: balík sa posúdi pred sťahovaním súborov – nepodpísaný ani starší nestiahne ani jeden kus.
+    #[test]
+    fn h505_odmietnuty_balik_nic_nestiahne() {
+        let d = b"KLIC";
+        let b = Balik {
+            druh: "klic".into(),
+            arch: "aarch64".into(),
+            verzia: "abc1234".into(),
+            cas: 9,
+            subory: vec![Subor { cesta: "init".into(), velkost: 4, odtlacok: odtlacok(d) }],
+        };
+        let popis = b.do_textu();
+        let podpis = podpisane(&popis);
+        let skus = |podpis: Option<&[u8]>, vek: &mut dyn FnMut(&Balik) -> Result<(), String>| {
+            let mut kusov = 0;
+            let r = stiahni(
+                &mut Ziadost {
+                    ziadaj: &mut |s| match (s.pole("ziadost"), s.pole("subor")) {
+                        (Some("popis"), _) => Ok(popis.clone().into_bytes()),
+                        (_, Some(podpis_balika::SUBOR)) => {
+                            podpis.map(<[u8]>::to_vec).ok_or("súbor popis.podpis nie je v balíku".into())
+                        }
+                        _ => {
+                            kusov += 1;
+                            Ok(d.to_vec())
+                        }
+                    },
+                    zaklad: &crate::zber::Sprava::nova(),
+                    druh: "klic",
+                    arch: "aarch64",
+                    nova: "abc1234",
+                    kluce: &SKUSOBNE_KLUCE,
+                },
+                vek,
+                &mut |_, _| {},
+            );
+            (r, kusov)
+        };
+        let (r, kusov) = skus(Some(&podpis), &mut |_| Ok(()));
+        assert_eq!((r.unwrap().subory, kusov), (vec![d.to_vec()], 1));
+        let (r, kusov) = skus(None, &mut |_| panic!("vek sa bez podpisu neposudzuje"));
+        assert_eq!((r.unwrap_err(), kusov), (Chyba::BezPodpisu, 0));
+        let (r, kusov) = skus(Some(&podpis[..100]), &mut |_| panic!("vek sa bez podpisu neposudzuje"));
+        assert!(matches!(r, Err(Chyba::Odmietnuty(_))) && kusov == 0);
+        let (r, kusov) = skus(Some(&podpis), &mut |b| podpis_balika::over_vek(b, 0, 10));
+        assert!(matches!(r, Err(Chyba::Odmietnuty(e)) if e.contains("staršia")) && kusov == 0);
+    }
 
     #[test]
     fn popis_tam_a_spat() {
@@ -343,6 +441,7 @@ mod skusky {
                 .collect(),
         };
         let popis = b.do_textu();
+        let podpis = std::cell::RefCell::new(Ok(podpisane(&popis)));
         let mut ziadosti = Vec::new();
         let pokaz = std::cell::Cell::new(false);
         let mut ziadaj = |s: crate::zber::Sprava| -> Result<Vec<u8>, String> {
@@ -350,6 +449,7 @@ mod skusky {
             assert_eq!(s.pole("nova"), Some("abc1234"));
             match s.pole("ziadost") {
                 Some("popis") => Ok(popis.clone().into_bytes()),
+                Some("kus") if s.pole("subor") == Some(podpis_balika::SUBOR) => podpis.borrow().clone(),
                 Some("kus") => {
                     assert_eq!(s.pole("druh"), Some("zavadzanie"), "kus z balíka podľa popisu");
                     let i = b.subory.iter().position(|x| Some(x.cesta.as_str()) == s.pole("subor")).unwrap();
@@ -363,9 +463,26 @@ mod skusky {
             }
         };
         let zaklad = crate::zber::Sprava::nova().s("arch", "aarch64");
-        let (p, text) = stiahni_popis(&mut ziadaj, &zaklad, "zavadzanie", "aarch64", "abc1234").unwrap();
+        let mut popis_druhu = |druh: &str| {
+            stiahni_popis(&mut Ziadost {
+                ziadaj: &mut ziadaj,
+                zaklad: &zaklad,
+                druh,
+                arch: "aarch64",
+                nova: "abc1234",
+                kluce: &SKUSOBNE_KLUCE,
+            })
+        };
+        let (p, text) = popis_druhu("zavadzanie").unwrap();
         assert_eq!((p.clone(), text), (b.clone(), popis.clone().into_bytes()));
-        assert!(stiahni_popis(&mut ziadaj, &zaklad, "klic", "aarch64", "abc1234").is_err(), "iný druh");
+        assert!(matches!(popis_druhu("klic"), Err(Chyba::Odmietnuty(_))), "iný druh");
+        // H505: bez podpisu, zlý podpis, výpadok spojenia
+        *podpis.borrow_mut() = Err("súbor popis.podpis nie je v balíku".into());
+        assert_eq!(popis_druhu("zavadzanie"), Err(Chyba::BezPodpisu));
+        *podpis.borrow_mut() = Ok(podpisane(&popis.replace("cas=9", "cas=8")));
+        assert!(matches!(popis_druhu("zavadzanie"), Err(Chyba::Odmietnuty(_))), "podpis iného balíka");
+        *podpis.borrow_mut() = Err("odpoveď: os error 104)".into());
+        assert!(matches!(popis_druhu("zavadzanie"), Err(Chyba::Ina(_))), "spojenie sa skúsi znova");
         let vyber = [p.subory[0].clone(), p.subory[1].clone()];
         let d = stiahni_subory(&mut ziadaj, &zaklad, &p, &vyber, &mut |_, _| {}).unwrap();
         assert_eq!(d, [b"JADRO".to_vec(), b"DTB".to_vec()]);
