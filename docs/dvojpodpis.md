@@ -55,9 +55,6 @@ Dva texty šestnástkovo malými číslicami: P-384 ako nekomprimovaný bod `04 
 Podpis nehovorí nič o veku: **ochranu pred starším podpísaným stavom si rieši každý projekt sám** (v kanáli krabičiek čas
 zostavenia a záznam najvyššieho prijatého času – `docs/kanal-pouzivatel.md`).
 
-Druhý projekt, ktorý podpis overuje na viacerých miestach, nech si zoberie aj pravidlá z časti *Domáce krabičky, server
-a PC* – podpis sám nerieši, čo robiť, keď chýba.
-
 ## Vzory
 
 - `kryptografia/tests/dvojpodpis/orchidea.json` – podpísal tento kód **verejným skúšobným kľúčom** (semeno sú bajty 0, 1, 2 …

@@ -43,6 +43,9 @@ const CERSTVY: std::time::Duration = std::time::Duration::from_secs(10);
 /// Cesta súboru → (čas zmeny, veľkosť, odtlačok obsahu).
 type Odtlacky = HashMap<PathBuf, (SystemTime, u64, [u8; 32])>;
 
+/// Odtlačok popisu s podpisom → výsledok overenia.
+type Podpisy = Vec<([u8; 32], Result<(), String>)>;
+
 /// Balík na výmenu zberača, jeho priečinok a dôvod, prečo podpis neplatí (`None` = platí; [`Ponuky::na_vymenu`]).
 type NaVymenu = (Balik, PathBuf, Option<String>);
 
@@ -53,7 +56,7 @@ pub struct Ponuky {
     /// **H505:** kľúče vydavateľa – v programe vždy `kanal::VEREJNY_KLUC`, v skúškach skúšobný pár.
     kluce: VerejneKluce<'static>,
     /// **H505:** posledné overené podpisy: odtlačok popisu a podpisu → výsledok (overuje sa raz, nie pri každej otázke).
-    podpisy: Mutex<Vec<([u8; 32], Result<(), String>)>>,
+    podpisy: Mutex<Podpisy>,
     /// Prepočítané odtlačky súborov: cesta → (čas zmeny, veľkosť, odtlačok obsahu). Pamätá sa odtlačok, nie
     /// výsledok porovnania – nový popis sa tak porovná s tým istým súborom správne (chyba E 28. 11.: kontrola
     /// medzi zápisom nového programu a nového popisu si zapamätala „nesedí“ a nový popis už nič nezmenil).

@@ -5,3 +5,5 @@
 *.jpg binary
 *.wav binary
 *.flac binary
+# H505: podpísané bajty – git v nich nesmie meniť konce riadkov
+sklenik/korene/tests/vzory/podpis-vydavatela/* -text

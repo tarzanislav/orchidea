@@ -53,7 +53,8 @@ set "CAS="
 for /f "usebackq delims=" %%d in (`powershell -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd-HHmmss"`) do set "CAS=%%d"
 if not defined CAS set "CAS=%RANDOM%%RANDOM%"
 set "PRAC=%VYD%\podpis-doma-%CAS%"
-mkdir "%PRAC%\baliky" || goto chyba
+mkdir "%PRAC%\baliky"
+if not exist "%PRAC%\baliky" goto chyba
 set "ZNACKY="
 call :priprav aktualizacia-klic sklenik.yml aktualizacia-klic-aarch64 aktualizacia-zavadzanie-aarch64
 if errorlevel 1 goto chyba
@@ -69,25 +70,25 @@ type "%PRAC%\zaznam.txt"
 if not "!STAV!"=="0" goto chyba
 
 rem --- 5. kontrola este pred nahratim: podpis musi sediet so subormi, ktore su naozaj vo vydani
-for %%v in (!ZNACKY!) do (
-  copy /y "%PRAC%\podpisy\%%v\*.podpis" "%PRAC%\vydania\%%v\" >nul || goto chyba
+set "ZLE="
+for %%v in (%ZNACKY%) do (
+  copy /y "%PRAC%\podpisy\%%v\*.podpis" "%PRAC%\vydania\%%v\" >nul
   "%ZBERAC%" --domace-over "%PRAC%\vydania\%%v" > "%PRAC%\kontrola-%%v.txt" 2>&1
   set "STAV=!ERRORLEVEL!"
   type "%PRAC%\kontrola-%%v.txt"
-  if not "!STAV!"=="0" goto nesedi
+  if not "!STAV!"=="0" set "ZLE=1"
 )
+if defined ZLE goto nesedi
 
 rem --- 6. nahratie podpisov a kontrola, ze na GitHube su tie iste
-for %%v in (!ZNACKY!) do (
-  call :cielvydania %%v
-  if not "!CIEL!"=="!SHA!" goto nesedi
-  for %%p in ("%PRAC%\podpisy\%%v\*.podpis") do (
-    echo  Nahrávam %%~nxp ...
-    gh release upload %%v "%%~fp" -R %REPO% --clobber || goto chyba
-    gh release download %%v -R %REPO% -p "%%~nxp" -D "%PRAC%\spat\%%v" || goto chyba
-    fc /b "%%~fp" "%PRAC%\spat\%%v\%%~nxp" >nul || goto chyba
-  )
+set "ZLE="
+for %%v in (%ZNACKY%) do (
+  call :nahraj %%v
+  if errorlevel 1 set "ZLE=1"
+  if errorlevel 2 set "ZLE=2"
 )
+if "%ZLE%"=="2" goto nesedi
+if defined ZLE goto chyba
 echo.
 echo  HOTOVO. Podpisy sú na GitHube. Server si novú verziu vezme sám do pár minút,
 echo  potom PC a krabičky. Napíš vláknu A: „podpísané“.
@@ -98,6 +99,24 @@ rem ----------------------------------------------------------------------------
 :cielvydania
 set "CIEL="
 for /f "usebackq delims=" %%t in (`gh release view %1 -R %REPO% --json targetCommitish --jq .targetCommitish 2^>nul`) do set "CIEL=%%t"
+exit /b 0
+
+rem :nahraj (znacka vydania) - 0 = nahrate a overene, 1 = chyba, 2 = vydanie sa medzitym zmenilo
+:nahraj
+call :cielvydania %1
+if not "!CIEL!"=="!SHA!" exit /b 2
+set "NAHRATE=0"
+for /f "delims=" %%p in ('dir /b /a-d "%PRAC%\podpisy\%1\*.podpis" 2^>nul') do (
+  echo  Nahrávam %%p ...
+  gh release upload %1 "%PRAC%\podpisy\%1\%%p" -R %REPO% --clobber
+  if errorlevel 1 exit /b 1
+  gh release download %1 -R %REPO% -p "%%p" -D "%PRAC%\spat\%1"
+  if errorlevel 1 exit /b 1
+  fc /b "%PRAC%\podpisy\%1\%%p" "%PRAC%\spat\%1\%%p" >nul
+  if errorlevel 1 exit /b 1
+  set /a NAHRATE+=1
+)
+if "!NAHRATE!"=="0" exit /b 1
 exit /b 0
 
 rem :priprav (znacka vydania) (postup CI) (balik) [druhy balik] - stiahne baliky z behu CI a subory vydania
@@ -120,12 +139,14 @@ if not "!BEHSHA!"=="!SHA!" (
   exit /b 1
 )
 echo  %1: sťahujem balíky z behu CI !BEH! ...
-gh run download !BEH! -R %REPO% -n %3 -D "%PRAC%\baliky" || exit /b 1
+gh run download !BEH! -R %REPO% -n %3 -D "%PRAC%\baliky"
+if errorlevel 1 exit /b 1
 if not "%~4"=="" (
   gh run download !BEH! -R %REPO% -n %4 -D "%PRAC%\baliky"
   if errorlevel 1 echo  POZOR: balík %4 v behu CI nie je.
 )
-gh release download %1 -R %REPO% -p "aktualizacia-*.tar.gz" -D "%PRAC%\vydania\%1" || exit /b 1
+gh release download %1 -R %REPO% -p "aktualizacia-*.tar.gz" -D "%PRAC%\vydania\%1"
+if errorlevel 1 exit /b 1
 set "ZNACKY=!ZNACKY! %1"
 exit /b 0
 
