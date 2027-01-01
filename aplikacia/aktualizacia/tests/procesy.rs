@@ -184,6 +184,8 @@ mod procesy {
             self.0.join("Program s medzerou").join(PROGRAM)
         }
 
+        /// Program žije ďalej sám, ako po dvojkliku.
+        #[allow(clippy::zombie_processes)]
         fn otvor(&self) {
             let mut c = Command::new(self.exe());
             c.env(DOM, &self.0).stdin(Stdio::null()).spawn().unwrap();
