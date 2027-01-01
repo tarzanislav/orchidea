@@ -1,16 +1,22 @@
 $ErrorActionPreference='Stop'
-$r='C:\rpi test'; mkdir "$r" -Force | Out-Null; Copy-Item OBRAZKY-Z-KARTY.bat $r
-function Spust { $v = ("`r`n" | cmd /c "`"$r\OBRAZKY-Z-KARTY.bat`"") -join "`n"; Write-Host "-----`n$v"; $v }
+$r='C:\rpi test'; mkdir $r -Force | Out-Null; Copy-Item OPRAV-KARTU.bat $r
+$env:APPDATA='C:\app data'; $z="$env:APPDATA\ORCHIDEA\ZALOHA-KARIET"
+function Spust { $v = ("`r`n" | cmd /c "`"$r\OPRAV-KARTU.bat`"") -join "`n"; Write-Host "-----`n$v"; $v }
 function Over($p,$t){ if(-not $p){ throw "CHYBA: $t" } else { Write-Host "ok  $t" } }
-Over ((Spust) -match 'som nenasiel') 'bez karty'
-$a='C:\a'; mkdir "$a\ORCHIDEA\NASTAVENIA","$a\ORCHIDEA\PAMAT\PLAGATY\0","$a\ORCHIDEA\PAMAT\PLAGATY\f","$a\ORCHIDEA\PAMAT\POZADIA","$a\ORCHIDEA\PAMAT\S3" -Force | Out-Null
-Set-Content "$a\ORCHIDEA\PAMAT\PLAGATY\0\aa.jpg" x; Set-Content "$a\ORCHIDEA\PAMAT\PLAGATY\f\bb.png" x; Set-Content "$a\ORCHIDEA\PAMAT\PLAGATY\STAV.TXT" x; Set-Content "$a\ORCHIDEA\PAMAT\POZADIA\p.jpg" p
-function Stav { Get-ChildItem $a -Recurse | % { "$($_.FullName) | $($_.LastWriteTime.Ticks) | $($_.Attributes) | $(if(-not $_.PSIsContainer){(Get-FileHash $_.FullName).Hash})" } }
-Start-Sleep 3; $pred=Stav
-subst K: $a; $v=Spust
-Over ($v -match 'HOTOVO' -and $v -match 'plagatov na karte:\s+2,\s+v pocitaci spolu 2' -and $v -match 'obrazkov na karte:\s+1,') 'ulozene do pocitaca'
-$po=Stav; $d=Compare-Object $pred $po; $d | % { Write-Host "ROZDIEL $($_.SideIndicator) $($_.InputObject)" }
-Over (-not $d) 'karta bez zmeny'
-Over (Test-Path "$r\OBRAZKY-KRABICIEK\PLAGATY\0\aa.jpg") 'v sklade'
-Over ((Spust) -match 'HOTOVO') 'druhykrat'
+Over ((Spust) -match 'Nenasiel som kartu') 'bez karty'
+$k='C:\k'; mkdir $k | Out-Null; Set-Content "$k\sklenik-obraz.txt" x; Set-Content "$k\kernel8.img" x
+$prazdny="# zberac=abc`r`nzberac=`r`nmeno=`r`n" + ("#" * 4000); [IO.File]::WriteAllText("$k\sklenik.txt",$prazdny)
+subst M: $k
+Over ((Spust) -match 'nenasiel, nic som nemenil') 'bez zalohy'
+$a="$z\karta-6B0C6D24\2027-01-01_23-13-19\1-oddiel"; $b="$z\karta-11112222\2027-01-01_23-16-00\1-oddiel"; $c="$z\ina-33334444\2026-12-01_10-00-00\1-oddiel"
+mkdir $a,$b,$c | Out-Null
+[IO.File]::WriteAllText("$a\SKLENIK.TXT","# nastavenie`nmeno=skuska`nzberac=0123abcd`n"); [IO.File]::WriteAllText("$a\POLOHA.TXT","p")
+[IO.File]::WriteAllText("$b\SKLENIK.TXT",$prazdny); [IO.File]::WriteAllText("$c\SKLENIK.TXT","zberac=ffff`n")
+Set-Content "$z\NEDOKONCENA.TXT" "priecinok=$b"
+(Get-Item "$k\sklenik.txt").IsReadOnly=$true
+Over ((Spust) -match 'HOTOVO. Karta ma') 'doplnene'
+Over ((Get-FileHash "$k\sklenik.txt").Hash -eq (Get-FileHash "$a\SKLENIK.TXT").Hash) 'spravna zaloha'
+Over ((Test-Path "$k\POLOHA.TXT") -and -not (Test-Path "$k\API-TOKENY.TXT")) 'len co v zalohe je'
+Over (-not (Test-Path "$z\NEDOKONCENA.TXT")) 'nedokoncena prec'
+Over ((Spust) -match 'uz nastavenia ma') 'druhykrat nic'
 Write-Host 'VSETKO V PORIADKU'
