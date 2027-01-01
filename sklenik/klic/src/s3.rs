@@ -6738,6 +6738,13 @@ fn plagat_tmdb(t: &str) -> Option<String> {
     platny.then(|| format!("{OBRAZKY_TMDB}/{subor}"))
 }
 
+/// **H514:** adresa obrázka servera, ktorej podpis (`exp=`, sekundy UNIX) už neplatí alebo o chvíľu prestane → adresa
+/// bez podpisu (obrázok príde s prístupovým tokenom, H460); inak `None`. Bez času zo siete sa nič nemení.
+fn bez_vyprsaneho_podpisu(odkaz: &str, teraz: Option<u64>) -> Option<String> {
+    let exp: u64 = odkaz.split_once('?')?.1.split('&').find_map(|p| p.strip_prefix("exp="))?.parse().ok()?;
+    (exp <= teraz?.saturating_add(30)).then(|| lyra_s3::tituly::bez_podpisu(odkaz)).flatten()
+}
+
 /// Adresa plagátu TMDB pre šírku karty v pixeloch – najmenšia veľkosť servera, ktorá stačí (A 7475778111:
 /// `w154`, `w342`; väčšia karta `w500`). Odkaz iný ako z [`plagat_tmdb`] → `None`.
 fn adresa_tmdb(odkaz: &str, sirka: usize) -> Option<String> {
@@ -7443,7 +7450,26 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let len_originaly = self.originaly_obrazkov;
         // H93: šírky, ktoré server berie (z karty, inak overené na prvom obrázku)
         let sirky = self.priprav_sirky(&ziadosti, mierka);
+        // H514 (01 ODROID C4 2. 1. 2027 0:09): rady Domova uložené pred týždňom – podpis adries vypršal a token tiež,
+        // 18 plagátov sa pýtalo nadarmo; adresa po platnosti ide bez podpisu, s čerstvým prístupovým tokenom
+        let teraz = crate::pozrete::cas_siete();
+        let ziadosti: Vec<orchidea_tv::s3::ZiadostObrazka> = ziadosti
+            .into_iter()
+            .map(|mut z| {
+                for o in std::iter::once(&mut z.odkaz).chain(z.zalohy.iter_mut()) {
+                    if let Some(nova) = bez_vyprsaneho_podpisu(o, teraz) {
+                        *o = nova;
+                    }
+                }
+                z
+            })
+            .collect();
+        let s_tokenom = ziadosti.iter().any(|z| !z.odkaz.contains("sig=") && !z.odkaz.contains("://"));
         let Some(k) = self.klient() else { return Vec::new() };
+        if s_tokenom {
+            // neúspech ohlási najbližšia požiadavka vlákna; riadok o obnove dá slučka (`zaznam_tokenu`)
+            let _ = k.obnov_ak_treba();
+        }
         crate::s3_strazca::obnov_token_obrazkov(k); // H460: obrázky bez podpisu – token pre službu plagátov
         // H171 („jeden plagát sa nenačítal“ 9. 12. – denník bez chyby plagátu): obrázok bez platnej adresy sa nežiada
         // – počet do denníka (adresa nikdy)
@@ -23694,6 +23720,29 @@ mod skusky {
             crate::s3_pamat::PamatKniznicS3::default(),
         );
         (v, log, zaznam)
+    }
+
+    /// **H514:** podpis adresy, ktorému vypršala platnosť, sa nepoužije; platný, bez času a cudzí ostane.
+    #[test]
+    fn h514_vyprsany_podpis_obrazka() {
+        let a = "/api/v1/images/p1/poster?uid=u1&exp=1000&sig=abc";
+        assert_eq!(bez_vyprsaneho_podpisu(a, Some(2000)).as_deref(), Some("/api/v1/images/p1/poster"));
+        assert_eq!(
+            bez_vyprsaneho_podpisu(a, Some(980)).as_deref(),
+            Some("/api/v1/images/p1/poster"),
+            "o chvíľu"
+        );
+        assert_eq!(bez_vyprsaneho_podpisu(a, Some(500)), None);
+        assert_eq!(bez_vyprsaneho_podpisu(a, None), None, "čas nie je");
+        assert_eq!(
+            bez_vyprsaneho_podpisu("/api/v1/images/p1/poster?sig=abc", Some(2000)),
+            None,
+            "bez platnosti"
+        );
+        assert_eq!(bez_vyprsaneho_podpisu("http://iny/a?exp=1&sig=x", Some(2000)), None, "iný server");
+        // kľúč pamäte plagátu je ten istý
+        let z = |o: &str| crate::plagaty::kluc_adresy(&format!("http://s{o}"));
+        assert_eq!(z(a), z("/api/v1/images/p1/poster"));
     }
 
     fn ziadost_147(id: &str, sirka: u32) -> orchidea_tv::s3::ZiadostObrazka {
