@@ -8,8 +8,7 @@ set "ODKIAL="
 for %%D in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do call :SKUS %%D:
 if not defined KARTA goto NIEJE
 if defined DRUHA goto DVE
-findstr /R /B /I "zberac=[0-9a-f]" "%KARTA%\sklenik.txt" >nul 2>nul
-if not errorlevel 1 goto UZMA
+if not exist "%ZAL%\NEDOKONCENA.TXT" goto NETREBA
 if exist "%ZAL%\karta-6B0C6D24\" for /d %%Z in ("%ZAL%\karta-6B0C6D24\*") do call :ZALOHA "%%~fZ"
 if not defined ODKIAL goto BEZZALOHY
 
@@ -29,9 +28,9 @@ echo  HOTOVO. Karta ma svoje nastavenia, je v poriadku.
 echo  Teraz spusti OBRAZKY-NA-KARTU.bat.
 goto KONIEC
 
-:UZMA
+:NETREBA
 echo.
-echo  Karta %KARTA% uz nastavenia ma, nic som nemenil.
+echo  Karta %KARTA% nema nedokonceny zapis, nic som nemenil.
 goto KONIEC
 :NIEJE
 echo.
