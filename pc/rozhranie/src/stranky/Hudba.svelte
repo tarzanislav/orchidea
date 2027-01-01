@@ -1,6 +1,7 @@
 <script lang="ts">
   import AlbumKarta from '../komponenty/AlbumKarta.svelte'
   import Ikona from '../komponenty/Ikona.svelte'
+  import AlbumHlavicka from '../komponenty/lyra/AlbumHlavicka.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
   import Skladby from '../komponenty/Skladby.svelte'
   import Vyber from '../komponenty/Vyber.svelte'
@@ -27,10 +28,8 @@
 {:else if a}
   <div class="stranka">
     <button class="tl spat" onclick={() => (app.album = null)}><Ikona meno="vlavo" v={18} />{S.spat}</button>
-    <div class="album"><div class="obal"><Obraz scena={a.scena} paleta={a.paleta} /></div>
-      <div class="info"><h1>{a.nazov}</h1><p class="autor"><button onclick={() => otvorInterpreta(a.autor)}>{a.autor}</button></p><p class="tlmene">{a.rok} · {a.zaner} · {pocetSkladieb(jeho.length)}, {trvanie(minut(jeho))} · {a.kvalita}</p>
-        <div class="tl-rad"><button class="tl hlavne velke" onclick={() => hrajAlbum(a)}><Ikona meno="hrat" />{S.prehrat}</button><button class="tl velke" onclick={() => zarad(jeho.map((x) => x.id))}><Ikona meno="zoznam" />Zaradiť na koniec</button>
-          <button class="tl ikona velke" aria-pressed={obl} onclick={() => prepniOblubenu('oblubeneAlbumy', a.id)} aria-label="Obľúbené" title={obl ? 'Odobrať z obľúbených' : 'Pridať k obľúbeným'}><Ikona meno={obl ? 'plna' : 'hviezda'} /></button><button class="tl ikona velke" data-ponuka onclick={(e) => ponukaAlbumu(e, a)} aria-haspopup="menu" aria-label="Možnosti albumu" title="Možnosti"><Ikona meno="viac" /></button></div></div></div>
+    {#snippet obal()}<Obraz scena={a.scena} paleta={a.paleta} />{/snippet}
+    <AlbumHlavicka nazov={a.nazov} autor={a.autor} otvorAutora={() => otvorInterpreta(a.autor)} udaj={`${a.rok} · ${a.zaner} · ${pocetSkladieb(jeho.length)}, ${trvanie(minut(jeho))} · ${a.kvalita}`} {obal} hraj={() => hrajAlbum(a)} zarad={() => zarad(jeho.map((x) => x.id))} oblubeny={obl} oblub={() => prepniOblubenu('oblubeneAlbumy', a.id)} ponuka={(e) => ponukaAlbumu(e, a)} />
     <Skladby z={jeho} album={false} autor={false} />
     {#if ine.length}<section><h2>Ďalšie albumy: {a.autor}</h2><div class="mriezka">{#each ine as x (x.id)}<AlbumKarta a={x} rok />{/each}</div></section>{/if}
   </div>
@@ -45,7 +44,6 @@
 
 <style>
   .mriezka { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 26px 20px; } .spat { margin-bottom: 18px; }
-  .album { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 30px; align-items: end; margin-bottom: 26px; } .obal { position: relative; aspect-ratio: 1; border-radius: 18px; overflow: hidden; box-shadow: var(--tien); }
-  .info h1 { font-size: clamp(28px, 3.2vw, 44px); font-weight: 850; text-wrap: balance; } .autor { margin: 6px 0 4px; font: 700 18px var(--pismo-titul); } .autor button:hover { text-decoration: underline; } .tl-rad { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; } section { margin-top: 34px; } h2 { margin-bottom: 12px; }
-  @media (max-width: 760px) { .album { grid-template-columns: minmax(0, 1fr); } .album .obal { max-width: 220px; } .mriezka { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); } }
+  section { margin-top: 34px; } h2 { margin-bottom: 12px; }
+  @media (max-width: 760px) { .mriezka { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); } }
 </style>

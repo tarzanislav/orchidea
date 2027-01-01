@@ -2,7 +2,7 @@
   import PrazdneMiesto from '../komponenty/PrazdneMiesto.svelte'
   import MojeTv from '../komponenty/program/MojeTv.svelte'
   import type { StanicaTv } from '../komponenty/program/tv'
-  import type { DruhVod } from './most'
+  import type { DruhVod, VodTitul } from './most'
   import { moje } from './mojeUdaje.svelte'
   import { otvorStanicu } from './otvorStanicu'
   import { vyber } from './stanice.svelte'
@@ -43,7 +43,7 @@
 {#snippet stav()}{#if chyba}<p class="zle">{chyba} <button class="odkaz" onclick={() => { for (const x of casti) void x.t.obnov(true) }}>Skúsiť znova</button></p>{:else}<p class="bezi">Načítavam {obl ? 'obľúbené' : 'históriu'} …</p>{/if}{/snippet}
 
 <div use:strana.pripoj>
-  {#if app.titul}{#key app.titul.kluc}<Titul zaklad={app.titul} spat={strana.spat} />{/key}
+  {#if app.titul}{#key app.titul.kluc}<Titul zaklad={app.titul as VodTitul} spat={strana.spat} />{/key}
   {:else}<MojeTv nadpis={obl ? 'Obľúbené' : 'História'} vymazat={obl ? undefined : () => void m.vymaz().then(() => oznam('História je vymazaná'), (e: Error) => oznam(e.message))} nadpisStanic={obl ? 'Môj program' : 'Stanice'} {stanice} zostavit={obl ? () => chod('mojprogram') : undefined}
     {bezi} vidno={m.vidno} otvor={otvorStanicu} tituly={casti.map(({ id, nadpis, t }) => ({ id, nadpis, pocet: t.celkom ?? 0, vidno: (od: number, po: number) => { vidiet[id] = [od, po]; t.vidno(od, po) } }))} {titul} stav={chyba || caka ? stav : undefined} {prazdne} />{/if}
 </div>

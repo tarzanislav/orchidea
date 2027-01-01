@@ -5,9 +5,9 @@ import { vyber } from './stanice.svelte'
 import { app, obnov, oznam } from './stav.svelte'
 import { ziva } from './zivaUdaje.svelte'
 /* Čo sa prehráva. Stav posiela motor po každej zmene; medzi správami si stránka polohu dopočíta sama a motora sa nepýta. */
-type Druh = 'tv' | 'video'
+type Druh = 'tv' | 'video' | 'hudba'
 export interface Predosle { co: CoPrehrat; nazov: string }
-const druhDiela = (co: CoPrehrat): Druh => (co.druh === 'stanica' || co.druh === 'relacia' ? 'tv' : 'video')
+const druhDiela = (co: CoPrehrat): Druh => (co.druh === 'stanica' || co.druh === 'relacia' ? 'tv' : co.druh === 'skladba' || co.druh === 'radio' ? 'hudba' : 'video')
 const jeStrih = (co: CoPrehrat | null | undefined) => co?.druh === 'subor' && !!co.strih
 const tie = (a: CoPrehrat | null | undefined, b: CoPrehrat | null | undefined) => JSON.stringify(a) === JSON.stringify(b)
 /** Kliky a ťahanie prichádzajú rýchlejšie, ako ich má zmysel posielať: pošle sa posledný. */
@@ -28,8 +28,10 @@ class Hra {
   obraz = $state(false)
   stanica = $derived(this.s?.co?.druh === 'stanica' ? this.s.co.kluc : this.s?.co?.druh === 'relacia' ? this.s.co.stanica : null)
   posledne = $state.raw<Partial<Record<Druh, Predosle>>>({})
-  /** druhá vec, na ktorú sa dá vrátiť: zo stanice na film a naopak */
-  druha = $derived(this.druh === 'tv' ? this.posledne.video : this.posledne.tv)
+  /** čo hralo pred tým, čo hrá teraz */
+  #predtym = $state<'tv' | 'video'>('video')
+  /** druhá vec, na ktorú sa dá vrátiť: zo stanice na film a naopak, z hudby na to, čo hralo pred ňou */
+  druha = $derived(this.druh === 'tv' ? this.posledne.video : this.druh === 'video' ? this.posledne.tv : this.posledne[this.#predtym])
   /** mení sa, keď sa prehrávanie zavrelo alebo zmenilo; vtedy majú zoznamy iné rozpozerané */
   zmena = $state(0)
   #kedy = $state(0)
@@ -43,8 +45,12 @@ class Hra {
   poslucha = new Set<(s: StavPrehravaca) => void>()
   prijmi(s: StavPrehravaca) {
     const bol = this.s
+    if (s.co && !tie(bol?.co, s.co)) this.#zapamataj(bol, s.co)
     if (!tie(bol?.co, s.co)) { this.obraz = false; this.ostat = false; this.udaje = null }
-    if (s.stav === 'hra' || s.stav === 'pozastavene') this.obraz = true
+    /* Hudba obraz nemá, na jeho mieste je obal. */
+    const hudba = !!s.co && druhDiela(s.co) === 'hudba'
+    if (hudba) this.obraz = false
+    else if (s.stav === 'hra' || s.stav === 'pozastavene') this.obraz = true
     else if (s.stav !== 'nacitava') this.obraz = false
     // kým sa posun ešte neposlal, platí miesto, ktoré človek práve vybral
     this.s = this.#ciel === null ? s : { ...s, poloha_ms: this.#ciel }
@@ -54,11 +60,14 @@ class Hra {
     if (jeStrih(s.co) || (s.stav === 'nic' && jeStrih(bol?.co))) return
     if (s.stav === 'nic' && bol?.co) this.#zavrete()
     if (s.stav === 'skoncene' && bol?.stav !== 'skoncene') this.#skoncilo(s)
-    if (!tie(bol?.co, s.co) && s.co) this.zmena++
+    /* Ďalšia skladba nemení, čo je rozpozerané. */
+    if (!tie(bol?.co, s.co) && s.co && !(hudba && bol?.co && druhDiela(bol.co) === 'hudba')) this.zmena++
   }
   #zavrete() { app.velky = false; this.bocne = ''; this.zmena++; void obnov() }
   /** Koniec diela: ďalší diel ponúkne karta, vysielanie nadviaže, inak sa prehrávač zavrie. */
   #skoncilo(s: StavPrehravaca) {
+    /* Po skladbe pokračuje rad v programe; keď sa skončí, prehrávač sa zavrie. */
+    if (s.co && druhDiela(s.co) === 'hudba') return void (s.dalsi || this.zavri())
     this.zmena++
     if (this.#nadviaz(s)) return
     if (s.dalsi && !s.vypnut_o?.po_dieli) {
@@ -86,13 +95,18 @@ class Hra {
 
   /* ---- príkazy ---- */
   posli(urob: string, v: Record<string, unknown> = {}) { void prikaz('prehravac', { urob, ...v }).catch((e: Error) => oznam(e.message)) }
+  #pustene = { co: '', kedy: -1e9 }
   /** názov, ktorý stránka pozná skôr než motor */
   nazov = $state('')
   /** `panel` = zoznam v prehrávači ostane otvorený */
   pust(co: CoPrehrat, z: { nazov?: string; velky?: boolean; od_ms?: number; od_relacie_ms?: number; panel?: boolean } = {}) {
     const { velky = true, panel = false, nazov = '', ...odkial } = z, bolo = this.s
+    /* Druhé kliknutie na to isté server neobťažuje. */
+    const toto = JSON.stringify([co, odkial]), dvakrat = toto === this.#pustene.co && teraz() - this.#pustene.kedy < 1000
+    this.#pustene = { co: toto, kedy: teraz() }
+    if (dvakrat) return void (app.velky = velky)
     this.nazov = nazov
-    if (bolo?.co && !jeStrih(bolo.co) && druhDiela(bolo.co) !== druhDiela(co)) this.posledne = { ...this.posledne, [druhDiela(bolo.co)]: { co: bolo.co, nazov: this.#meno(bolo) } }
+    this.#zapamataj(bolo, co)
     clearTimeout(this.#neskor)
     this.#ciel = null
     if (!panel) this.bocne = ''
@@ -100,6 +114,12 @@ class Hra {
     const kluc = 'stanica' in co ? co.stanica : co.druh === 'stanica' ? co.kluc : null
     if (kluc && ziva.vyb !== kluc) ziva.vyber(kluc)
     this.posli('prehrat', { co, ...odkial })
+  }
+  /** Film alebo stanica, ktorú vystriedalo niečo iné; dá sa na ňu vrátiť. */
+  #zapamataj(bolo: StavPrehravaca | null, co: CoPrehrat) {
+    if (!bolo?.co || jeStrih(bolo.co)) return
+    const d = druhDiela(bolo.co)
+    if (d !== 'hudba' && d !== druhDiela(co)) { this.#predtym = d; this.posledne = { ...this.posledne, [d]: { co: bolo.co, nazov: this.#meno(bolo) } } }
   }
   #meno(s: StavPrehravaca) { return (s.co?.druh === 'relacia' && s.podnazov) || s.nazov }
   prepni = () => this.posli(this.s?.stav === 'hra' || this.s?.stav === 'nacitava' ? 'pozastavit' : 'pokracovat')
@@ -183,7 +203,7 @@ class Hra {
   /** človek chce dopozerať titulky */
   ostat = $state(false)
   odpocet = $state(ODPOCET)
-  #naKonci = $derived(!!this.s?.dalsi && app.velky && (this.s.stav === 'skoncene' || (!this.ostat && !!this.s.zaver && this.poloha >= this.s.zaver.od_ms)))
+  #naKonci = $derived(this.druh === 'video' && !!this.s?.dalsi && app.velky && (this.s.stav === 'skoncene' || (!this.ostat && !!this.s.zaver && this.poloha >= this.s.zaver.od_ms)))
   dalsiDiel = $derived(this.#naKonci)
   sam = $derived(!!app.stav?.dalsi_sam && !this.s?.vypnut_o?.po_dieli)
 

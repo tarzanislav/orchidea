@@ -1,7 +1,7 @@
 <script module lang="ts">
-  export type KtoryFilter = 'druh' | 'zaner' | 'krajina' | 'zvuk' | 'titulky' | 'jazyk'
+  export type KtoryFilter = 'druh' | 'zaner' | 'kvalita' | 'krajina' | 'zvuk' | 'titulky' | 'jazyk'
   export type HodnotyFiltrov = Record<KtoryFilter, string[]>
-  export const ZIADNE = (): HodnotyFiltrov => ({ druh: [], zaner: [], krajina: [], zvuk: [], titulky: [], jazyk: [] })
+  export const ZIADNE = (): HodnotyFiltrov => ({ druh: [], zaner: [], kvalita: [], krajina: [], zvuk: [], titulky: [], jazyk: [] })
 </script>
 
 <script lang="ts">
@@ -9,11 +9,11 @@
   import Vyber, { type Moznost } from '../Vyber.svelte'
   /** Pás filtrov nad knižnicou: v jednom filtri platí „alebo“, medzi filtrami „a zároveň“. Výber sa dá uložiť pod menom. */
   let { f, moznosti, zmen, ulozene, uloz, pocet }: {
-    f: HodnotyFiltrov; moznosti: Record<KtoryFilter, (string | Moznost)[]>; zmen: (f: HodnotyFiltrov) => void
+    f: HodnotyFiltrov; /** filter bez možností sa neukáže */ moznosti: Partial<Record<KtoryFilter, (string | Moznost)[]>>; zmen: (f: HodnotyFiltrov) => void
     /** Moje filtre */ ulozene: [string, Partial<HodnotyFiltrov>][]; uloz: (meno: string, f: HodnotyFiltrov) => void
     /** náhodný výber: koľko návrhov, a dá sa vybrať aj druh */ pocet?: { n: number; zmen: (n: number) => void }
   } = $props()
-  const NAZVY: [KtoryFilter, string][] = [['zaner', 'Žáner'], ['krajina', 'Krajina pôvodu'], ['zvuk', 'Jazyk zvuku'], ['titulky', 'Jazyk titulkov'], ['jazyk', 'Jazyk originálu']]
+  const NAZVY: [KtoryFilter, string][] = [['zaner', 'Žáner'], ['kvalita', 'Kvalita'], ['krajina', 'Krajina pôvodu'], ['zvuk', 'Jazyk zvuku'], ['titulky', 'Jazyk titulkov'], ['jazyk', 'Jazyk originálu']]
   let vybrane = $state(''), meno = $state<string | null>(null)
   const zvolene = $derived(Object.values(f).some((x) => x.length))
   /* Vyčistenie zvonka (Zobraziť všetko) zruší aj vybrané Moje filtre. */
@@ -25,8 +25,8 @@
 </script>
 
 <div class="filtre">
-  {#if pocet}<Vyber nazov="Druh" viac moznosti={moznosti.druh} vybrane={f.druh} zmen={jeden('druh')} />{/if}
-  {#each NAZVY as [k, n] (k)}{#if moznosti[k].length > 1}<Vyber nazov={n} viac moznosti={moznosti[k]} vybrane={f[k]} zmen={jeden(k)} />{/if}{/each}
+  {#if pocet}<Vyber nazov="Druh" viac moznosti={moznosti.druh ?? []} vybrane={f.druh} zmen={jeden('druh')} />{/if}
+  {#each NAZVY as [k, n] (k)}{#if (moznosti[k]?.length ?? 0) > 1 || f[k].length}<Vyber nazov={n} viac moznosti={moznosti[k] ?? f[k]} vybrane={f[k]} zmen={jeden(k)} />{/if}{/each}
   {#if zvolene}<button class="tl tiche" onclick={() => zmen(ZIADNE())}><Ikona meno="x" v={16} />Vymazať filtre</button>{/if}
   <span class="volno"></span>
   {#if pocet}<div class="krok" role="group" aria-label="Počet návrhov"><button onclick={() => pocet.zmen(Math.max(1, pocet.n - 1))} aria-label="Menej">−</button><output class="cisla">{pocet.n} návrhov</output><button onclick={() => pocet.zmen(Math.min(20, pocet.n + 1))} aria-label="Viac">+</button></div>{/if}

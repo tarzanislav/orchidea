@@ -11,7 +11,9 @@
   import { trvanie } from '../lib/slovnik'
   import { ODPOCET, hra } from './hra.svelte'
   import { karty } from './kostra.svelte'
-  import { prikaz, type VodDetail, type VodDiel } from './most'
+  import { prikaz, type KnDetail, type KnSeria, type VodDetail, type VodDiel } from './most'
+  import { obrazky } from './kn.svelte'
+  import PrehravanieHudby from './PrehravanieHudby.svelte'
   import { obraz } from './obraz.svelte'
   import { okno } from './okno.svelte'
   import { prehravacProgramu } from './prehravac.svelte'
@@ -71,16 +73,31 @@
     return () => clearTimeout(c)
   })
 
-  /* Diely série, z ktorej sa pozerá. */
-  const serial = $derived(s?.co?.druh === 'diel' ? s.co.kluc.replace(/^d(\d+)\..*$/, 's$1') : null), dielKluc = $derived(s?.co?.druh === 'diel' ? s.co.kluc : '')
-  let serie = $state.raw<{ serial: string; z: { cislo: number; diely: VodDiel[] }[] } | null>(null)
-  const seria = $derived(serie?.serial === serial ? serie?.z.find((x) => x.diely.some((d) => d.kluc === dielKluc)) : undefined)
+  /* Diely série, z ktorej sa pozerá; z IPTV alebo z Kinovny. */
+  type Diely = { cislo: number; diely: (VodDiel & { dostupny?: boolean })[] }
+  const knDiel = $derived(s?.co?.druh === 'kn_diel'), serialovy = $derived(s?.co?.druh === 'diel' || s?.co?.druh === 'kn_diel')
+  const dielKluc = $derived(s?.co && serialovy && 'kluc' in s.co ? String(s.co.kluc) : ''), serial = $derived(dielKluc ? 's' + dielKluc.slice(1).split('.')[0] : null)
+  let serie = $state.raw<{ serial: string; kn: boolean; z: Diely[] } | null>(null)
+  const seria = $derived(serie?.serial === serial && serie?.kn === knDiel ? serie?.z.find((x) => x.diely.some((d) => d.kluc === dielKluc)) : undefined)
+  async function nacitajDiely(serial: string, kn: boolean) {
+    if (!kn) { const o = await prikaz<VodDetail>('vod_detail', { kluc: serial, znova: false }); if (!o.nacitava) serie = { serial, kn, z: o.serie }; return }
+    const o = await prikaz<KnDetail>('kn_detail', { kluc: serial, znova: false })
+    if (o.nacitava) return
+    if (!o.serie.some((x) => x.diely.some((d) => d.kluc === dielKluc))) {
+      // séria, ktorú hrá motor, ešte nie je načítaná; jej číslo je v názve dielu
+      const c = +(/^(\d+)\. séria/.exec(s?.podnazov ?? '')?.[1] ?? 0), x = o.serie.find((y) => y.cislo === c)
+      const q = x && !x.nacitane ? await prikaz<{ nacitava: boolean; serie: KnSeria[] }>('kn_seria', { kluc: x.kluc, znova: false }) : null
+      if (!q || q.nacitava) return
+      serie = { serial, kn, z: q.serie }
+    } else serie = { serial, kn, z: o.serie }
+  }
   $effect(() => {
-    if (lista || hra.bocne !== 'zoznam' || !serial || serie?.serial === serial) return
-    void app.stahovanie
-    prikaz<VodDetail>('vod_detail', { kluc: serial, znova: false }).then((o) => { if (!o.nacitava) serie = { serial, z: o.serie } }, () => {})
+    const [k, kn] = [serial, knDiel]
+    if (lista || hra.bocne !== 'zoznam' || !k || untrack(() => seria)) return
+    void [app.stahovanie, dielKluc]
+    untrack(() => void nacitajDiely(k, kn).catch(() => {}))
   })
-  $effect(() => { const k = seria?.diely.filter((d) => d.obrazok).map((d) => d.kluc); if (k?.length) untrack(() => void plagaty(k)) })
+  $effect(() => { const k = seria?.diely.filter((d) => d.obrazok).map((d) => d.kluc), kn = knDiel; if (k?.length) untrack(() => { if (kn) obrazky.ukaz({ siroky: k }); else void plagaty(k) }) })
   $effect(() => {
     if (lista || hra.bocne !== 'udaje') return
     const c = setInterval(() => void hra.nacitajUdaje(), 2000)
@@ -101,13 +118,14 @@
 
 {#snippet panel(b: Bocne)}
   {#if b === 'zoznam' && hra.druh === 'tv'}<StanicePanel stanice={vyber.stanice.map((x) => p.mapa.podla.get(x.kluc)!)} je={hra.stanica ?? undefined} prave={(x) => ziva.prave(x.id)} vidno={(id) => { if (id.join() !== vidno.join()) vidno = id }} vyber={(x) => hra.pust({ druh: 'stanica', kluc: x.id }, { panel: true })} />
-  {:else if b === 'zoznam' && seria}<DielyPanel diely={seria.diely.map((d) => ({ id: d.kluc, cislo: d.cislo, nazov: d.nazov ?? 'diel', udaj: [d.dlzka_s ? trvanie(Math.max(1, Math.round(d.dlzka_s / 60))) : '', d.rozpozerane ? 'rozpozerané' : d.pozrete ? 'pozreté' : ''].filter(Boolean).join(', ') }))} je={dielKluc} vyber={(k) => hra.pust({ druh: 'diel', kluc: k }, { panel: true })} obraz={nahlad} />
+  {:else if b === 'zoznam' && seria}<DielyPanel diely={seria.diely.filter((d) => d.dostupny !== false).map((d) => ({ id: d.kluc, cislo: d.cislo, nazov: d.nazov ?? 'diel', udaj: [d.dlzka_s ? trvanie(Math.max(1, Math.round(d.dlzka_s / 60))) : '', d.rozpozerane ? 'rozpozerané' : d.pozrete ? 'pozreté' : ''].filter(Boolean).join(', ') }))} je={dielKluc} vyber={(k) => hra.pust({ druh: knDiel ? 'kn_diel' : 'diel', kluc: k }, { panel: true })} obraz={nahlad} />
   {:else}<p class="caka">Načítavam …</p>{/if}
 {/snippet}
-{#snippet nahlad(k: string)}{#if vod.plagaty[k]}<img src={vod.plagaty[k]} alt="" />{/if}{/snippet}
+{#snippet nahlad(k: string)}{@const o = knDiel ? obrazky.daj('siroky', k) : vod.plagaty[k]}{#if o}<img src={o} alt="" />{/if}{/snippet}
 {#snippet obal()}{#if p.stanica}<LogoStanice s={p.stanica} v={56} p={19} r={10} />{:else}<i class="film" style:--h={odtien(p.m?.nadpis ?? '')}><Ikona meno="film" v={24} /></i>{/if}{/snippet}
 
-{#if p.m && lista}{#if !app.velky}<ListaPrehravaca m={p.m} {obal} zvacsi={hra.zvacsi} zavri={hra.zavri} roh={obraz.vPaneli ? undefined : { je: app.okienko, prepni: () => (app.okienko = !app.okienko) }} />{/if}
+{#if p.m && hra.druh === 'hudba'}<PrehravanieHudby m={p.m} {lista} bind:kluda />
+{:else if p.m && lista}{#if !app.velky}<ListaPrehravaca m={p.m} {obal} zvacsi={hra.zvacsi} zavri={hra.zavri} roh={obraz.vPaneli ? undefined : { je: app.okienko, prepni: () => (app.okienko = !app.okienko) }} />{/if}
 {:else if p.m}
   {#if app.velky}<Ovladanie m={p.m} bind:bocne={hra.bocne} bind:kluda karty={karty()} {okno} bezObrazu={!hra.obraz} {panel} />
   {:else if obraz.vRohu}<Roh {popis} zvacsi={hra.zvacsi} skry={() => (app.okienko = false)} bezObrazu={!hra.obraz} miesto={obraz.roh} />{/if}

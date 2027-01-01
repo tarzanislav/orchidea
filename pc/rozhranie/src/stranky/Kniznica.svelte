@@ -43,7 +43,7 @@
   const moje = $derived(tituly.filter(patri))
   const rozsah = $derived(iptv && app.kategoria[druh] !== 'Všetky' ? moje.filter(KATEGORIE[druh].find(([n]) => n === app.kategoria[druh])?.[1] ?? (() => true)) : moje)
   const jedinecne = (h: (t: Titul) => string[]) => [...new Set(moje.flatMap(h))].sort((a, b) => a.localeCompare(b, 'sk'))
-  const moznosti = $derived<HodnotyFiltrov>({ druh: ['Film', 'Seriál'], zaner: jedinecne((t) => t.zaner), krajina: jedinecne((t) => [podrobnosti(t).krajina]), zvuk: jedinecne((t) => t.zvuk.map(slovo)), titulky: ['české', 'slovenské'], jazyk: jedinecne((t) => [podrobnosti(t).jazyk]) })
+  const moznosti = $derived<Partial<HodnotyFiltrov>>({ druh: ['Film', 'Seriál'], zaner: jedinecne((t) => t.zaner), krajina: jedinecne((t) => [podrobnosti(t).krajina]), zvuk: jedinecne((t) => t.zvuk.map(slovo)), titulky: ['české', 'slovenské'], jazyk: jedinecne((t) => [podrobnosti(t).jazyk]) })
   /* V jednom filtri platí „alebo“, medzi filtrami „a zároveň“. */
   const sedi = (t: Titul) => {
     const p = podrobnosti(t), je = (v: string[], h: string[]) => !v.length || h.some((x) => v.includes(x))

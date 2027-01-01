@@ -149,7 +149,7 @@ createServer(async (q, o) => {
   if (q.method === 'POST') {
     let t = ''; for await (const c of q) t += c
     const daj = (v) => { o.setHeader('content-type', 'application/json'); o.end(JSON.stringify(v)) }
-    if (cesta === '/udalost') { if (udalosti.length) return daj(udalosti.splice(0)); const c = setTimeout(() => daj([]), 20000); cakajuci.push((u) => { clearTimeout(c); daj(u) }); return }
+    if (cesta === '/udalost') { if (udalosti.length) return daj(udalosti.splice(0)); const f = (u) => { clearTimeout(c); if (!o.writableEnded) daj(u) }, c = setTimeout(() => { cakajuci.splice(cakajuci.indexOf(f), 1); daj([]) }, 20000); cakajuci.push(f); return }
     try { const { prikaz, ...v } = JSON.parse(t); if (!P[prikaz]) throw new Error(`Skúšobný most nepozná príkaz ${prikaz}`); const r = P[prikaz](v); await new Promise((f) => setTimeout(f, /^(vod_|kn_|ly_|plagaty)/.test(prikaz) ? 60 : 0)); daj({ ok: r }) } catch (e) { daj({ chyba: e.message }) }
     return
   }

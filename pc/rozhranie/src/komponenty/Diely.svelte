@@ -1,32 +1,33 @@
 <script module lang="ts">
-  export interface Diel { id: string; cislo: number; nazov: string; udaj: string; opis?: string | null; podiel: number; pozrete: boolean; /** už čaká na stiahnutie alebo sa sťahuje */ stiahnut?: 'da' | 'caka' | 'nie' }
+  export interface Diel { id: string; cislo: number; nazov: string; udaj: string; opis?: string | null; podiel: number; pozrete: boolean; /** už čaká na stiahnutie alebo sa sťahuje */ stiahnut?: 'da' | 'caka' | 'nie'; /** súbor nie je, nedá sa pustiť */ chyba?: boolean }
 </script>
 
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import Ikona from './Ikona.svelte'
   /** Diely seriálu po sériách. Bez `hraj` sa diel len ukazuje. */
-  let { serie, seria, vyber, diely, obraz, hraj, stiahni, oznac, vsetko, vsetky }: {
+  let { serie, seria, vyber, diely, obraz, hraj, stiahni, oznac, vsetko, vsetky, stav }: {
     serie: { id: number; text: string }[]; seria: number; vyber: (n: number) => void; diely: Diel[]; obraz: Snippet<[Diel, number]>
-    hraj?: (d: Diel, i: number) => void; stiahni: (d: Diel, i: number) => void; oznac: (d: Diel, i: number) => void
-    vsetko: { ide: boolean; urob: () => void }; vsetky?: () => void
+    hraj?: (d: Diel, i: number) => void; stiahni?: (d: Diel, i: number) => void; oznac: (d: Diel, i: number) => void
+    /** stiahnuť celú sériu */ vsetko?: { ide: boolean; urob: () => void }; vsetky?: () => void; /** séria sa ešte načítava alebo neprišla */ stav?: Snippet
   } = $props()
 </script>
 
 {#snippet telo(d: Diel, i: number)}
-  <span class="ukazka">{@render obraz(d, i)}{#if hraj}<span class="hr"><Ikona meno="hrat" v={20} /></span>{/if}{#if d.podiel > 0 && d.podiel < 1}<span class="priebeh"><i style:width={`${d.podiel * 100}%`}></i></span>{/if}</span>
+  <span class="ukazka">{@render obraz(d, i)}{#if hraj && !d.chyba}<span class="hr"><Ikona meno="hrat" v={20} /></span>{/if}{#if d.podiel > 0 && d.podiel < 1}<span class="priebeh"><i style:width={`${d.podiel * 100}%`}></i></span>{/if}</span>
   <span class="text"><b>{d.cislo}. {d.nazov}</b><small class="cisla">{d.udaj}</small>{#if d.opis}<span class="deje">{d.opis}</span>{/if}</span>
 {/snippet}
 
 <section>
   <div class="hlava"><h2>Diely</h2><div class="pilulky">{#each serie as s (s.id)}<button class="pilulka" aria-pressed={seria === s.id} onclick={() => vyber(s.id)}>{s.text}</button>{/each}</div><span class="volno"></span>
     {#if vsetky}<button class="tl tiche" onclick={vsetky}><Ikona meno="fajka" v={18} />Celá séria pozretá</button>{/if}
-    <button class="tl" disabled={!vsetko.ide} onclick={vsetko.urob}><Ikona meno="stiahnut" v={18} />Stiahnuť sériu</button></div>
+    {#if vsetko}<button class="tl" disabled={!vsetko.ide} onclick={vsetko.urob}><Ikona meno="stiahnut" v={18} />Stiahnuť sériu</button>{/if}</div>
+  {@render stav?.()}
   <ol>
     {#each diely as d, i (d.id)}
       <li>
-        {#if hraj}<button class="diel" onclick={() => hraj(d, i)}>{@render telo(d, i)}</button>{:else}<div class="diel">{@render telo(d, i)}</div>{/if}
-        <span class="akcie"><button class="tl tiche ikona caka" class:je={d.stiahnut === 'caka'} disabled={d.stiahnut === 'nie'} aria-pressed={d.stiahnut === 'caka'} onclick={() => stiahni(d, i)} aria-label={d.stiahnut === 'caka' ? `Odobrať diel ${d.cislo} z Na stiahnutie` : `Stiahnuť diel ${d.cislo}`} title={d.stiahnut === 'caka' ? 'Odobrať z Na stiahnutie' : 'Stiahnuť diel'}><Ikona meno="stiahnut" v={19} /></button><button class="tl tiche ikona videl" class:je={d.pozrete} aria-pressed={d.pozrete} onclick={() => oznac(d, i)} aria-label={`Diel ${d.cislo} pozretý`} title={d.pozrete ? 'Pozreté' : 'Označiť ako pozreté'}><Ikona meno="fajka" v={19} /></button></span>
+        {#if hraj && !d.chyba}<button class="diel" onclick={() => hraj(d, i)}>{@render telo(d, i)}</button>{:else}<div class="diel">{@render telo(d, i)}</div>{/if}
+        <span class="akcie">{#if stiahni}<button class="tl tiche ikona caka" class:je={d.stiahnut === 'caka'} disabled={d.stiahnut === 'nie'} aria-pressed={d.stiahnut === 'caka'} onclick={() => stiahni(d, i)} aria-label={d.stiahnut === 'caka' ? `Odobrať diel ${d.cislo} z Na stiahnutie` : `Stiahnuť diel ${d.cislo}`} title={d.stiahnut === 'caka' ? 'Odobrať z Na stiahnutie' : 'Stiahnuť diel'}><Ikona meno="stiahnut" v={19} /></button>{/if}<button class="tl tiche ikona videl" class:je={d.pozrete} aria-pressed={d.pozrete} onclick={() => oznac(d, i)} aria-label={`Diel ${d.cislo} pozretý`} title={d.pozrete ? 'Pozreté' : 'Označiť ako pozreté'}><Ikona meno="fajka" v={19} /></button></span>
       </li>
     {/each}
   </ol>

@@ -1,16 +1,7 @@
-import type { MenoIkony } from '../komponenty/Ikona.svelte'
 import { app, chod, oznam } from './stav.svelte'
 import type { Tematicky } from './tematicke'
-/** Jedna ponuka úkonov pre celý program: pravé tlačidlo aj tri bodky otvoria to isté. */
-export interface Ukon { ikona: MenoIkony; text: string; pod?: string; zle?: boolean; urob: () => void }
-class Ponuka { otvorena = $state.raw<{ kluc: string; nazov: string; ukony: Ukon[]; x: number; y: number } | null>(null); otazka = $state.raw<{ nadpis: string; text: string; ano: string; urob: () => void } | null>(null) }
-export const ponuka = new Ponuka()
-export function otvorUkony(e: MouseEvent, kluc: string, nazov: string, ukony: Ukon[]) {
-  e.preventDefault()
-  e.stopPropagation()
-  const r = (e.currentTarget as HTMLElement).getBoundingClientRect(), mys = e.type === 'contextmenu' && (e.clientX || e.clientY)
-  ponuka.otvorena = ponuka.otvorena?.kluc === kluc && !mys ? null : { kluc, nazov, ukony, x: mys ? e.clientX : r.left, y: mys ? e.clientY : r.bottom + 4 }
-}
+import { otvorUkony, ponuka, type Ukon } from './ukony.svelte'
+export { otvorUkony, ponuka, type Ukon } from './ukony.svelte'
 export const otvorPonuku = (e: MouseEvent, z: Tematicky) => otvorUkony(e, z.id, z.nazov, [
   zapnuty(z) ? { ikona: 'oko', text: 'Vypnúť', pod: 'Skryje sa len tebe', urob: () => prepniZoznam(z) } : { ikona: 'oko', text: 'Zapnúť', pod: 'Vráti sa do ponuky', urob: () => prepniZoznam(z) },
   ...(z.z ? [{ ikona: 'nastavenia', text: 'Upraviť', pod: 'Nadpis, obdobie a pre koho', urob: () => upravZoznam(z) }, { ikona: 'x', text: 'Zrušiť zoznam', pod: z.pre === 'vsetci' ? 'Zmizne všetkým' : 'Pôvodný v Mojich zoznamoch ostane', zle: true, urob: () => zrusZoznam(z) }] satisfies Ukon[] : []),

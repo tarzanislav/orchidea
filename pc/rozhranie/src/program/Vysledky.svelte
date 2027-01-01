@@ -4,7 +4,7 @@
   import VysledkyTv from '../komponenty/program/VysledkyTv.svelte'
   import { dniArchivu } from '../lib/slovnik'
   import { hladanie as h } from './hladanie.svelte'
-  import type { DruhVod } from './most'
+  import type { DruhVod, VodTitul } from './most'
   import { otvorStanicu } from './otvorStanicu'
   import { vyber } from './stanice.svelte'
   import { stranaTitulov } from './stranaTitulov.svelte'
@@ -44,7 +44,7 @@
 {#snippet stav()}<p class="zle">{chyba} <button class="odkaz" onclick={() => { for (const x of casti) void x.t.obnov(true) }}>Skúsiť znova</button></p>{/snippet}
 
 <div bind:this={koren} use:strana.pripoj>
-  {#if app.titul}{#key app.titul.kluc}<Titul zaklad={app.titul} spat={strana.spat} />{/key}
+  {#if app.titul}{#key app.titul.kluc}<Titul zaklad={app.titul as VodTitul} spat={strana.spat} />{/key}
   {:else}<VysledkyTv text={h.text} {stanice} hraj={!vyber.bez} podStanicou={pod} vidno={h.vidno} otvor={otvorStanicu}
     tituly={casti.map(({ id, nadpis, t }) => ({ id, nadpis, pocet: t.chyba ? 0 : !h.hotove || t.nacitava ? null : t.celkom, vidno: (od: number, po: number) => { vidiet[id] = [od, po]; t.vidno(od, po) } }))} {titul} stav={chyba ? stav : undefined} {prazdne} />{/if}
 </div>

@@ -21,6 +21,11 @@ alebo `src/program/tv.svelte.ts`. Na porovnanie vedľa seba spusti skúšobný m
 **Skutočný program bez motora:** `npm run program && node nastroje/skusobny-most.mjs` ukáže `src/program/` na
 `http://127.0.0.1:8099/` s vymyslenými stanicami, filmami a seriálmi. Tvar príkazov `vod_*` je v `src/program/most.ts`.
 
+**Kinovna a LÝRA:** spoločné časti sú v `src/komponenty/kinovna` a `src/komponenty/lyra`. Program má stav karty v
+`kn.svelte.ts` a `ly.svelte.ts`, obsah stránok v `knStrany.svelte.ts` a `lyStrany.svelte.ts`. Dlhé zoznamy berie po
+stranách trieda `Strany`, obrázky `SkladObrazkov`, prepínače typu hviezdička idú cez `Odlozene` (pošle sa až posledný stav).
+Skúšobný most vie navyše `bezkn` (Kinovna nie je pripojená) a `bezhudby` (LÝRA bez priečinka).
+
 Prehrávač je v `src/komponenty/prehravac/`: ovládanie cez celé okno, lišta dole, obraz v rohu a bočné panely kreslia
 model `ModelPrehravaca`. Čo v modeli chýba, to sa neukáže; mŕtve tlačidlo tak nevznikne. Návrh ho skladá
 v `src/navrh/prehravac.svelte.ts`, program v `src/program/prehravac.svelte.ts` zo stavu motora (`hra.svelte.ts`).
