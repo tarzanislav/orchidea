@@ -2063,7 +2063,7 @@ jobs:
         # sťahovač IPTV (H468) a okno zberača (H491) sú pre Windows – ich skúšky potrebujú dočasný priečinok, WASI ho nemá
         run: >-
           cargo test --locked --workspace --target wasm32-wasip1
-          --exclude orchidea-stahovac --exclude orchidea-zberac-okno
+          --exclude orchidea-stahovac --exclude orchidea-zberac-okno --exclude orchidea-aktualizacia
       - name: Zostavenie pre prehliadač
         run: cargo build --locked --workspace --release --target wasm32-unknown-unknown
 

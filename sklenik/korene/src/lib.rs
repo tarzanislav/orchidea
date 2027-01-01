@@ -62,6 +62,7 @@ pub mod sledovanie;
 pub mod tematicke;
 /// H212: verejné tematické zoznamy – výťah z krabičky vlastníka (balík krabička → zberač, `_verejne-zoznamy`)
 pub mod verejne;
+pub mod vydanie_windows;
 /// H263: „Zachovať nastavenia“ – čítanie 2. oddielu starej karty (FAT32) a pravidlo, čo sa pri prepísaní zachová
 pub mod zaloha_karty;
 pub mod zber;
