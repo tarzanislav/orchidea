@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::s3::MiestoS3;
 
@@ -377,9 +378,11 @@ impl Register {
 struct Spolocny {
     miesto: Option<Box<dyn MiestoS3 + Send>>,
     register: Option<Register>,
+    /// H489: súbor na karte sa ešte nepodarilo prečítať – kedy skúsiť znova; dovtedy sa neprepíše
+    neprecitany: Option<Instant>,
 }
 
-static SPOLOCNY: Mutex<Spolocny> = Mutex::new(Spolocny { miesto: None, register: None });
+static SPOLOCNY: Mutex<Spolocny> = Mutex::new(Spolocny { miesto: None, register: None, neprecitany: None });
 
 fn spolocny() -> std::sync::MutexGuard<'static, Spolocny> {
     SPOLOCNY.lock().unwrap_or_else(|e| e.into_inner())
@@ -399,38 +402,66 @@ impl MiestoS3 for MiestoRegistra {
 pub fn nastav_miesto(miesto: Box<dyn MiestoS3 + Send>) {
     let mut s = spolocny();
     s.miesto = Some(miesto);
-    s.register = None;
+    (s.register, s.neprecitany) = (None, None);
 }
 
 /// Práca s registrom procesu (pri prvom použití sa načíta z karty – jedno pripojenie).
 pub fn s_registrom<T>(f: impl FnOnce(&mut Register) -> T) -> T {
-    let mut s = spolocny();
-    if s.register.is_none() {
-        let r = s
-            .miesto
-            .as_ref()
-            .and_then(|m| m.otvor().ok())
-            .and_then(|o| std::fs::read_to_string(o.priecinok().join(SUBOR)).ok())
-            .map_or_else(Register::default, |t| Register::z_textu(&t));
-        s.register = Some(r);
+    f(spolocny().priprav(Instant::now()))
+}
+
+impl Spolocny {
+    /// Register z karty. **H489:** karta zaneprázdnená alebo nečitateľná → zatiaľ register len v pamäti a ďalší pokus
+    /// najskôr o [`ZNOVA_PO`]; potom platí súbor z karty (čo sa zatiaľ zapamätalo, zistí sa znova). Kým sa súbor
+    /// neprečítal, [`Self::uloz`] ho neprepíše.
+    fn priprav(&mut self, teraz: Instant) -> &mut Register {
+        if self.register.is_none() || self.neprecitany.is_some_and(|t| teraz >= t) {
+            self.neprecitany = None;
+            match self.miesto.as_ref().map(|m| precitaj(m.as_ref())) {
+                None => {}
+                Some(Ok(r)) => self.register = Some(r),
+                Some(Err(_)) => self.neprecitany = Some(teraz + ZNOVA_PO),
+            }
+        }
+        self.register.get_or_insert_with(Register::default)
     }
-    f(s.register.get_or_insert_with(Register::default))
+
+    fn uloz(&mut self) -> io::Result<Option<usize>> {
+        let Spolocny { miesto: Some(m), register: Some(r), neprecitany: None } = self else {
+            return Ok(None);
+        };
+        if !r.zmeneny {
+            return Ok(None);
+        }
+        let o = m.otvor()?;
+        let novy = o.priecinok().join("TITULY.NEW");
+        std::fs::write(&novy, r.text())?;
+        std::fs::rename(&novy, o.priecinok().join(SUBOR))?;
+        r.zmeneny = false;
+        Ok(Some(r.pocet()))
+    }
+}
+
+/// H489: po akom čase sa neprečítaný register skúsi znova.
+const ZNOVA_PO: Duration = Duration::from_secs(60);
+
+/// Register z karty; súbor nie je = prázdny.
+fn precitaj(m: &dyn MiestoS3) -> io::Result<Register> {
+    let o = m.otvor()?;
+    match std::fs::read_to_string(o.priecinok().join(SUBOR)) {
+        Ok(t) => Ok(Register::z_textu(&t)),
+        // súbor nie je alebo je poškodený (nie UTF-8) – ako prázdny
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => {
+            Ok(Register::default())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Uloží register na kartu, ak sa zmenil (nový súbor a premenovanie – prerušený zápis nechá starý). Vráti počet
 /// titulov v uloženom registri (`Ok(None)` = nebolo treba alebo bez karty).
 pub fn uloz() -> io::Result<Option<usize>> {
-    let mut s = spolocny();
-    let Spolocny { miesto: Some(m), register: Some(r) } = &mut *s else { return Ok(None) };
-    if !r.zmeneny {
-        return Ok(None);
-    }
-    let o = m.otvor()?;
-    let novy = o.priecinok().join("TITULY.NEW");
-    std::fs::write(&novy, r.text())?;
-    std::fs::rename(&novy, o.priecinok().join(SUBOR))?;
-    r.zmeneny = false;
-    Ok(Some(r.pocet()))
+    spolocny().uloz()
 }
 
 /// Dnešný deň (dni od 1970) pre [`Titul::videne`].
@@ -480,6 +511,29 @@ mod skusky {
             videne: 20_000,
             ..Default::default()
         }
+    }
+
+    /// **H489:** karta zaneprázdnená pri prvom použití – register na karte sa neprepíše prázdnym, po uvoľnení sa načíta.
+    #[test]
+    fn h489_register_na_karte_prezije_zaneprazdnenu_kartu() {
+        let k = crate::karta_pripojenie::skusobne_jadro::Karta::nova("register");
+        let novy = || Spolocny {
+            miesto: Some(Box::new(MiestoRegistra(k.oddiely()))),
+            register: None,
+            neprecitany: None,
+        };
+        let t0 = Instant::now();
+        let mut s = novy();
+        assert!(s.priprav(t0).zapamataj(film(603, None, None)));
+        assert_eq!(s.uloz().unwrap(), Some(1));
+        // nový proces, karta je zaneprázdnená
+        k.zaneprazdni(u32::MAX);
+        let mut s = novy();
+        assert!(s.priprav(t0).zapamataj(film(604, None, None)));
+        k.uvolni();
+        assert_eq!(s.uloz().unwrap(), None, "neprečítaný register sa neprepíše");
+        assert!(s.priprav(t0 + ZNOVA_PO).zapamataj(film(605, None, None)));
+        assert_eq!(s.uloz().unwrap(), Some(2), "603 z karty a 605");
     }
 
     #[test]

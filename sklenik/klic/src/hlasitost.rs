@@ -646,43 +646,85 @@ mod domov {
     }
 
     fn ukladanie(karta: Option<KartaDomova>, rx: mpsc::Receiver<Hlasitost>) {
-        let citaj = |k: &KartaDomova| k.otvor().and_then(|o| citaj_z(o.priecinok()));
-        let mut ulozena = match karta.as_ref().map(citaj) {
-            Some(Ok(h)) => h,
-            Some(Err(e)) => {
-                println!("TV hlasitosť: karta sa nedá čítať ({e})");
-                None
-            }
-            None => None,
-        };
-        if let Some(h) = ulozena {
+        ukladanie_s(karta.as_ref(), &rx, ULOZ_PO, &mut |h| {
             let mut s = STAV_DOMOVA.lock().unwrap_or_else(|e| e.into_inner());
-            if s.is_none() && citaj_spolocnu(Path::new(SUBOR)).is_none() {
+            let pouzit = s.is_none() && citaj_spolocnu(Path::new(SUBOR)).is_none();
+            if pouzit {
                 *s = Some(h);
                 zapis_alebo_hlas(h);
-                println!("TV hlasitosť: záloha softvér {} – z karty", h.popis());
             }
-        }
-        while let Ok(mut h) = rx.recv() {
-            // pokoj ULOZ_PO od poslednej zmeny (alebo koniec Domova – uložiť hneď)
-            while let Ok(n) = rx.recv_timeout(ULOZ_PO) {
+            pouzit
+        });
+    }
+
+    /// Slučka vlákna `hlasitost`: úroveň z karty (`pouzi` – len keď ju ešte nikto nezmenil), potom ukladanie zmien po
+    /// `pokoj`. **H489:** zaneprázdnená karta nie je „nič uložené“ – úroveň sa prečíta, keď sa uvoľní, a zmena, ktorá
+    /// sa nedala uložiť, sa uloží neskôr (riedke pokusy, bez nich vlákno spí na kanáli).
+    pub(crate) fn ukladanie_s(
+        karta: Option<&impl MiestoS3>,
+        rx: &mpsc::Receiver<Hlasitost>,
+        pokoj: Duration,
+        pouzi: &mut dyn FnMut(Hlasitost) -> bool,
+    ) {
+        let mut ulozena: Option<Hlasitost> = None;
+        let mut neprecitana = karta.is_some();
+        let mut neulozena: Option<Hlasitost> = None;
+        let mut pokusov = 0;
+        loop {
+            if neprecitana && let Some(k) = karta {
+                match k.otvor().and_then(|o| citaj_z(o.priecinok())) {
+                    Ok(h) => {
+                        (neprecitana, ulozena) = (false, h);
+                        if let Some(h) = h.filter(|&h| pouzi(h)) {
+                            println!("TV hlasitosť: záloha softvér {} – z karty", h.popis());
+                        }
+                    }
+                    Err(e) => {
+                        if pokusov == 0 {
+                            println!("TV hlasitosť: karta sa nedá čítať ({e}) – skúsi sa znova");
+                        }
+                        neprecitana = crate::karta_pripojenie::je_zaneprazdnena(&e);
+                    }
+                }
+            }
+            if let Some(h) = neulozena.take().filter(|&h| ulozena != Some(h)) {
+                match karta.map(|k| k.otvor().and_then(|o| uloz_do(o.priecinok(), h))) {
+                    Some(Ok(())) => {
+                        println!("TV hlasitosť: záloha softvér {} – uložená", h.popis());
+                        ulozena = Some(h);
+                    }
+                    Some(Err(e)) => {
+                        println!("TV hlasitosť: záloha softvér {} – neuložená ({e})", h.popis());
+                        neulozena = crate::karta_pripojenie::je_zaneprazdnena(&e).then_some(h);
+                    }
+                    None => {
+                        println!(
+                            "TV hlasitosť: záloha softvér {} – karta nedostupná, platí do reštartu",
+                            h.popis()
+                        );
+                        ulozena = Some(h);
+                    }
+                }
+            }
+            let mut h = if neprecitana || neulozena.is_some() {
+                match rx.recv_timeout(crate::karta_pripojenie::dalsi_pokus(pokusov)) {
+                    Ok(h) => h,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        pokusov += 1;
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                pokusov = 0;
+                let Ok(h) = rx.recv() else { return };
+                h
+            };
+            // pokoj od poslednej zmeny (alebo koniec Domova – uložiť hneď)
+            while let Ok(n) = rx.recv_timeout(pokoj) {
                 h = n;
             }
-            if ulozena == Some(h) {
-                continue;
-            }
-            let Some(k) = karta.as_ref() else {
-                println!("TV hlasitosť: záloha softvér {} – karta nedostupná, platí do reštartu", h.popis());
-                ulozena = Some(h);
-                continue;
-            };
-            match k.otvor().and_then(|o| uloz_do(o.priecinok(), h)) {
-                Ok(()) => {
-                    println!("TV hlasitosť: záloha softvér {} – uložená", h.popis());
-                    ulozena = Some(h);
-                }
-                Err(e) => println!("TV hlasitosť: záloha softvér {} – neuložená ({e})", h.popis()),
-            }
+            neulozena = Some(h);
         }
     }
 
@@ -1210,6 +1252,39 @@ mod skusky {
         assert_eq!(zisk_zo_suboru(&s), None);
         assert!(!s.with_extension("novy").exists());
         let _ = std::fs::remove_dir_all(&p);
+    }
+
+    /// **H489:** karta zaneprázdnená pri štarte Domova aj pri ukladaní – uložená úroveň sa prečíta dodatočne a zmena
+    /// sa uloží, keď sa karta uvoľní.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn h489_uroven_z_karty_a_ulozenie_po_uvolneni_karty() {
+        let k = crate::karta_pripojenie::skusobne_jadro::Karta::nova("hlasitost");
+        let karta = crate::pocasie_domova::KartaDomova(k.oddiely());
+        let stara = Hlasitost::default().krok(Krok::Dole).krok(Krok::Dole);
+        let citaj = || citaj_z(&k.koren.join("p2/ORCHIDEA/NASTAVENIA/DOMOV")).unwrap();
+        {
+            use crate::s3::MiestoS3;
+            uloz_do(karta.otvor().unwrap().priecinok(), stara).unwrap();
+        }
+        k.zaneprazdni(20);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ptx, prx) = std::sync::mpsc::channel();
+        let kv = karta.clone();
+        let v = std::thread::spawn(move || {
+            ukladanie_s(Some(&kv), &rx, Duration::from_millis(5), &mut |h| ptx.send(h).is_ok());
+        });
+        assert_eq!(prx.recv_timeout(Duration::from_secs(20)).expect("úroveň z karty dodatočne"), stara);
+        k.zaneprazdni(20);
+        let nova = stara.krok(Krok::Dole);
+        tx.send(nova).unwrap();
+        let od = Instant::now();
+        while citaj() != Some(nova) {
+            assert!(od.elapsed() < Duration::from_secs(20), "zmena sa neuložila");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(tx);
+        v.join().unwrap();
     }
 
     /// **H239 – hlasitosť pri priechode:** značka živého prehrávača → Domov úroveň nemení, len počíta stlačenia

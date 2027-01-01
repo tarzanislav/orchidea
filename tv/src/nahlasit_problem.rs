@@ -35,7 +35,7 @@ pub const KATEGORIE: [(&str, [&str; 3]); 6] = [
     ("zvuk", ["Zvuk", "Zvuk", "Sound"]),
     ("obraz", ["Obraz", "Obraz", "Picture"]),
     ("iptv", ["IPTV", "IPTV", "IPTV"]),
-    ("kinovna", ["Kinovňa", "Kinovňa", "Kinovňa"]),
+    ("kinovna", ["Kinovna", "Kinovna", "Kinovna"]),
     ("ovladanie", ["Ovládání", "Ovládanie", "Controls"]),
     ("ine", ["Jiné", "Iné", "Other"]),
 ];

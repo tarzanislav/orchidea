@@ -10,31 +10,37 @@
 //!   zašifruje                 vidí len šifru a IP             ukladá surové (zašifrované)          dešifruje
 //! ```
 //!
-//! Tento modul je spoločný pre všetky tri strany (krabička, server, PC): formát správy, šifrovanie, rozbor odpovede
-//! relé, ukladanie surových správ na serveri a dešifrovanie na PC.
+//! Tento modul je spoločný pre všetky tri strany (krabička, server, PC): text hlásenia, rozbor odpovede relé,
+//! ukladanie surových správ na serveri a čítanie na PC. Tvar správy je v podmoduloch:
 //!
-//! **Šifrovanie** (ECIES podľa SEC 1 v2 5.1 so súčasťami z noriem – vlastný kód ORCHIDEE):
-//! 1. jednorazový pár P-256 (FIPS 186-5 A.2.1) – `R = r·G`;
-//! 2. ECDH s **verejným kľúčom hlásení** [`VEREJNY_KLUC`] (SP 800-56A 5.7.1.2) – spoločné tajomstvo `Z`;
-//! 3. HKDF-SHA-256 (RFC 5869): soľ = `R ‖ Q` (oba body nekomprimované), info = [`INFO`] (s verziou formátu) →
-//!    44 B = kľúč AES-256 (32 B) ‖ nonce (12 B) – kľúč je pre každú správu iný, nonce sa nikdy neopakuje;
-//! 4. AES-256-GCM (SP 800-38D), pridané údaje (AAD) = `OH1 <pseudonym>` – pseudonym navonok sa nedá vymeniť.
+//! - [`oh2`] – **terajší tvar OH2** (H499): každá krabička má vlastné spoločné tajomstvo s počítačom vlastníka;
+//! - [`kluc`] – kľúč krabičky a jeho súbor na 2. oddiele karty;
+//! - [`kluce_pc`] – chránené kľúče krabičiek na počítači vlastníka (`KLUCE/krabicky/`);
+//! - [`rele`] – hlavná cesta cez vlastné relé (H501), [`surove`] – uloženie správ a ochrana pred zahltením;
+//! - [`pc`] – čítanie prijatých správ na počítači vlastníka;
+//! - [`oh1`] – staré hlásenia OH1: **len čítanie** na počítači, krabička ich už neposiela.
 //!
-//! Správa na relé: `OH1 <pseudonym 16 šestnástkových> <base64(R ‖ šifra ‖ značka)>` – najviac [`NAJVIAC_SPRAVA_B`]
-//! (limit relé 4 096 B; väčšia by sa stala prílohou). Pseudonym (8 náhodných bajtov z čiernej skrinky H357) je
-//! navonok kvôli priečinku na serveri – server nič nedešifruje.
-//!
-//! **Tajný kľúč hlásení je len na PC vlastníka** (`orchidea-zberac --hlasenia-kluce`) – v obraze, v repozitári ani na
-//! serveri nie je. Z obrazu sa dá vyčítať len téma a verejný kľúč: kto ich má, vie poslať smeti (PC ich zahodí) a
-//! čítať šifru, nič viac.
+//! Pseudonym (8 náhodných bajtov, vzniká spolu s kľúčom) je navonok kvôli priečinku na serveri – server nič
+//! nedešifruje, len skontroluje tvar ([`tvar_spravy`]).
 
-use orchidea_kryptografia::aes::AesGcm;
-use orchidea_kryptografia::sha2::Sha256;
-use orchidea_kryptografia::{hkdf, p256};
+#[cfg(windows)]
+mod dpapi;
+pub mod kluc;
+pub mod kluce_pc;
+pub mod oh1;
+pub mod oh2;
+pub mod pc;
+pub mod rele;
+pub mod surove;
+
+pub use kluc::KlucKrabicky;
+pub use oh2::{NAJVIAC_SPRAVA_B, NAJVIAC_TEXT_B};
+pub use surove::Ulozene;
+
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::Path;
 
 /// Verejné relé (bez účtu a tokenu).
 pub const RELE: &str = "https://ntfy.sh";
@@ -42,19 +48,6 @@ pub const RELE: &str = "https://ntfy.sh";
 /// na relé zároveň „heslom“ – kto ju pozná, vidí šifru a vie posielať smeti. Na diaľku sa dá zmeniť podpísaným
 /// riadkom kanála `nastav hlasenia_tema=…` (H360, [`crate::kanal`]).
 pub const TEMA: &str = "7eagdwK91c52Z8hEU4zX5IBzUUmXo0qdvfQyGPLA";
-/// **Verejný kľúč hlásení** – nekomprimovaný bod P-256 (`04 ‖ X ‖ Y`) šestnástkovo. Samostatný pár (nie podpisový kľúč
-/// kanála H350) vznikol 22. 12. 2026 nástrojom `orchidea-zberac --hlasenia-kluce`; tajný kľúč má len vlastník.
-pub const VEREJNY_KLUC: &str = "0410eb40a44e42ca0656cd2050c3609efb30d7ae92afc6c28a6256f1dd121483e5\
-                                d6a659824feca7067870d21fbc270a3271ed37688d97e95b7bb9aba05c121114";
-/// Info HKDF – oddelenie oblasti použitia a verzia formátu.
-pub const INFO: &[u8] = b"ORCHIDEA hlasenia v1 aes-256-gcm";
-/// Predpona správy (verzia formátu 1).
-pub const PREDPONA: &str = "OH1";
-/// Limit relé na jednu správu (väčšia sa stane prílohou).
-pub const NAJVIAC_SPRAVA_B: usize = 4096;
-/// Najväčší čistý text jednej správy: base64(65 + text + 16) + predpona a pseudonym (21 B) ≤ 4 096 B s rezervou
-/// (2 900 B textu → 3 997 B správy).
-pub const NAJVIAC_TEXT_B: usize = 2900;
 /// Najviac správ na jeden **denný** súhrn.
 pub const NAJVIAC_CASTI: usize = 3;
 /// **H398:** najviac správ na týždenný a mesačný súhrn (aj denný po dlhšom čase bez súhrnu) – každá ≤
@@ -70,15 +63,15 @@ pub const CITATELNE: &str = "HLASENIA_";
 pub const SPRACOVANE: &str = "_spracovane.txt";
 /// Na serveri: posledná prijatá správa relé (`since=`), v `_externe/` (nesynchronizuje sa).
 pub const POSLEDNA: &str = "_posledna.txt";
-/// Meno súboru s tajným kľúčom hlásení na PC vlastníka.
-pub const SUBOR_TAJNEHO: &str = "hlasenia-tajny.txt";
-/// Priečinok kľúčov vedľa priečinka meraní na PC (`…\RPI\KLUCE\hlasenia-tajny.txt` pri `…\RPI\ZBER_MERANI`).
+/// Na počítači: posledná prijatá správa z relé, v `_externe/` (nesynchronizuje sa).
+const POSLEDNA_RELE: &str = "_posledna-rele.txt";
+/// Priečinok kľúčov vedľa priečinka meraní na PC (`…\RPI\KLUCE` pri `…\RPI\ZBER_MERANI`).
 pub const PRIECINOK_KLUCOV: &str = "KLUCE";
-/// Server uloží najviac toľko správ za deň (UTC) – ochrana karty pred smetím na verejnej téme.
+/// Kým server nemá zoznam známych krabičiek ([`surove::SUBOR_ZNAMYCH`]), uloží najviac toľko správ za deň (UTC).
 pub const SERVER_NAJVIAC_DEN: usize = 200;
 
 // ---------------------------------------------------------------------------------------------------------------
-// šestnástkové a base64
+// šestnástkové
 // ---------------------------------------------------------------------------------------------------------------
 
 fn hex(b: &[u8]) -> String {
@@ -93,146 +86,18 @@ fn z_hex(t: &str) -> Option<Vec<u8>> {
     (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).ok()).collect()
 }
 
-/// Base64 (RFC 4648 4, s doplnením `=`) a presne späť (bez medzier; zlý znak alebo dĺžka = `None`) – zo spoločného
-/// balíka `orchidea-pomocky` (H423).
-pub use orchidea_pomocky::base64::{dekoduj as z_base64, zakoduj as base64};
-
 // ---------------------------------------------------------------------------------------------------------------
-// šifrovanie
+// tvar správy
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Pseudonym je 16 malých šestnástkových číslic (8 bajtov – čierna skrinka H357).
+/// Pseudonym je 16 malých šestnástkových číslic (8 bajtov).
 pub fn je_pseudonym(p: &str) -> bool {
     p.len() == 16 && p.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Pridané údaje AES-GCM – predpona a pseudonym (časť správy navonok).
-fn aad(pseudonym: &str) -> Vec<u8> {
-    format!("{PREDPONA} {pseudonym}").into_bytes()
-}
-
-/// HKDF-SHA-256: soľ = R ‖ Q, ikm = Z, info = [`INFO`] → (kľúč AES-256, nonce GCM).
-fn kluc_a_nonce(spolocne: &[u8; 32], docasny: &[u8], prijemca: &[u8]) -> ([u8; 32], [u8; 12]) {
-    let mut sol = Vec::with_capacity(docasny.len() + prijemca.len());
-    sol.extend_from_slice(docasny);
-    sol.extend_from_slice(prijemca);
-    let prk = hkdf::extrahuj::<Sha256>(&sol, spolocne);
-    let okm = hkdf::rozsir::<Sha256>(&prk, INFO, 44);
-    let mut k = [0u8; 32];
-    let mut n = [0u8; 12];
-    k.copy_from_slice(&okm[..32]);
-    n.copy_from_slice(&okm[32..]);
-    (k, n)
-}
-
-/// Zašifruje text pre príjemcu (verejný kľúč šestnástkovo). `nahoda` = 40 náhodných bajtov na jednorazový kľúč
-/// (FIPS 186-5 A.2.1) – nikdy dvakrát rovnaké. Vráti celú správu pre relé.
-pub fn zasifruj(
-    prijemca_hex: &str,
-    pseudonym: &str,
-    text: &[u8],
-    nahoda: &[u8; 40],
-) -> Result<String, String> {
-    if !je_pseudonym(pseudonym) {
-        return Err("pseudonym nie je 16 šestnástkových číslic".into());
-    }
-    let q = z_hex(prijemca_hex).filter(|k| k.len() == 65).ok_or("verejný kľúč hlásení nie je platný")?;
-    let r = p256::tajny_kluc(nahoda);
-    let rr = p256::verejny_kluc(&r);
-    let z = p256::spolocne_tajomstvo(&r, &q).ok_or("verejný kľúč hlásení nie je bod krivky P-256")?;
-    let (k, n) = kluc_a_nonce(&z, &rr, &q);
-    let gcm = AesGcm::novy(&k).ok_or("AES-256-GCM")?;
-    let mut sifra = text.to_vec();
-    let znacka = gcm.zasifruj(&n, &aad(pseudonym), &mut sifra);
-    let mut telo = Vec::with_capacity(65 + sifra.len() + 16);
-    telo.extend_from_slice(&rr);
-    telo.extend_from_slice(&sifra);
-    telo.extend_from_slice(&znacka);
-    Ok(format!("{PREDPONA} {pseudonym} {}", base64(&telo)))
-}
-
-/// Prečo sa správa nedala dešifrovať (smeti na verejnej téme, zlý kľúč, pokazená správa).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChybaDesifrovania {
-    /// nemá tvar `OH1 <pseudonym> <base64>`
-    Tvar,
-    /// bod R nie je na krivke
-    Bod,
-    /// značka nesedí – zlý kľúč alebo zmenená správa
-    Znacka,
-}
-
-/// Dešifrovaná správa.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Desifrovana {
-    pub pseudonym: String,
-    pub text: String,
-}
-
-/// Rozdelí správu na (pseudonym, telo base64) – bez dešifrovania (server: čo uložiť a kam).
+/// Rozdelí správu na (pseudonym, telo) bez dešifrovania (server: čo uložiť a kam) – terajší tvar OH2 aj staré OH1.
 pub fn tvar_spravy(sprava: &str) -> Option<(&str, &str)> {
-    let mut c = sprava.trim().splitn(3, ' ');
-    let (pred, pseudonym, telo) = (c.next()?, c.next()?, c.next()?);
-    (pred == PREDPONA
-        && je_pseudonym(pseudonym)
-        && telo.len() >= 112
-        && telo.len() <= NAJVIAC_SPRAVA_B
-        && telo.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')))
-    .then_some((pseudonym, telo))
-}
-
-/// Dešifruje správu tajným kľúčom hlásení (PC vlastníka).
-pub fn desifruj(tajny: &[u8; 32], sprava: &str) -> Result<Desifrovana, ChybaDesifrovania> {
-    let (pseudonym, telo) = tvar_spravy(sprava).ok_or(ChybaDesifrovania::Tvar)?;
-    let d = z_base64(telo).ok_or(ChybaDesifrovania::Tvar)?;
-    if d.len() < 65 + 16 {
-        return Err(ChybaDesifrovania::Tvar);
-    }
-    let (rr, zvysok) = d.split_at(65);
-    let (sifra, znacka) = zvysok.split_at(zvysok.len() - 16);
-    let z = p256::spolocne_tajomstvo(tajny, rr).ok_or(ChybaDesifrovania::Bod)?;
-    let q = p256::verejny_kluc(tajny);
-    let (k, n) = kluc_a_nonce(&z, rr, &q);
-    let gcm = AesGcm::novy(&k).ok_or(ChybaDesifrovania::Znacka)?;
-    let mut t = sifra.to_vec();
-    gcm.desifruj(&n, &aad(pseudonym), &mut t, znacka).map_err(|_| ChybaDesifrovania::Znacka)?;
-    Ok(Desifrovana { pseudonym: pseudonym.to_string(), text: String::from_utf8_lossy(&t).into_owned() })
-}
-
-/// Pár kľúčov hlásení z 40 náhodných bajtov: (tajný, verejný šestnástkovo).
-pub fn par_klucov(nahoda: &[u8; 40]) -> ([u8; 32], String) {
-    let t = p256::tajny_kluc(nahoda);
-    (t, hex(&p256::verejny_kluc(&t)))
-}
-
-/// Text súboru s tajným kľúčom hlásení (**len PC vlastníka**).
-pub fn tajny_do_textu(tajny: &[u8; 32], verejny: &str) -> String {
-    format!(
-        "# ORCHIDEA – TAJNÝ kľúč hlásení z krabičiek mimo LAN (H360).\n\
-         # Len na počítači vlastníka (priečinok KLUCE vedľa ZBER_MERANI) – nikdy do repozitára, e-mailu, cloudu,\n\
-         # na server zberača ani do priečinka ZBER_MERANI (synchronizuje sa).\n\
-         tajny={}\nverejny={verejny}\n",
-        hex(tajny)
-    )
-}
-
-/// Tajný kľúč zo súboru ([`tajny_do_textu`]); overí, že k nemu patrí uvedený verejný kľúč.
-pub fn tajny_z_textu(t: &str) -> Result<[u8; 32], String> {
-    let pole = |k: &str| t.lines().find_map(|r| r.trim().strip_prefix(k)?.strip_prefix('=').map(str::trim));
-    let tajny: [u8; 32] = pole("tajny")
-        .and_then(z_hex)
-        .and_then(|v| v.try_into().ok())
-        .ok_or("súbor nemá riadok tajny= (64 šestnástkových znakov)")?;
-    let verejny = hex(&p256::verejny_kluc(&tajny));
-    if pole("verejny").is_some_and(|v| !v.eq_ignore_ascii_case(&verejny)) {
-        return Err("tajný a verejný kľúč v súbore k sebe nepatria".into());
-    }
-    Ok(tajny)
-}
-
-/// Verejný kľúč k tajnému (šestnástkovo).
-pub fn verejny_k(tajny: &[u8; 32]) -> String {
-    hex(&p256::verejny_kluc(tajny))
+    oh2::tvar(sprava).or_else(|| oh1::tvar(sprava))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -697,75 +562,22 @@ pub fn z_riadku_suroveho(r: &str) -> Option<Prijata> {
     platne_id(id).then(|| Prijata { id: id.to_string(), cas, sprava: sprava.to_string() })
 }
 
-fn cesta_v(koren: &Path, rel: &str) -> PathBuf {
-    rel.split('/').fold(koren.to_path_buf(), |p, k| p.join(k))
-}
-
-/// Výsledok uloženia na serveri.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Ulozene {
-    pub nove: usize,
-    pub duplicitne: usize,
-    /// nemajú tvar správy hlásení (smeti na verejnej téme) – neuložia sa
-    pub smeti: usize,
-    /// nad denným limitom [`SERVER_NAJVIAC_DEN`] – neuložia sa
-    pub nad_limit: usize,
-}
-
-/// Koľko správ dňa `d` (UTC) je už uložených (všetky pseudonymy) a ich id.
-fn ulozene_dna(koren: &Path, d: &str) -> (usize, std::collections::BTreeSet<String>) {
-    let mut n = 0;
-    let mut ids = std::collections::BTreeSet::new();
-    let mesiac = koren.join(EXTERNE).join(&d[..7]);
-    for e in fs::read_dir(&mesiac).into_iter().flatten().flatten() {
-        let Ok(t) = fs::read_to_string(e.path().join(format!("{SUROVE}{d}.txt"))) else { continue };
-        for r in t.lines() {
-            if let Some(p) = z_riadku_suroveho(r) {
-                n += 1;
-                ids.insert(p.id);
-            }
-        }
-    }
-    (n, ids)
-}
-
-/// **Server zberača:** uloží prijaté správy **zašifrované** (nič nedešifruje) do
-/// `MERANIA/_externe/RRRR-MM/<pseudonym>/SIFRA_RRRR-MM-DD.txt` (len pripisuje, nič nemaže). Správy bez tvaru
-/// hlásení sa zahodia; najviac [`SERVER_NAJVIAC_DEN`] za deň; rovnaké id sa neuloží dvakrát.
+/// **Server zberača:** uloží správy zo záložnej cesty **zašifrované** (nič nedešifruje) do
+/// `MERANIA/_externe/RRRR-MM/<pseudonym>/SIFRA_RRRR-MM-DD.txt` so stropmi proti zahlteniu ([`surove`]).
 pub fn uloz_na_serveri(koren: &Path, prijate: &[Prijata]) -> io::Result<Ulozene> {
-    let mut u = Ulozene::default();
-    let mut dni: BTreeMap<String, (usize, std::collections::BTreeSet<String>)> = BTreeMap::new();
-    for p in prijate {
-        let Some((pseudonym, _)) = tvar_spravy(&p.sprava) else {
-            u.smeti += 1;
-            continue;
-        };
-        let d = datum(p.cas);
-        let (n, ids) = dni.entry(d.clone()).or_insert_with(|| ulozene_dna(koren, &d));
-        if ids.contains(&p.id) {
-            u.duplicitne += 1;
-            continue;
-        }
-        if *n >= SERVER_NAJVIAC_DEN {
-            u.nad_limit += 1;
-            continue;
-        }
-        let cesta = cesta_v(koren, &cesta_surovych(p.cas, pseudonym));
-        if let Some(d) = cesta.parent() {
-            fs::create_dir_all(d)?;
-        }
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(&cesta)?;
-        f.write_all(riadok_surovy(p).as_bytes())?;
-        f.sync_all()?;
-        *n += 1;
-        ids.insert(p.id.clone());
-        u.nove += 1;
-    }
-    Ok(u)
+    surove::uloz(koren, prijate, surove::Cesta::Zaloha, &surove::znami(koren))
 }
 
-fn posledne_vsetky(koren: &Path) -> BTreeMap<String, String> {
-    fs::read_to_string(koren.join(EXTERNE).join(POSLEDNA))
+/// Súbor posledných id cesty – relé a záložná cesta majú každé svoj.
+fn subor_poslednych(cesta: surove::Cesta) -> &'static str {
+    match cesta {
+        surove::Cesta::Zaloha | surove::Cesta::Odlozene => POSLEDNA,
+        surove::Cesta::Rele => POSLEDNA_RELE,
+    }
+}
+
+fn posledne_vsetky(koren: &Path, cesta: surove::Cesta) -> BTreeMap<String, String> {
+    fs::read_to_string(koren.join(EXTERNE).join(subor_poslednych(cesta)))
         .unwrap_or_default()
         .lines()
         .filter_map(|r| {
@@ -775,17 +587,17 @@ fn posledne_vsetky(koren: &Path) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Posledné prijaté id témy (server – `since=`).
-pub fn posledne_id(koren: &Path, tema: &str) -> Option<String> {
-    posledne_vsetky(koren).remove(tema)
+/// Posledné prijaté id témy (`since=`).
+pub fn posledne_id(koren: &Path, cesta: surove::Cesta, tema: &str) -> Option<String> {
+    posledne_vsetky(koren, cesta).remove(tema)
 }
 
 /// Zapíše posledné prijaté id témy (prepíše malý súbor stavu servera – nie meranie; nesynchronizuje sa).
-pub fn uloz_posledne_id(koren: &Path, tema: &str, id: &str) -> io::Result<()> {
+pub fn uloz_posledne_id(koren: &Path, cesta: surove::Cesta, tema: &str, id: &str) -> io::Result<()> {
     if !platne_id(id) || !platna_tema(tema) {
         return Ok(());
     }
-    let mut v = posledne_vsetky(koren);
+    let mut v = posledne_vsetky(koren, cesta);
     v.insert(tema.to_string(), id.to_string());
     let d = koren.join(EXTERNE);
     fs::create_dir_all(&d)?;
@@ -793,7 +605,7 @@ pub fn uloz_posledne_id(koren: &Path, tema: &str, id: &str) -> io::Result<()> {
     for (k, i) in &v {
         t.push_str(&format!("{k} {i}\n"));
     }
-    fs::write(d.join(POSLEDNA), t)
+    fs::write(d.join(subor_poslednych(cesta)), t)
 }
 
 /// Súbor tém v koreni priečinka meraní (PC ho tam položí, synchronizácia ho prenesie na server): riadky
@@ -817,151 +629,15 @@ pub fn temy(text: Option<&str>) -> Vec<(String, String)> {
     v
 }
 
-/// **Synchronizácia:** z priečinka `_externe/` sa medzi serverom a PC prenášajú len surové súbory `SIFRA_…`;
+/// **Synchronizácia:** z priečinka `_externe/` sa medzi serverom a PC prenášajú len surové súbory `SIFRA_…` a `ODLOZENE_…`;
 /// dešifrované `HLASENIA_…`, stav PC a stav servera ostávajú tam, kde vznikli (dešifrované nikdy na server).
 pub fn nesynchronizovat(cesta: &str) -> bool {
     cesta.strip_prefix(EXTERNE).and_then(|z| z.strip_prefix('/')).is_some_and(|z| {
         let meno = z.rsplit('/').next().unwrap_or("");
-        !(meno.starts_with(SUROVE) && meno.ends_with(".txt") && z.split('/').count() == 3)
+        !([SUROVE, surove::ODLOZENE].iter().any(|z| meno.starts_with(z))
+            && meno.ends_with(".txt")
+            && z.split('/').count() == 3)
     })
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// PC: dešifrovanie
-// ---------------------------------------------------------------------------------------------------------------
-
-/// Cesta k tajnému kľúču na PC: `<rodič priečinka meraní>/KLUCE/hlasenia-tajny.txt`.
-pub fn cesta_tajneho(koren: &Path) -> Option<PathBuf> {
-    koren.parent().map(|p| p.join(PRIECINOK_KLUCOV).join(SUBOR_TAJNEHO))
-}
-
-/// Výsledok dešifrovania na PC (do okna a denníka len počty).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct VysledokPc {
-    pub nove: usize,
-    pub kriticke: usize,
-    /// nedešifrovateľné (smeti, zlý kľúč) – zahodené
-    pub smeti: usize,
-}
-
-fn citaj_spracovane(d: &Path) -> BTreeMap<String, u64> {
-    fs::read_to_string(d.join(SPRACOVANE))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|r| {
-            let (m, n) = r.trim().rsplit_once(' ')?;
-            Some((m.to_string(), n.parse().ok()?))
-        })
-        .collect()
-}
-
-fn zapis_spracovane(d: &Path, s: &BTreeMap<String, u64>) -> io::Result<()> {
-    let mut t = String::from("# H360: koľko bajtov surových súborov je už dešifrovaných (len PC)\n");
-    for (m, n) in s {
-        t.push_str(&format!("{m} {n}\n"));
-    }
-    let docasny = d.join(format!("{SPRACOVANE}.tmp"));
-    fs::write(&docasny, t)?;
-    fs::rename(docasny, d.join(SPRACOVANE))
-}
-
-/// **PC vlastníka:** dešifruje nové riadky surových súborov `_externe/RRRR-MM/<pseudonym>/SIFRA_*.txt` do
-/// čitateľných `HLASENIA_RRRR-MM-DD.txt` vedľa nich (pripisuje, nič nemaže). Kde skončil, si pamätá v
-/// [`SPRACOVANE`] (spracúvajú sa len celé riadky). Nedešifrovateľné správy sa zahodia (počet [`VysledokPc::smeti`]).
-pub fn desifruj_priecinok(koren: &Path, tajny: &[u8; 32]) -> io::Result<VysledokPc> {
-    let mut v = VysledokPc::default();
-    let ext = koren.join(EXTERNE);
-    let mut mesiace: Vec<PathBuf> =
-        fs::read_dir(&ext).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    mesiace.sort();
-    for m in mesiace {
-        let mut pseudonymy: Vec<PathBuf> = fs::read_dir(&m)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        pseudonymy.sort();
-        for d in pseudonymy {
-            let mut spracovane = citaj_spracovane(&d);
-            let mut zmena = false;
-            let mut subory: Vec<String> = fs::read_dir(&d)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n.starts_with(SUROVE) && n.ends_with(".txt"))
-                .collect();
-            subory.sort();
-            for meno in subory {
-                let od = spracovane.get(&meno).copied().unwrap_or(0);
-                let mut f = fs::File::open(d.join(&meno))?;
-                let dlzka = f.metadata()?.len();
-                if dlzka <= od {
-                    continue;
-                }
-                f.seek(SeekFrom::Start(od))?;
-                let mut b = Vec::new();
-                f.take(dlzka - od).read_to_end(&mut b)?;
-                // len celé riadky (server môže práve pripisovať)
-                let Some(koniec) = b.iter().rposition(|&c| c == b'\n') else { continue };
-                let den = meno.trim_start_matches(SUROVE).trim_end_matches(".txt");
-                let mut citatelne = String::new();
-                for r in String::from_utf8_lossy(&b[..=koniec]).lines() {
-                    let Some(p) = z_riadku_suroveho(r) else {
-                        if !r.trim().is_empty() {
-                            v.smeti += 1;
-                        }
-                        continue;
-                    };
-                    match desifruj(tajny, &p.sprava) {
-                        Ok(s) => {
-                            v.nove += 1;
-                            if s.text.lines().any(|l| l == "druh=kriticke") {
-                                v.kriticke += 1;
-                            }
-                            let cas = cas_utc(p.cas);
-                            // H477: časť fotky k hláseniu problému – zloží sa vedľa (FOTKA_<id>.jpg), do textu len riadok
-                            let text = if s
-                                .text
-                                .lines()
-                                .any(|l| l.strip_prefix("druh=") == Some(crate::problem::DRUH_FOTKA))
-                            {
-                                let hotova = crate::problem::zloz_fotku(&d, &s.text)?;
-                                let cast = s.text.lines().find(|l| l.starts_with("cast=")).unwrap_or("");
-                                format!(
-                                    "fotka k hláseniu problému ({cast}){}",
-                                    hotova.map_or(String::new(), |f| format!(
-                                        " – hotová: {}",
-                                        f.file_name().unwrap_or_default().to_string_lossy()
-                                    ))
-                                )
-                            } else {
-                                s.text.trim_end().to_string()
-                            };
-                            citatelne
-                                .push_str(&format!("=== prijaté relé {cas} UTC · id {} ===\n{text}\n", p.id));
-                        }
-                        Err(_) => v.smeti += 1,
-                    }
-                }
-                if !citatelne.is_empty() {
-                    let mut o = fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(d.join(format!("{CITATELNE}{den}.txt")))?;
-                    o.write_all(citatelne.as_bytes())?;
-                }
-                spracovane.insert(meno, od + koniec as u64 + 1);
-                zmena = true;
-            }
-            if zmena {
-                zapis_spracovane(&d, &spracovane)?;
-            }
-        }
-    }
-    Ok(v)
 }
 
 /// Čas `RRRR-MM-DD hh:mm:ss` (UTC).
@@ -973,99 +649,39 @@ pub fn cas_utc(cas: u64) -> String {
 #[cfg(test)]
 mod skusky {
     use super::*;
+    use std::path::PathBuf;
 
-    fn par(i: u8) -> ([u8; 32], String) {
-        par_klucov(&[i.wrapping_mul(53).wrapping_add(7); 40])
+    fn cesta_v(koren: &Path, rel: &str) -> PathBuf {
+        rel.split('/').fold(koren.to_path_buf(), |p, k| p.join(k))
     }
 
-    fn nahoda(i: u8) -> [u8; 40] {
-        let mut n = [0u8; 40];
-        for (j, b) in n.iter_mut().enumerate() {
+    const P: &str = "0123456789abcdef";
+
+    /// Kľúč krabičky [`P`] pre skúšky.
+    fn kluc(i: u8) -> KlucKrabicky {
+        let mut n = [0u8; kluc::NAHODA_B];
+        n[..8].copy_from_slice(&[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
+        for (j, b) in n[8..].iter_mut().enumerate() {
             *b = (j as u8).wrapping_mul(31).wrapping_add(i);
         }
-        n
+        KlucKrabicky::novy(&n).unwrap()
     }
 
-    /// **H360:** base64 podľa RFC 4648 10 (testovacie vektory) tam a späť.
-    #[test]
-    fn h360_base64() {
-        for (a, b) in [
-            ("", ""),
-            ("f", "Zg=="),
-            ("fo", "Zm8="),
-            ("foo", "Zm9v"),
-            ("foob", "Zm9vYg=="),
-            ("fooba", "Zm9vYmE="),
-            ("foobar", "Zm9vYmFy"),
-        ] {
-            assert_eq!(base64(a.as_bytes()), b);
-            assert_eq!(z_base64(b).unwrap(), a.as_bytes());
-        }
-        assert_eq!(z_base64("Zm9"), None);
-        assert_eq!(z_base64("Zm=v"), None);
-        assert_eq!(z_base64("Z!9v"), None);
-        let d: Vec<u8> = (0..=255).collect();
-        assert_eq!(z_base64(&base64(&d)).unwrap(), d);
-    }
-
-    /// **H360:** šifrovanie a dešifrovanie testovacím kľúčom; zlý kľúč, zmenená šifra a vymenený pseudonym → chyba;
-    /// každá správa má iný jednorazový kľúč.
-    #[test]
-    fn h360_sifrovanie() {
-        let (t, v) = par(1);
-        let text = "hlasenie=1\ndruh=suhrn\nteplota_max=71.5\nčas=ľščťž\n";
-        let s = zasifruj(&v, "0123456789abcdef", text.as_bytes(), &nahoda(1)).unwrap();
-        assert!(s.starts_with("OH1 0123456789abcdef "), "{s}");
-        let d = desifruj(&t, &s).unwrap();
-        assert_eq!((d.pseudonym.as_str(), d.text.as_str()), ("0123456789abcdef", text));
-        // zlý kľúč
-        let (t2, _) = par(2);
-        assert_eq!(desifruj(&t2, &s), Err(ChybaDesifrovania::Znacka));
-        // zmenená šifra (bajt uprostred)
-        let (_, telo) = tvar_spravy(&s).unwrap();
-        let mut b = z_base64(telo).unwrap();
-        b[70] ^= 1;
-        let zmenena = format!("OH1 0123456789abcdef {}", base64(&b));
-        assert_eq!(desifruj(&t, &zmenena), Err(ChybaDesifrovania::Znacka));
-        // vymenený pseudonym navonok (AAD)
-        let iny = s.replace("OH1 0123456789abcdef", "OH1 fedcba9876543210");
-        assert_eq!(desifruj(&t, &iny), Err(ChybaDesifrovania::Znacka));
-        // zlý bod R
-        let mut b = z_base64(telo).unwrap();
-        b[10] ^= 0x40;
-        assert!(desifruj(&t, &format!("OH1 0123456789abcdef {}", base64(&b))).is_err());
-        // smeti
-        for z in ["", "ahoj", "OH1 0123456789abcdef", "OH2 0123456789abcdef AAAA", "OH1 0123 AAAA"] {
-            assert_eq!(desifruj(&t, z), Err(ChybaDesifrovania::Tvar), "{z}");
-        }
-        // iná náhoda – iná šifra, rovnaký text
-        let s2 = zasifruj(&v, "0123456789abcdef", text.as_bytes(), &nahoda(2)).unwrap();
-        assert_ne!(s, s2);
-        assert_eq!(desifruj(&t, &s2).unwrap().text, text);
-        // zlý pseudonym a kľúč príjemcu
-        assert!(zasifruj(&v, "XYZ", b"x", &nahoda(1)).is_err());
-        assert!(zasifruj("04ab", "0123456789abcdef", b"x", &nahoda(1)).is_err());
-        // verejný kľúč v kóde je platný bod a dá sa zašifrovať
-        assert!(zasifruj(VEREJNY_KLUC, "0123456789abcdef", b"x", &nahoda(3)).is_ok());
-        assert!(
-            desifruj(&t, &zasifruj(VEREJNY_KLUC, "0123456789abcdef", b"x", &nahoda(3)).unwrap()).is_err()
-        );
-        // súbor s tajným kľúčom
-        assert_eq!(tajny_z_textu(&tajny_do_textu(&t, &v)).unwrap(), t);
-        assert!(tajny_z_textu(&tajny_do_textu(&t, &par(3).1)).is_err());
-        assert_eq!(verejny_k(&t), v);
-        assert!(platna_tema(TEMA) && platne_rele(RELE));
+    /// Správa OH2 krabičky [`P`] s číslom `n`.
+    fn sprava(k: &KlucKrabicky, n: u64, text: &str) -> String {
+        k.zasifruj(&[n as u8; oh2::S_B], n, text).unwrap()
     }
 
     /// **H360:** veľkosť – plný text [`NAJVIAC_TEXT_B`] po šifrovaní a base64 ≤ 4 096 B; delenie na najviac 3 časti
     /// po riadkoch, skrátenie a hlavička v každej časti.
     #[test]
     fn h360_velkost_a_delenie() {
-        let (t, v) = par(4);
-        let s = zasifruj(&v, "0123456789abcdef", &vec![b'x'; NAJVIAC_TEXT_B], &nahoda(4)).unwrap();
-        assert!(s.len() <= NAJVIAC_SPRAVA_B, "{}", s.len());
-        assert_eq!(desifruj(&t, &s).unwrap().text.len(), NAJVIAC_TEXT_B);
-        let h = hlavicka(Druh::Suhrn, "a1b2c3d4", "0123456789abcdef", "2026-12-22 08:00:00");
+        let kl = kluc(4);
+        let s = sprava(&kl, 1, &"x".repeat(NAJVIAC_TEXT_B));
+        assert_eq!(s.len(), NAJVIAC_SPRAVA_B);
+        assert_eq!(kl.desifruj(&s).unwrap().text.len(), NAJVIAC_TEXT_B);
+        assert!(platna_tema(TEMA) && platne_rele(RELE));
+        let h = hlavicka(Druh::Suhrn, "a1b2c3d4", P, "2026-12-22 08:00:00");
         // malé – jedna časť
         let c = rozdel(&h, &["den=2026-12-22 starty=1".to_string()], NAJVIAC_TEXT_B, NAJVIAC_CASTI);
         assert_eq!(c.len(), 1);
@@ -1082,9 +698,7 @@ mod skusky {
         assert!(!c[0].contains("skratene="));
         // všetky časti po šifrovaní ≤ 4 096 B
         for k in &c {
-            assert!(
-                zasifruj(&v, "0123456789abcdef", k.as_bytes(), &nahoda(5)).unwrap().len() <= NAJVIAC_SPRAVA_B
-            );
+            assert!(sprava(&kl, 5, k).len() <= NAJVIAC_SPRAVA_B);
         }
         // stredne veľké – 2 časti bez skrátenia, poradie riadkov zachované
         let riadky: Vec<String> = (0..80).map(|i| format!("r{i:03} {}", "y".repeat(40))).collect();
@@ -1164,8 +778,8 @@ mod skusky {
     /// po šifrovaní ≤ 4 096 B.
     #[test]
     fn h398_potrebne_casti_ako_rozdel() {
-        let (_, v) = par(8);
-        let h = hlavicka(Druh::Suhrn, "a1b2c3d4", "0123456789abcdef", "2026-12-22 08:00:00");
+        let kl = kluc(8);
+        let h = hlavicka(Druh::Suhrn, "a1b2c3d4", P, "2026-12-22 08:00:00");
         for n in [1usize, 10, 57, 58, 120, 333, 1000] {
             let riadky: Vec<String> =
                 (0..n).map(|i| format!("r{i:04} {}", "ž".repeat(i % 97) + &"x".repeat(i % 31))).collect();
@@ -1184,7 +798,7 @@ mod skusky {
         assert_eq!(c.len(), NAJVIAC_CASTI_DLHY);
         for (i, k) in c.iter().enumerate() {
             assert!(k.len() <= NAJVIAC_TEXT_B && k.contains(&format!("cast={}/8\n", i + 1)));
-            let s = zasifruj(&v, "0123456789abcdef", k.as_bytes(), &nahoda(i as u8)).unwrap();
+            let s = sprava(&kl, i as u64, k);
             assert!(s.len() <= NAJVIAC_SPRAVA_B, "{}", s.len());
         }
     }
@@ -1227,17 +841,6 @@ mod skusky {
         assert!(!platna_tema("kratka") && !platna_tema(&"a/".repeat(20)));
     }
 
-    /// **H360:** tajný kľúč vlastníka patrí k verejnému kľúču v kóde – len keď je nastavená premenná
-    /// `ORCHIDEA_H360_TAJNY` (cesta k `hlasenia-tajny.txt`; na PC vlastníka alebo pri vytvorení kľúča), inak nič.
-    #[test]
-    fn h360_tajny_kluc_vlastnika() {
-        let Some(c) = std::env::var_os("ORCHIDEA_H360_TAJNY") else { return };
-        let t = tajny_z_textu(&fs::read_to_string(c).unwrap()).unwrap();
-        assert_eq!(verejny_k(&t), VEREJNY_KLUC);
-        let s = zasifruj(VEREJNY_KLUC, "0123456789abcdef", b"skuska", &nahoda(9)).unwrap();
-        assert_eq!(desifruj(&t, &s).unwrap().text, "skuska");
-    }
-
     fn docasny(meno: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("orchidea-h360-{meno}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -1251,9 +854,9 @@ mod skusky {
     #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn h360_ukladanie_na_serveri() {
         let k = docasny("server");
-        let (_, v) = par(5);
+        let kl = kluc(5);
         let cas = 1_797_897_600; // 2026-12-22 00:00 UTC
-        let s = |i: u8| zasifruj(&v, "0123456789abcdef", format!("text {i}").as_bytes(), &nahoda(i)).unwrap();
+        let s = |i: u64| sprava(&kl, i, &format!("text {i}"));
         let p = |id: &str, c: u64, sprava: String| Prijata { id: id.into(), cas: c, sprava };
         let u = uloz_na_serveri(
             &k,
@@ -1265,7 +868,7 @@ mod skusky {
         assert_eq!(rel, "_externe/2026-12/0123456789abcdef/SIFRA_2026-12-22.txt");
         let t = fs::read_to_string(cesta_v(&k, &rel)).unwrap();
         assert_eq!(t.lines().count(), 2);
-        assert!(t.starts_with("a1 1797897605 OH1 0123456789abcdef "));
+        assert!(t.starts_with("a1 1797897605 OH2 0123456789abcdef "));
         // duplicita
         let u = uloz_na_serveri(&k, &[p("a1", cas + 5, s(1))]).unwrap();
         assert_eq!(u.duplicitne, 1);
@@ -1276,13 +879,13 @@ mod skusky {
         // ďalší deň má vlastný limit
         assert_eq!(uloz_na_serveri(&k, &[p("c1", cas + 86_400, s(8))]).unwrap().nove, 1);
         // posledné id (pre každú tému)
-        assert_eq!(posledne_id(&k, TEMA), None);
-        uloz_posledne_id(&k, TEMA, "c1").unwrap();
+        assert_eq!(posledne_id(&k, surove::Cesta::Zaloha, TEMA), None);
+        uloz_posledne_id(&k, surove::Cesta::Zaloha, TEMA, "c1").unwrap();
         let ina = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        uloz_posledne_id(&k, ina, "d2").unwrap();
-        uloz_posledne_id(&k, TEMA, "c2").unwrap();
-        assert_eq!(posledne_id(&k, TEMA).as_deref(), Some("c2"));
-        assert_eq!(posledne_id(&k, ina).as_deref(), Some("d2"));
+        uloz_posledne_id(&k, surove::Cesta::Zaloha, ina, "d2").unwrap();
+        uloz_posledne_id(&k, surove::Cesta::Zaloha, TEMA, "c2").unwrap();
+        assert_eq!(posledne_id(&k, surove::Cesta::Zaloha, TEMA).as_deref(), Some("c2"));
+        assert_eq!(posledne_id(&k, surove::Cesta::Zaloha, ina).as_deref(), Some("d2"));
         // témy servera
         assert_eq!(temy(None), vec![(RELE.to_string(), TEMA.to_string())]);
         let t =
@@ -1293,54 +896,11 @@ mod skusky {
         // synchronizácia: len surové súbory
         assert!(!nesynchronizovat(&rel));
         assert!(nesynchronizovat("_externe/_posledna.txt"));
+        assert!(nesynchronizovat("_externe/_prijate_0123456789abcdef.txt"));
         assert!(nesynchronizovat("_externe/2026-12/0123456789abcdef/HLASENIA_2026-12-22.txt"));
         assert!(nesynchronizovat("_externe/2026-12/0123456789abcdef/_spracovane.txt"));
         assert!(!nesynchronizovat("_prehlad.txt"));
         assert!(!nesynchronizovat("01 RPi 4 (aa)/x.txt"));
-        let _ = fs::remove_dir_all(&k);
-    }
-
-    /// **H360:** PC – dešifruje nové riadky do `HLASENIA_…` (pripisuje), smeti a cudzí kľúč zahodí, pamätá si, kde
-    /// skončil (druhý beh nič nové), nedokončený riadok počká; nič nemaže.
-    #[test]
-    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
-    fn h360_desifrovanie_na_pc() {
-        let k = docasny("pc");
-        let (t, v) = par(6);
-        let (_, cudzi) = par(7);
-        let cas = 1_797_897_600;
-        let p = |id: &str, sprava: String| Prijata { id: id.into(), cas: cas + 60, sprava };
-        let h = hlavicka(Druh::Kriticke, "a1b2c3d4", "0123456789abcdef", "2026-12-22 00:01:00");
-        let s1 = zasifruj(
-            &v,
-            "0123456789abcdef",
-            format!("{h}cast=1/1\nudalost=pad_klica\n").as_bytes(),
-            &nahoda(1),
-        );
-        let s2 = zasifruj(&cudzi, "0123456789abcdef", b"hlasenie=1\ndruh=suhrn\n", &nahoda(2));
-        uloz_na_serveri(&k, &[p("a1", s1.unwrap()), p("a2", s2.unwrap())]).unwrap();
-        let r = desifruj_priecinok(&k, &t).unwrap();
-        assert_eq!(r, VysledokPc { nove: 1, kriticke: 1, smeti: 1 });
-        let d = k.join("_externe/2026-12/0123456789abcdef");
-        let citatelne = fs::read_to_string(d.join("HLASENIA_2026-12-22.txt")).unwrap();
-        assert!(citatelne.contains("udalost=pad_klica") && citatelne.contains("id a1"), "{citatelne}");
-        // druhý beh – nič nové
-        assert_eq!(desifruj_priecinok(&k, &t).unwrap(), VysledokPc::default());
-        // pribudne riadok + nedokončený riadok
-        let s3 = zasifruj(&v, "0123456789abcdef", b"hlasenie=1\ndruh=suhrn\n", &nahoda(3)).unwrap();
-        uloz_na_serveri(&k, &[p("a3", s3)]).unwrap();
-        let mut f = fs::OpenOptions::new().append(true).open(d.join("SIFRA_2026-12-22.txt")).unwrap();
-        f.write_all(b"a4 1797897700 OH1 0123").unwrap();
-        drop(f);
-        assert_eq!(desifruj_priecinok(&k, &t).unwrap(), VysledokPc { nove: 1, kriticke: 0, smeti: 0 });
-        let citatelne2 = fs::read_to_string(d.join("HLASENIA_2026-12-22.txt")).unwrap();
-        assert!(citatelne2.starts_with(&citatelne) && citatelne2.contains("id a3"));
-        // surové ostali celé (nič sa nemaže)
-        assert_eq!(fs::read_to_string(d.join("SIFRA_2026-12-22.txt")).unwrap().lines().count(), 4);
-        assert_eq!(
-            cesta_tajneho(Path::new("/x/RPI/ZBER_MERANI")).unwrap(),
-            Path::new("/x/RPI/KLUCE/hlasenia-tajny.txt")
-        );
         let _ = fs::remove_dir_all(&k);
     }
 }

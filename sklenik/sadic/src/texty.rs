@@ -1352,6 +1352,80 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "old card data kept: {n} files ({velkost}), to the 1st partition {prvy} – checked by fingerprint; backup on \
          the PC: {kde}",
     ),
+    // H501: vlastné relé hlásení na karte (`kluc_hlaseni`)
+    (
+        "jadro.rele_hlaseni.je",
+        "hlavní cesta hlášení (relé) je na kartě nastavena",
+        "hlavná cesta hlásení (relé) je na karte nastavená",
+        "the main report route (relay) is set on the card",
+    ),
+    (
+        "jadro.rele_hlaseni.chyba_subor",
+        "hlavní cestu hlášení (relé) jsem na kartu nedoplnil – ve složce KLUCE chybí rele.txt",
+        "hlavnú cestu hlásení (relé) som na kartu nedoplnil – v priečinku KLUCE chýba rele.txt",
+        "the main report route (relay) was not added to the card – rele.txt is missing in the KLUCE folder",
+    ),
+    (
+        "jadro.rele_hlaseni.nie_je",
+        "hlavní cesta hlášení (relé) není nastavena – {e}",
+        "hlavná cesta hlásení (relé) nie je nastavená – {e}",
+        "the main report route (relay) is not set – {e}",
+    ),
+    // H499: kľúč hlásení krabičky (`kluc_hlaseni`)
+    (
+        "jadro.kluc_hlaseni.ostal_neulozil",
+        "klíč hlášení krabičky {p}: zůstal na kartě, do počítače se neuložil – {e}",
+        "kľúč hlásení krabičky {p}: ostal na karte, na počítač sa neuložil – {e}",
+        "report key of box {p}: kept on the card, not saved to the PC – {e}",
+    ),
+    (
+        "jadro.kluc_hlaseni.ostal",
+        "klíč hlášení krabičky {p}: zůstal na kartě, je i na tomto počítači",
+        "kľúč hlásení krabičky {p}: ostal na karte, je aj na tomto počítači",
+        "report key of box {p}: kept on the card, also on this PC",
+    ),
+    (
+        "jadro.kluc_hlaseni.ostal_bez_pc",
+        "klíč hlášení krabičky {p}: zůstal na kartě (sběrač měření na tomto počítači není)",
+        "kľúč hlásení krabičky {p}: ostal na karte (zberač meraní na tomto počítači nie je)",
+        "report key of box {p}: kept on the card (there is no measurement collector on this PC)",
+    ),
+    (
+        "jadro.kluc_hlaseni.novy_po_poskodenom",
+        "klíč hlášení krabičky {p}: nový (na staré kartě byl poškozený), na kartě i na tomto počítači",
+        "kľúč hlásení krabičky {p}: nový (na starej karte bol poškodený), na karte aj na tomto počítači",
+        "report key of box {p}: new (the one on the old card was damaged), on the card and on this PC",
+    ),
+    (
+        "jadro.kluc_hlaseni.novy",
+        "klíč hlášení krabičky {p}: nový, na kartě i na tomto počítači",
+        "kľúč hlásení krabičky {p}: nový, na karte aj na tomto počítači",
+        "report key of box {p}: new, on the card and on this PC",
+    ),
+    (
+        "jadro.kluc_hlaseni.vlastny_po_poskodenom",
+        "klíč hlášení na staré kartě byl poškozený: krabička si vytvoří vlastní, když na ní někdo zapne hlášení",
+        "kľúč hlásení na starej karte bol poškodený: krabička si vytvorí vlastný, keď na nej niekto zapne hlásenia",
+        "the report key on the old card was damaged: the box makes its own when somebody turns reports on",
+    ),
+    (
+        "jadro.kluc_hlaseni.vlastny",
+        "klíč hlášení: krabička si vytvoří vlastní, když na ní někdo zapne hlášení",
+        "kľúč hlásení: krabička si vytvorí vlastný, keď na nej niekto zapne hlásenia",
+        "report key: the box makes its own when somebody turns reports on",
+    ),
+    (
+        "jadro.kluc_hlaseni.nepripravil",
+        "klíč hlášení se nepřipravil ({e}) – krabička si vytvoří vlastní",
+        "kľúč hlásení sa nepripravil ({e}) – krabička si vytvorí vlastný",
+        "the report key was not prepared ({e}) – the box makes its own",
+    ),
+    (
+        "jadro.kluc_hlaseni.nezapisal",
+        "klíč hlášení se na kartu nezapsal",
+        "kľúč hlásení sa na kartu nezapísal",
+        "the report key was not written to the card",
+    ),
     (
         "jadro.zachovat.ostala",
         "Záloha dat staré karty zůstala na PC: {kde} – kartu zapište znovu (Zapisovač zálohu použije sám; příkaz: \
@@ -1779,6 +1853,7 @@ mod skusky {
             include_str!("formatuj.rs"),
             include_str!("zachovaj.rs"),
             include_str!("priprava.rs"),
+            include_str!("kluc_hlaseni.rs"),
         ];
         for (k, _, sk, _) in KATALOG.iter().filter(|(k, ..)| k.starts_with("jadro.")) {
             if !sk.contains('{') {

@@ -10,22 +10,47 @@ Cez Vianoce sa do kanála nič nevydáva.
 
 ## Kto podpisuje
 
-Len **vlastník** na svojom počítači. Súkromný kľúč (`kanal-pouzivatel-tajny.txt`) je **len v priečinku kľúčov na
-jeho počítači** – nikdy v repozitári, e-maile, cloude ani na GitHube. Verejný kľúč je konštanta `VEREJNY_KLUC`
-v `sklenik/korene/src/kanal.rs`. Vydanie podpísané iným kľúčom krabička odmietne.
+Len **vlastník** na svojom počítači. Od H500 je podpis **dvojitý** – ECDSA P-384 a SLH-DSA-SHA2-128s, platia len oba naraz
+(tvar, kontext a vzory: `docs/dvojpodpis.md`). Tajné kľúče (`kanal-tajne-kluce.dpapi`) sú **len v priečinku `KLUCE` na jeho
+počítači**, chráni ich Windows a zálohu na USB heslo – nikdy v repozitári, e-maile, cloude ani na GitHube. Verejné kľúče sú
+konštanta `VEREJNY_KLUC` v `sklenik/korene/src/kanal.rs`. Vydanie podpísané inými kľúčmi krabička odmietne.
 
-Nový pár (len keby sa kľúč stratil alebo unikol): `orchidea-zberac --kanal-kluce <priečinok mimo repozitára>` – a
-nový verejný kľúč do `VEREJNY_KLUC`. Krabičky so starým kľúčom vtedy treba raz prepáliť (alebo im ešte starým kľúčom
-vydať verziu s novým kľúčom).
+**Kým je `VEREJNY_KLUC` prázdny, kanál sa vôbec nespustí** – krabička nič nesťahuje a v denníku je riadok
+`aktualizácie (H500): kanál je VYPNUTÝ – tento program ešte nemá verejné kľúče vydavateľa …`. Postup: vlastník spustí
+`KLUCE-VYTVORIT.bat` a `KLUCE-ZALOHA.bat` (do `KLUCE` ich uloží zberač), pošle `VEREJNE-KLUCE.TXT` vláknu A, vlákno A doplní `VEREJNY_KLUC` (preklad stráži dĺžky
+a odmietne skúšobný kľúč) a nová zostava ide na kartu aj do zberača.
+
+**Kontrola kľúčov v programe (H503):** skúška `h503_verejny_kluc_v_programe` zastaví preklep (veľké číslice, bod mimo krivky).
+Odtlačok kľúčov v programe je v súhrne CI, na začiatku denníka zberača, v denníku krabičky
+(`aktualizácie (H503): verejné kľúče aktualizácií v tomto programe: odtlačok …`) a vypíše ho
+`orchidea-zberac --kluce-odtlacok` – ten ho aj porovná s `VEREJNE-KLUCE.TXT` (**SEDÍ** / **NESEDÍ**). Musí byť rovnaký ako
+`odtlacok=` v tom súbore; inak kartu nezapisuj.
+
+Nové kľúče (len keby sa staré stratili aj so zálohou alebo unikli): starý priečinok `KLUCE` odlož, spusti
+`KLUCE-VYTVORIT.bat` a doplň `VEREJNY_KLUC`. Krabičky so starými verejnými kľúčmi vtedy treba raz prepáliť (alebo im ešte
+starými kľúčmi vydať verziu s novými).
+
+## Ochrana proti staršiemu stavu (H500)
+
+Krabička prijme len verziu s **neskorším časom zostavenia**, ako má bežiaci program, a navyše **nie staršiu, ako už raz prijala**.
+Najvyšší prijatý čas zostavenia a najvyšší prijatý čas nastavení (`nastavenia_cas`) si drží na 2. oddiele v dvoch kópiách
+(`ORCHIDEA/KANAL/PRIJATE.TXT`, `PRIJATE-2.TXT`, každá s kontrolným odtlačkom), takže platia aj vtedy, keď beží starší program
+z karty. Zapisujú sa hneď po overení podpisu a len keď narastú.
+
+- **Záznam chýba, je poškodený, alebo sa karta nedá prečítať:** krabička sa nezastaví – platí aspoň čas bežiaceho programu, dôvod je
+  v denníku a záznam vznikne znova pri najbližšom overenom stave. Jedna poškodená kópia nevadí.
+- **Pre vydávanie:** oprava zlého vydania je vždy **nová zostava s neskorším časom**. Staršie vydanie krabička, ktorá už videla
+  novšie, odmietne riadkom `ODMIETNUTÉ – verzia … je staršia ako už prijatá` – platí to aj pri prechode zo skúšobného kanála
+  na stabilný. Balík s časom v budúcnosti nástroj nepodpíše.
 
 ## Ako vydať
 
 1. Vyber verziu, ktorá **už beží bez chýb na krabičkách vlastníka** (balík `klic-aarch64` z vydania
    `aktualizacia-klic`: stiahni `aktualizacia-klic-aarch64.tar.gz` a rozbaľ – vznikne priečinok `klic-aarch64`).
 2. Na svojom počítači:
-   `orchidea-zberac --kanal-vydanie <cesta k kanal-pouzivatel-tajny.txt> <priečinok klic-aarch64> <výstupný priečinok>`
+   `orchidea-zberac --kanal-vydanie <priečinok KLUCE> <priečinok klic-aarch64> <výstupný priečinok>`
    Nástroj overí balík (BLAKE3 každého súboru), zapíše `stav-pouzivatel.txt`, podpis `stav-pouzivatel.podpis`
-   (overí ho verejným kľúčom v programe) a súbory balíka pod menami `klic-aarch64--init`,
+   (overí ho verejnými kľúčmi v programe) a súbory balíka pod menami `klic-aarch64--init`,
    `klic-aarch64--usr--bin--…`. Hotový výstup ešte raz prečíta z disku a posúdi ho **presne ako krabička** (podpis,
    veľkosť a BLAKE3 každého súboru pod menom súboru vydania); dve cesty balíka, ktoré by dali rovnaké meno súboru
    vydania, sú chyba. Kedykoľvek neskôr to isté urobí `orchidea-zberac --kanal-over <priečinok>` – aj nad súbormi
@@ -56,7 +81,7 @@ bez záznamníka: každý štart je pokus. **Reštart človekom** počas overeni
 verzia sa pred reštartom potvrdí; skôr sa taký reštart neráta ako pokus. Krabičky vlastníka so zberačom: bez zmeny (2 pokusy).
 
 **Núdzová cesta (H356):** keď overenie certifikátu GitHubu zlyhá **3 dni po sebe** (zlé hodiny, staré koreňové
-autority), krabička stiahne stav a súbory **bez overenia certifikátu**. Obsah chráni ďalej podpis ECDSA a BLAKE3,
+autority), krabička stiahne stav a súbory **bez overenia certifikátu**. Obsah chráni ďalej dvojitý podpis a BLAKE3,
 staršiu verziu nepustí čas zostavenia. V denníku riadok `AKTUALIZACIA_NUDZA tls=…`. Každá ďalšia kontrola skúša
 najprv bežné overenie.
 
@@ -75,11 +100,11 @@ nemajú (jeden výpadok = celá kontrola o hodinu znova).
 ## Skúšobný kanál (H356)
 
 Riadok **`kanal_pouzivatel=skuska`** v `SKLENIK.TXT` (Zapisovač ho nepíše; predvolené `stabilny`) prepne krabičku na
-vydanie **`pouzivatel-skuska`**. Všetko ostatné je rovnaké – ten istý verejný kľúč, ten istý podpísaný stav (riadok
+vydanie **`pouzivatel-skuska`**. Všetko ostatné je rovnaké – tie isté verejné kľúče, ten istý podpísaný stav (riadok
 `kanal=pouzivatel-stabilne` sa nemení), takže overenú verziu stačí zo skúšky **preniesť** do `pouzivatel-stabilne`
 (nahrať tie isté súbory), nepodpisuje sa znova.
 
-Príprava: `orchidea-zberac --kanal-vydanie <tajný súbor> <priečinok klic-aarch64> <výstup> skuska` (štvrtý argument
+Príprava: `orchidea-zberac --kanal-vydanie <priečinok KLUCE> <priečinok klic-aarch64> <výstup> skuska` (štvrtý argument
 `stabilny` alebo nič = stabilný kanál; mení sa len to, akú značku nástroj vypíše).
 
 ### Postup skúšky na 02 (pred vydaním rodine)
@@ -150,7 +175,7 @@ Na konci vráť `kanal_pouzivatel=stabilny` (alebo riadok zmaž) a prenes overen
 
 Relácie Claude nesmú vytvárať vydania na GitHube (REST 403), preto nahráva počítač vlastníka cez oficiálny
 **GitHub CLI** (`gh`), prihlásený jeho účtom. Skript `nastroje/windows/VYDAT-AKTUALIZACIU.bat` patrí do priečinka
-`RPI\VYDANIE` (tajný kľúč hľadá len v `RPI\KLUCE\kanal-pouzivatel-tajny.txt`).
+`RPI\VYDANIE` (tajné kľúče hľadá len v `RPI\KLUCE\kanal-tajne-kluce.dpapi`).
 
 **Jednorazová príprava (raz na PC, asi 5 minút):**
 
@@ -188,9 +213,8 @@ len podpísaný stav a súbory balíka, a to **až po súhlase vlastníka**.
    `PODPISAT-VYDANIE.bat` (z repozitára `nastroje/windows/`);
 3. vlastníkovi (cez vlákno A) pošle meno priečinka a „čo je nové“.
 
-**Vlastník – jeden krok:** v Prieskumníkovi otvorí ten priečinok a na `PODPISAT-VYDANIE.bat` **pretiahne súbor
-kľúča** `kanal-pouzivatel-tajny.txt` (alebo dvakrát klikne na skript a kľúč vyberie v okne). Skript nájde
-`orchidea-zberac.exe` v priečinku meraní, podpíše (`--kanal-vydanie … <kanál>`), hotový priečinok `podpisane`
+**Vlastník – jeden krok:** v Prieskumníkovi otvorí ten priečinok a **dvakrát klikne** na `PODPISAT-VYDANIE.bat`. Skript nájde
+priečinok `KLUCE` vedľa priečinka meraní a `orchidea-zberac.exe` v priečinku meraní, podpíše (`--kanal-vydanie … <kanál>`), hotový priečinok `podpisane`
 skontroluje ako krabička (`--kanal-over`) a ukáže **HOTOVO** alebo **CHYBA**. Potom vlastník napíše „podpísané,
 nahraj“. Skript nič nemaže ani neprepisuje (ak `podpisane` už je, skončí); výpis zapíše do `podpis-vystup.txt`.
 
@@ -213,14 +237,14 @@ Krabička 02 (X96) s obrazom u používateľa si sama stiahne novú verziu zo sk
 2. **Príkazový riadok.** V Prieskumníkovi otvor priečinok, kde je `orchidea-zberac.exe` (priečinok meraní), klikni
    do riadku s cestou, napíš `cmd` a stlač Enter.
 3. **Kontrola programu.** Napíš `start /wait "" orchidea-zberac.exe --kanal-vydanie` a Enter. Má sa vypísať riadok
-   `použitie: orchidea-zberac --kanal-vydanie <tajný súbor> <priečinok balíka> <výstup> [stabilny|skuska]`.
+   `použitie: orchidea-zberac --kanal-vydanie <priečinok KLUCE> <priečinok balíka> <výstup> [stabilny|skuska]`.
    Ak sa nevypíše (alebo v ňom chýba `[stabilny|skuska]`), program je starý – napíš to vláknu A a nepokračuj.
 4. **Podpis.** Jeden riadok (cesty uprav podľa seba; úvodzovky nechaj):
-   `start /wait "" orchidea-zberac.exe --kanal-vydanie "<priečinok kľúčov>\kanal-pouzivatel-tajny.txt" "%USERPROFILE%\Downloads\aktualizacia-klic-aarch64\klic-aarch64" "%USERPROFILE%\Downloads\kanal-skuska" skuska`
+   `start /wait "" orchidea-zberac.exe --kanal-vydanie "<priečinok KLUCE>" "%USERPROFILE%\Downloads\aktualizacia-klic-aarch64\klic-aarch64" "%USERPROFILE%\Downloads\kanal-skuska" skuska`
    Na konci má byť: `vydanie kanála pouzivatel-skuska pripravené v …: verzia … (16 súborov + stav-pouzivatel.txt +
    stav-pouzivatel.podpis) – nahraj ho do vydania so značkou pouzivatel-skuska`. V priečinku `kanal-skuska` je potom
    toľko súborov, koľko hovorí riadok, a dva navyše (stav a podpis) – pri balíku s 16 súbormi spolu 18.
-   Chyba `… iný tajný kľúč?` = nesprávny súbor kľúča; nič sa nepodpísalo.
+   Chyba `… iný tajný kľúč?` = kľúče nepatria k programu; nič sa nepodpísalo.
 5. **Vydanie na GitHube.** Otvor <https://github.com/tarzanislav/orchidea/releases/new> (to isté: Releases →
    „Draft a new release“):
    - „Choose a tag“ → napíš `pouzivatel-skuska` → klikni „Create new tag“ (pod tým, čo si napísal);
@@ -259,7 +283,9 @@ súbory – z 1. oddielu `aktualizacia\stav.txt` a `aktualizacia\kanal.txt` (ak 
 | `verzia … čaká na okno zápisu na kľúč` | verzia je, obraz ešte nebol zhasnutý 10 minút |
 | `verzia … pripravená – reštart, keď sa nepozerá` | stiahnuté, overené a na kľúči; čaká na 10 minút bez ovládača |
 | `nič nové – verzia … nie je novšia ako …` | vydaná verzia nie je novšia ako tá v krabičke |
-| `ODMIETNUTÉ – podpis stavu kanála ✗` | stav alebo podpis nesedí (iný kľúč, zmenený súbor) |
+| `ODMIETNUTÉ – podpis stavu kanála ✗` | stav alebo niektorý z dvoch podpisov nesedí (iný kľúč, zmenený súbor) |
+| `ODMIETNUTÉ – verzia … je staršia ako už prijatá` | krabička už videla novšie podpísané vydanie (H500) |
+| `kanál je VYPNUTÝ – tento program ešte nemá verejné kľúče` | zostava bez verejných kľúčov (H500) |
 | `ODMIETNUTÉ – … BLAKE3 nesedí` / `veľkosť …` / `vo vydaní chýba (404)` | súbor vo vydaní je iný alebo chýba |
 | `… – znova o 1 h` | chyba siete alebo kľúča (bez internetu, zlý čas, plný kľúč) |
 
@@ -285,21 +311,20 @@ je 10 minút po štarte).
   ORCHIDEA_KANAL_ARCH=aarch64 cargo test -p sklenik-klic -- --ignored --nocapture kanal_proti_serveru` (celé kolo
   klienta nanečisto – stiahne a overí, na počítači s iným procesorom nezapisuje).
 - **Nácvik bez tajného kľúča vlastníka** (nezávislý rozhodca `nastroje/kanal_github_rozhodca.py`):
-  1. `orchidea-zberac --kanal-kluce <priečinok mimo repozitára>` – skúšobný pár, vypíše verejný kľúč;
-  2. `ORCHIDEA_KANAL_TAJNY=… ORCHIDEA_KANAL_BALIK=<priečinok balíka> ORCHIDEA_KANAL_VYSTUP=<von>
-     ORCHIDEA_KANAL_KLUC=<verejný> cargo test -p sklenik-zberac -- --ignored --nocapture kanal_nacvik_vydania`
-     (ten istý kód ako `--kanal-vydanie`, len overuje skúšobným kľúčom);
+  1. kľúče sú **verejné skúšobné** (`docs/dvojpodpis.md`) – nič netreba vytvárať;
+  2. `ORCHIDEA_KANAL_BALIK=<priečinok balíka> ORCHIDEA_KANAL_VYSTUP=<von> cargo test -p sklenik-zberac -- --ignored
+     --nocapture kanal_nacvik_vydania` (ten istý kód ako `--kanal-vydanie`) – vypíše `ORCHIDEA_KANAL_KLUC=…`;
   3. `python3 nastroje/kanal_github_rozhodca.py server <von>` – vypíše `ORCHIDEA_KANAL_ADRESA=…`;
-  4. `ORCHIDEA_KANAL_ADRESA=… ORCHIDEA_KANAL_KLUC=<verejný> cargo test -p sklenik-klic -- --ignored --nocapture
+  4. `ORCHIDEA_KANAL_ADRESA=… ORCHIDEA_KANAL_KLUC=<P-384>,<SLH-DSA> cargo test -p sklenik-klic -- --ignored --nocapture
      kanal_proti_serveru`.
 - **Zverejnené vydanie zvonku:** `python3 nastroje/kanal_github_rozhodca.py stiahni pouzivatel-skuska <priečinok>`
-  (nezávislý klient) a `orchidea-zberac --kanal-over <priečinok>` (podpis kľúčom v programe, veľkosti, BLAKE3).
+  (nezávislý klient) a `orchidea-zberac --kanal-over <priečinok>` (podpis kľúčmi v programe, veľkosti, BLAKE3).
 - **Kde ide HTTPS len cez sprostredkovateľa** (vývojové prostredie): `python3 nastroje/kanal_github_rozhodca.py
   tunel --koren <autorita.pem> <autorita.der>` vypíše `ORCHIDEA_KANAL_KOREN=…` a `ORCHIDEA_KANAL_PREKLAD=…`; s nimi
   ide `kanal_proti_serveru` proti skutočnému GitHubu skutočným klientom (TLS končí u sprostredkovateľa, odpovede
   HTTP sú GitHubu).
 
-**Zmerané 25. 12. 2026** [F]: nástroj (kód `--kanal-vydanie`) podpísal skúšobným kľúčom skutočný balík z 21. 12.
+**Zmerané 25. 12. 2026, ešte s predošlým podpisom** [F]: nástroj (kód `--kanal-vydanie`) podpísal skúšobným kľúčom skutočný balík z 21. 12.
 (16 súborov, 31,5 MB) a podpis overil aj nezávislý `openssl dgst -verify`; skutočný klient ho z rozhodcu stiahol
 (s `Content-Length` za 0,5 s; po kúskoch pri 3 MB/s za 11 s), zapísal bajt po bajte zhodne a štartér ho vzal na
 skúšku; zmenený znak stavu, chýbajúci podpis, bajt v poslednom súbore, súbor o bajt väčší aj menší, chýbajúci súbor,
@@ -314,7 +339,7 @@ hlásení, limity kritických správ, podrobné meranie, téma relé. Krabička 
 zoznamu a v medziach a len novšie ako uložené – **aj keď stav nenesie novú verziu** (stav len s nastaveniami nemá
 riadok `druh=` → „nič nové“, nič sa nesťahuje). Staršie KLÍČE (H350) tieto riadky preskočia.
 
-- `orchidea-zberac --kanal-nastavenia <tajný súbor> <súbor nastavení> <výstup> [stabilny|skuska]` – balík zo
+- `orchidea-zberac --kanal-nastavenia <priečinok KLUCE> <súbor nastavení> <výstup> [stabilny|skuska]` – balík zo
   staršieho `stav-pouzivatel.txt` vo výstupe ostane, nahradia sa len nastavenia; nahraj `stav-pouzivatel.txt` a
   `.podpis`.
 - `--kanal-vydanie` nastavenia zo staršieho stavu vo výstupe zachová.

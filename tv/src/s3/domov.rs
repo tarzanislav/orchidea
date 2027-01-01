@@ -446,6 +446,14 @@ impl DomovS3 {
         AkciaS3::Prekresli(self.oblast_hlasenia())
     }
 
+    /// **H497:** hlásenie preč (detail, na ktorý sa čakalo, prišiel).
+    pub fn zrus_hlasenie(&mut self) {
+        if self.hlasenie.take().is_some() {
+            self.verzia = crate::domov::nova_verzia();
+            self.casti.clear();
+        }
+    }
+
     /// **H215 (bod 6):** riadky Domova z Nastavení S3 (poradie, vypnuté) – pri zmene nové rozloženie, zameranie ostane
     /// na tej istej položke, ak je. Vracia, či sa obraz zmenil (vtedy prekresliť celý obsah).
     pub fn nastav_riadky(&mut self, riadky: Vec<(String, bool)>) -> bool {

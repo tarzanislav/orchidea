@@ -136,6 +136,19 @@ jobs:
             cargo test --locked --release -p orchidea-kryptografia -p orchidea-siet -p sklenik-korene --test wycheproof \
               -- --nocapture | grep '^WYCHEPROOF'
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # H500: dvojitý podpis aktualizácií (ECDSA P-384 a SLH-DSA-SHA2-128s) krížovo s OpenSSL oboma smermi. OpenSSL
+      # na stroji CI je 3.0 a SLH-DSA nevie, preto obraz Pythonu na Debiane 13 (libcrypto 3.5); bez siete, len číta
+      - name: H500 – dvojitý podpis krížovo s OpenSSL (kontajner Debian 13)
+        if: matrix.meno == 'Linux x86-64'
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --locked --release -p orchidea-kryptografia --example dvojpodpis
+          docker pull -q python:3.13-slim-trixie
+          { echo "### Dvojitý podpis (H500) – rozhodca OpenSSL"; echo '```'
+            docker run --rm --network none -v "$PWD:/w:ro" -w /w python:3.13-slim-trixie \
+              python3 -I nastroje/dvojpodpis_rozhodca.py target/release/examples/dvojpodpis
+            echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       # F8: KRESLENIE (snímka NV12 → rámec aplikácie) v skutočnom OpenGL ES – Mesa llvmpipe je nezávislý rozhodca
       # (výrobok knižnice Mesa nelinkuje, funkcie GL dostane od aplikácie). Najprv presne ES 2.0 ako vc4 (RPi 3 B+),
       # potom ES 3.x ako Panfrost (S905X3) – vtedy má „aplikácia“ viazaný aj vlastný VAO.
@@ -582,6 +595,9 @@ jobs:
           target/release/orchidea-zberac.exe --balik "$b" zberac windows-x86_64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > "$t/balik-popis.txt"
           cmp "$t/balik-popis.txt" "$b/popis.txt" || { echo "::error::--balik: výstup sa nezhoduje s popis.txt (podsystém GUI)"; exit 1; }
           tee -a "$GITHUB_STEP_SUMMARY" < "$t/balik-popis.txt"
+          # H503: odtlačok verejných kľúčov kanála v zberači; neplatné kľúče zastavia beh
+          target/release/orchidea-zberac.exe --kluce-odtlacok > "$t/odtlacok.txt" 2>&1 || { cat "$t/odtlacok.txt"; echo "::error::verejné kľúče kanála v programe neplatia"; exit 1; }
+          sed 's/^/- H503: /' "$t/odtlacok.txt" | tee -a "$GITHUB_STEP_SUMMARY"
       # H468: sťahovač IPTV ide do vydania rovnako ako zberač – priečinok baliky/stahovac-windows-x86_64 (exe a návod)
       # H469: aplikácia ORCHIDEA s oknom – orchidea.exe (podsystém GUI – výstup volieb ide do súboru); --snimka nakreslí
       # prvú obrazovku (pridanie zdroja) bez okna do PNG – skúška, že obrazovky TV bežia vo Windows
@@ -607,6 +623,44 @@ jobs:
           echo "### ORCHIDEA pre Windows (H469): $v · ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Zberač meraní – prenos cez slučku IPv6 vo Windows (R247)
         run: cargo test --locked --release -p sklenik-zberac -p sklenik-korene -p sklenik-merania -p orchidea-zberac-okno
+      # H500: kľúče vydavateľa skutočným skriptom vlastníka (DPAPI, cesta s medzerou a diakritikou, pauza bez klávesnice);
+      # druhé spustenie nič neprepíše. Heslo zálohy sa píše do konzoly – to skript v CI nevie, skúša ho cargo test
+      - name: H500 – KLUCE-VYTVORIT.bat, podpis kľúčmi z DPAPI (jednorazové skúšobné kľúče)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rpi = Join-Path $env:RUNNER_TEMP 'H500 skúška'
+          $kluce = Join-Path $rpi 'KLUCE'
+          New-Item -ItemType Directory -Force $kluce, (Join-Path $rpi 'ZBER_MERANI') | Out-Null
+          Copy-Item target/release/orchidea-zberac.exe (Join-Path $rpi 'ZBER_MERANI')
+          Copy-Item nastroje/windows/KLUCE-VYTVORIT.bat $kluce
+          $bat = Join-Path $kluce 'KLUCE-VYTVORIT.bat'
+          $tajne = Join-Path $kluce 'kanal-tajne-kluce.dpapi'
+          foreach ($i in 1, 2) {
+            $r = Start-Process cmd -ArgumentList "/c `"`"$bat`" < nul`"" -Wait -PassThru -NoNewWindow
+            if ($r.ExitCode -ne 0) { throw "KLUCE-VYTVORIT.bat: beh $i skončil kódom $($r.ExitCode)" }
+            $h = (Get-FileHash $tajne).Hash
+            if ($i -eq 1) { $prvy = $h } elseif ($h -ne $prvy) { throw 'druhé spustenie zmenilo tajné kľúče' }
+          }
+          # záloha a obnova sa pýtajú na disk a heslo (tu nejde); bez disku skončia, ale musia spoznať, že ich program vie
+          foreach ($m in 'KLUCE-ZALOHA', 'KLUCE-OBNOVA') {
+            Copy-Item "nastroje/windows/$m.bat" $kluce
+            $von = Join-Path $rpi "$m.txt"
+            # cesty bez úvodzoviek: skript sa spustí priamo v priečinku KLUCE
+            Start-Process cmd -ArgumentList "/c $m.bat < nul > ..\$m.txt 2>&1" -WorkingDirectory $kluce -Wait -NoNewWindow
+            $t = [IO.File]::ReadAllText($von)
+            Write-Host $t
+            if (-not $t.Contains('disk nie je pripojen')) { throw "$m.bat neprišiel po otázku na disk" }
+          }
+          $v = Get-Content -Encoding utf8 (Join-Path $kluce 'VEREJNE-KLUCE.TXT')
+          if (-not ($v -match '^p384=04[0-9a-f]{192}$') -or -not ($v -match '^slhdsa=[0-9a-f]{64}$')) { throw 'VEREJNE-KLUCE.TXT nemá oba verejné kľúče' }
+          # podpis balíka kľúčmi z chráneného súboru
+          $balik = Join-Path $rpi 'balik'
+          New-Item -ItemType Directory -Force $balik | Out-Null
+          Copy-Item aktualizacia/zberac-windows-x86_64/popis.txt $balik
+          $r = Start-Process target/release/orchidea-zberac.exe -ArgumentList '--podpis-balika', "`"$balik`"", "`"$kluce`"" -Wait -PassThru
+          if ($r.ExitCode -ne 0 -or -not (Select-String -Quiet 'alg=ecdsa-p384-sha384\+slh-dsa-sha2-128s' (Join-Path $balik 'popis.podpis'))) { throw 'podpis balíka kľúčmi z DPAPI zlyhal' }
+          "### H500: KLUCE-VYTVORIT.bat a podpis kľúčmi z DPAPI vo Windows – v poriadku" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
       - name: Okno zberača – prvé spustenie, 6 kariet (grafy, server zberača), tmavý a svetlý vzhľad, krížik, spotreba limitu (vymyslené údaje)
         shell: bash
         run: |

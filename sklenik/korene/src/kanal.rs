@@ -8,18 +8,18 @@
 //!
 //! - [`STAV`] – `stav-pouzivatel.txt`: riadok `kanal=pouzivatel-stabilne` a popis balíka `klic-<procesor>` v tvare
 //!   `popis.txt` (R264: druh, procesor, verzia, čas zostavenia, `subor=<cesta> <veľkosť> <BLAKE3>`);
-//! - [`PODPIS`] – `stav-pouzivatel.podpis`: podpis ECDSA P-256 so SHA-256 nad
-//!   `"ORCHIDEA kanal pouzivatel v1\n" ‖ stav-pouzivatel.txt` ([`OBLAST`]), tvar `alg=ecdsa-p256-sha256`,
-//!   `podpis=<r ‖ s šestnástkovo>` (rovnaký ako `popis.podpis` zberača, H328);
+//! - [`PODPIS`] – `stav-pouzivatel.podpis`: **dvojitý podpis** (H500) ECDSA P-384 a SLH-DSA-SHA2-128s nad
+//!   `kontext ‖ 0x0A ‖ stav-pouzivatel.txt` ([`dvojpodpis`], kontext [`KONTEXT`]); platí, len ak sedia oba;
 //! - každý súbor balíka pod menom [`subor_vydania`] (`klic-aarch64--init`, `klic-aarch64--usr--bin--hevc_meranie`…).
 //!
 //! Podpis kryje stav a stav kryje odtlačkom BLAKE3 každý súbor – **kto nemá súkromný kľúč, nevie krabičke podstrčiť
-//! nič** (ani s ukradnutým účtom GitHubu). Verejný kľúč je konštanta [`VEREJNY_KLUC`]; súkromný kľúč **nikdy nie je
-//! v repozitári** – je len na počítači vlastníka (`orchidea-zberac --kanal-kluce`, `--kanal-podpis`).
+//! nič** (ani s ukradnutým účtom GitHubu). Verejné kľúče sú konštanta [`VEREJNY_KLUC`]; tajné kľúče **nikdy nie sú
+//! v repozitári** – sú len na počítači vlastníka (`orchidea-zberac --kanal-kluce`).
 //!
-//! Krabička nainštaluje len **novšiu** verziu (iná verzia a neskorší čas zostavenia ako jej vlastný – podpísaný
-//! starší stav sa tak nedá prehrať znova), len pre svoj procesor, len druh `klic` a len keď podpis sedí. Všetko
-//! ostatné (zápis na kartu, skúška, návrat) robí cesta R264 v KLÍČI.
+//! Krabička nainštaluje len **novšiu** verziu (iná verzia a neskorší čas zostavenia ako jej vlastný), len pre svoj
+//! procesor, len druh `klic` a len keď podpis sedí. **H500:** odmietne aj stav starší ako najvyšší, aký už kedy prijala
+//! ([`Najvyssie`] – záznam na 2. oddiele), takže starší podpísaný stav neplatí ani vtedy, keď krabička beží zo staršieho
+//! programu na karte. Všetko ostatné (zápis na kartu, skúška, návrat) robí cesta R264 v KLÍČI.
 //!
 //! **H360 – nastavenia na diaľku:** stav môže niesť aj podpísané riadky `nastav <kľúč>=<hodnota>` a
 //! `nastavenia_cas=<s>` (frekvencia hlásení, limity kritických správ, podrobné meranie – [`POVOLENE`]). Krabička ich
@@ -28,7 +28,8 @@
 //! --kanal-nastavenia`.
 
 use crate::aktualizacia::{self as balik, Balik};
-use orchidea_kryptografia::Odtlacok;
+use orchidea_kryptografia::dvojpodpis;
+pub use orchidea_kryptografia::dvojpodpis::{TajneKluce, VerejneKluce};
 use std::collections::BTreeMap;
 
 /// Stála značka vydania na GitHube.
@@ -47,15 +48,43 @@ pub const ADRESA: &str = "https://github.com/tarzanislav/orchidea/releases/downl
 pub const STAV: &str = "stav-pouzivatel.txt";
 /// Podpis stavu.
 pub const PODPIS: &str = "stav-pouzivatel.podpis";
-/// Predpona podpisovanej správy (oddelenie oblasti použitia kľúča – podpis balíka zberača H328 tu neplatí).
-pub const OBLAST: &[u8] = b"ORCHIDEA kanal pouzivatel v1\n";
+/// Kontext dvojitého podpisu stavu (podpis balíka zberača ani programov pre Windows tu neplatí).
+pub const KONTEXT: &str = dvojpodpis::KONTEXT_KANAL;
 /// Najväčší stav a podpis (ochrana pamäte).
 pub const NAJVIAC_STAV_B: usize = 64 * 1024;
 
-/// **Verejný kľúč vydavateľa kanála** – nekomprimovaný bod P-256 (`04 ‖ X ‖ Y`) šestnástkovo. Pár vznikol 21. 12. 2026
-/// nástrojom `orchidea-zberac --kanal-kluce`; súkromný kľúč má len vlastník (priečinok kľúčov na jeho počítači).
-pub const VEREJNY_KLUC: &str = "042cdef10da44954277f4f661ee084a8215ea75846833e15e5c178211cf1c3b6ad\
-                                bd66caf7437b00ab62b32549590a0ef7bfd9288687c2ee4c27fa0c90a9f27464";
+/// **Verejný kľúč vydavateľa kanála** – dvojica P-384 a SLH-DSA šestnástkovo (H500). Vytvorí ju vlastník nástrojom
+/// `orchidea-zberac --kanal-kluce`, hodnoty sú v `VEREJNE-KLUCE.TXT`; tajné kľúče má len on.
+///
+/// **Prázdne = kanál nič neprijme** (ani sa nepýta siete – `aktualizacia_pouzivatel::spusti`).
+pub const VEREJNY_KLUC: &VerejneKluce<'static> = &VerejneKluce {
+    p384: "0493089bf197d9b0d6543be4ec126e7ff5e4c3fd972c16b745bf490b234adad173c47c9601b359584a67bf47552472e3d2a403775e82fe115440869218a28fcf255e6c4028e47fa0d23e3debadfdaccd0cdc7013d72f2a5a1685f710849101f0af",
+    slhdsa: "531f65cc70419fa122bf5890166a3c863bdae06091c5127ea9024076fa88e433",
+};
+
+// Poistky pri preklade: buď sú prázdne oba kľúče, alebo majú oba správnu dĺžku; skúšobné kľúče do programu nesmú.
+const _: () = assert!(
+    (VEREJNY_KLUC.p384.is_empty() && VEREJNY_KLUC.slhdsa.is_empty())
+        || (VEREJNY_KLUC.p384.len() == 194 && VEREJNY_KLUC.slhdsa.len() == 64),
+    "VEREJNY_KLUC: vyplň oba kľúče (194 a 64 číslic) alebo žiadny"
+);
+const _: () = assert!(
+    !dvojpodpis::su_skusobne(VEREJNY_KLUC),
+    "VEREJNY_KLUC: verejný skúšobný kľúč nesmie byť v programe"
+);
+
+/// **H503:** verejné kľúče v programe pre denník a súhrn CI – odtlačok musí byť rovnaký ako `odtlacok=` vo
+/// `VEREJNE-KLUCE.TXT` vlastníka.
+pub fn popis_klucov(k: &VerejneKluce<'_>) -> String {
+    if !k.nastavene() {
+        return "verejné kľúče aktualizácií v tomto programe ešte nie sú".into();
+    }
+    let o = dvojpodpis::odtlacok_klucov(k);
+    match dvojpodpis::skontroluj_kluce(k) {
+        Ok(()) => format!("verejné kľúče aktualizácií v tomto programe: odtlačok {o}"),
+        Err(e) => format!("verejné kľúče aktualizácií v tomto programe NEPLATIA ({e}), odtlačok {o}"),
+    }
+}
 
 /// Meno súboru vydania pre súbor balíka `cesta` (`/` nie je v mene súboru vydania dovolené): `klic-aarch64--init`,
 /// `klic-aarch64--usr--bin--hevc_meranie`.
@@ -88,98 +117,15 @@ pub fn volba_kanala(t: &str) -> Option<bool> {
     }
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+/// Overí dvojitý podpis `podpis` (text súboru [`PODPIS`]) stavu `stav` verejnými kľúčmi `kluc`.
+pub fn over(stav: &[u8], podpis: &str, kluc: &VerejneKluce<'_>) -> Result<(), String> {
+    dvojpodpis::over(kluc, KONTEXT, stav, podpis).map_err(|e| e.to_string())
 }
 
-fn z_hex(t: &str) -> Option<Vec<u8>> {
-    let t = t.trim();
-    if !t.len().is_multiple_of(2) || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).ok()).collect()
-}
-
-/// Odtlačok podpisovanej správy: SHA-256([`OBLAST`] ‖ `stav`).
-pub fn odtlacok_spravy(stav: &[u8]) -> [u8; 32] {
-    let mut h = orchidea_kryptografia::sha2::Sha256::novy();
-    h.pridaj(OBLAST);
-    h.pridaj(stav);
-    let mut o = [0u8; 32];
-    o.copy_from_slice(&h.hotovo());
-    o
-}
-
-/// Text súboru [`PODPIS`] z r ‖ s.
-pub fn podpis_do_textu(rs: &[u8; 64]) -> String {
-    format!("# ORCHIDEA – podpis kanála používateľa (H350)\nalg=ecdsa-p256-sha256\npodpis={}\n", hex(rs))
-}
-
-/// r ‖ s zo súboru [`PODPIS`].
-pub fn podpis_z_textu(t: &str) -> Result<[u8; 64], String> {
-    let mut alg = None;
-    let mut podpis = None;
-    for r in t.lines().map(str::trim).filter(|r| !r.is_empty() && !r.starts_with('#')) {
-        match r.split_once('=') {
-            Some(("alg", h)) => alg = Some(h.trim()),
-            Some(("podpis", h)) => podpis = Some(h.trim()),
-            _ => {}
-        }
-    }
-    if alg != Some("ecdsa-p256-sha256") {
-        return Err(format!("neznámy algoritmus podpisu ({})", alg.unwrap_or("chýba")));
-    }
-    let d = podpis.and_then(z_hex).ok_or("podpis chýba alebo nie je šestnástkový")?;
-    d.try_into().map_err(|_| "podpis nemá 64 bajtov (r ‖ s)".to_string())
-}
-
-/// Overí podpis `podpis` (text súboru [`PODPIS`]) stavu `stav` verejným kľúčom `kluc` (šestnástkovo).
-pub fn over(stav: &[u8], podpis: &str, kluc: &str) -> Result<(), String> {
-    let rs = podpis_z_textu(podpis)?;
-    let k = z_hex(kluc).filter(|k| k.len() == 65).ok_or("verejný kľúč kanála nie je platný")?;
-    orchidea_kryptografia::ec::over(
-        orchidea_kryptografia::ec::Krivka::P256,
-        &k,
-        &odtlacok_spravy(stav),
-        &rs[..32],
-        &rs[32..],
-    )
-    .map_err(|e| format!("podpis nesedí ({e:?})"))
-}
-
-/// Podpíše stav tajným kľúčom (nástroj vydania na počítači vlastníka). `None` – neplatný tajný kľúč.
-pub fn podpis(tajny: &[u8; 32], stav: &[u8]) -> Option<String> {
-    orchidea_kryptografia::p256::podpis_ecdsa(tajny, &odtlacok_spravy(stav)).map(|rs| podpis_do_textu(&rs))
-}
-
-/// Pár kľúčov z 40 náhodných bajtov (FIPS 186-5 A.2.1): (tajný, verejný šestnástkovo).
-pub fn par_klucov(nahoda: &[u8; 40]) -> ([u8; 32], String) {
-    let t = orchidea_kryptografia::p256::tajny_kluc(nahoda);
-    (t, hex(&orchidea_kryptografia::p256::verejny_kluc(&t)))
-}
-
-/// Text súboru s tajným kľúčom (nástroj vydania – **len na počítač vlastníka**).
-pub fn tajny_do_textu(tajny: &[u8; 32], verejny: &str) -> String {
-    format!(
-        "# ORCHIDEA – TAJNÝ kľúč vydavateľa kanála používateľa (H350).\n\
-         # Nikdy do repozitára, e-mailu ani cloudu – len do priečinka kľúčov na počítači vlastníka.\n\
-         tajny={}\nverejny={verejny}\n",
-        hex(tajny)
-    )
-}
-
-/// Tajný kľúč zo súboru ([`tajny_do_textu`]); overí, že k nemu patrí uvedený verejný kľúč.
-pub fn tajny_z_textu(t: &str) -> Result<[u8; 32], String> {
-    let pole = |k: &str| t.lines().find_map(|r| r.trim().strip_prefix(k)?.strip_prefix('=').map(str::trim));
-    let tajny: [u8; 32] = pole("tajny")
-        .and_then(z_hex)
-        .and_then(|v| v.try_into().ok())
-        .ok_or("súbor nemá riadok tajny= (64 šestnástkových znakov)")?;
-    let verejny = hex(&orchidea_kryptografia::p256::verejny_kluc(&tajny));
-    if pole("verejny").is_some_and(|v| !v.eq_ignore_ascii_case(&verejny)) {
-        return Err("tajný a verejný kľúč v súbore k sebe nepatria".into());
-    }
-    Ok(tajny)
+/// Podpíše stav tajnými kľúčmi (nástroj vydania na počítači vlastníka); `nahoda` = 16 bajtov zo systému. `None` –
+/// chyba výpočtu (hotový podpis neprešiel vlastným overením).
+pub fn podpis(tajne: &TajneKluce, stav: &[u8], nahoda: &[u8; 16]) -> Option<String> {
+    tajne.podpis(KONTEXT, stav, nahoda)
 }
 
 /// Text [`STAV`] z popisu balíka (`popis.txt`) – nástroj vydania.
@@ -322,7 +268,7 @@ impl NastaveniaKanala {
 pub fn nastavenia_zo_stavu(
     stav: &[u8],
     podpis: Option<&str>,
-    kluc: &str,
+    kluc: &VerejneKluce<'_>,
 ) -> Result<Option<NastaveniaKanala>, String> {
     let p = podpis.ok_or("stav bez podpisu – nastavenia neplatia")?;
     over(stav, p, kluc).map_err(|e| format!("podpis stavu kanála ✗ – {e}; nastavenia neplatia"))?;
@@ -373,17 +319,22 @@ pub enum Posudok {
     Odmietnuty(String),
 }
 
-/// Posúdi stav kanála: podpis (kľúčom `kluc`), kanál, druh `klic`, procesor `arch` a či je verzia novšia ako bežiaca
-/// (`verzia`, čas zostavenia `cas`). `zlyhane` – verzie, ktoré na tejto krabičke zlyhali (nikdy znova).
-pub fn posud(
-    stav: &[u8],
-    podpis: Option<&str>,
-    kluc: &str,
-    arch: &str,
-    verzia: &str,
-    cas: u64,
-    zlyhane: &[String],
-) -> Posudok {
+/// Krabička, pre ktorú sa stav posudzuje.
+#[derive(Debug, Clone, Copy)]
+pub struct Krabicka<'a> {
+    pub arch: &'a str,
+    /// bežiaca verzia a jej čas zostavenia
+    pub verzia: &'a str,
+    pub cas: u64,
+    /// **H500:** najvyšší čas zostavenia, aký už krabička prijala ([`Najvyssie::zostavenie`]; 0 = nevie)
+    pub najvyssi_cas: u64,
+    /// verzie, ktoré na tejto krabičke zlyhali (nikdy znova)
+    pub zlyhane: &'a [String],
+}
+
+/// Posúdi stav kanála: podpis (kľúčmi `kluc`), kanál, druh `klic`, procesor a či je verzia novšia ako bežiaca a nie
+/// staršia ako najvyššia už prijatá. [`Posudok::Novsia`] aj [`Posudok::Nic`] znamenajú platný podpis.
+pub fn posud(stav: &[u8], podpis: Option<&str>, kluc: &VerejneKluce<'_>, k: &Krabicka<'_>) -> Posudok {
     let Some(p) = podpis else {
         return Posudok::Odmietnuty(format!("vydanie nemá podpis ({PODPIS}) – nič sa neinštaluje"));
     };
@@ -404,20 +355,105 @@ pub fn posud(
     if b.druh != "klic" {
         return Posudok::Odmietnuty(format!("stav kanála nesie balík {} (len klic)", b.druh));
     }
-    if b.arch != arch {
-        return Posudok::Nic(format!("verzia {} je pre {} (táto krabička {arch})", b.verzia, b.arch));
+    if b.arch != k.arch {
+        return Posudok::Nic(format!("verzia {} je pre {} (táto krabička {})", b.verzia, b.arch, k.arch));
     }
-    if zlyhane.contains(&b.verzia) {
+    if k.zlyhane.contains(&b.verzia) {
         return Posudok::Nic(format!("verzia {} tu predtým zlyhala – nenainštaluje sa", b.verzia));
     }
-    // len novšia: iná verzia a neskorší známy čas zostavenia (podpísaný starší stav sa nedá prehrať znova)
-    if b.verzia == verzia || b.cas == 0 || b.cas <= cas {
+    // len novšia: iná verzia a neskorší známy čas zostavenia
+    if b.verzia == k.verzia || b.cas == 0 || b.cas <= k.cas {
         return Posudok::Nic(format!(
-            "verzia {} (čas {}) nie je novšia ako {verzia} (čas {cas})",
-            b.verzia, b.cas
+            "verzia {} (čas {}) nie je novšia ako {} (čas {})",
+            b.verzia, b.cas, k.verzia, k.cas
+        ));
+    }
+    // H500: novšia ako bežiaca, ale staršia ako už raz prijatá (krabička beží zo staršieho programu na karte)
+    if b.cas < k.najvyssi_cas {
+        return Posudok::Odmietnuty(format!(
+            "verzia {} (čas {}) je staršia ako už prijatá (čas {}) – starší stav kanála neplatí",
+            b.verzia, b.cas, k.najvyssi_cas
         ));
     }
     Posudok::Novsia(b)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H500: najvyššie prijaté časy (ochrana proti návratu k staršiemu podpísanému stavu)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H500 – najvyššie časy, aké krabička prijala z overeného stavu kanála.** KLÍČ ich drží na 2. oddiele v dvoch kópiách
+/// (`aktualizacia_pouzivatel::navrat`), takže prežijú aj návrat na program z karty. Hodnoty len rastú.
+///
+/// **Chýbajúci alebo poškodený záznam krabičku nezastaví:** číta sa ako nula, platí aspoň čas bežiaceho programu a záznam
+/// vznikne znova pri najbližšom overenom stave.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Najvyssie {
+    /// čas zostavenia verzie (`cas=` balíka pre túto krabičku)
+    pub zostavenie: u64,
+    /// čas vydania nastavení ([`NASTAVENIA_CAS`])
+    pub nastavenia: u64,
+}
+
+impl Najvyssie {
+    /// Časy zo stavu kanála – volať **len po overenom podpise**. Balík pre iný procesor sa neráta.
+    pub fn zo_stavu(stav: &str, arch: &str) -> Najvyssie {
+        Najvyssie {
+            zostavenie: stav_z_textu(stav)
+                .ok()
+                .filter(|b| b.druh == "klic" && b.arch == arch)
+                .map_or(0, |b| b.cas),
+            nastavenia: NastaveniaKanala::z_textu(stav).map_or(0, |n| n.cas),
+        }
+    }
+
+    /// Väčší z oboch časov po položkách.
+    pub fn spoj(self, iny: Najvyssie) -> Najvyssie {
+        Najvyssie {
+            zostavenie: self.zostavenie.max(iny.zostavenie),
+            nastavenia: self.nastavenia.max(iny.nastavenia),
+        }
+    }
+
+    /// Smú sa použiť nastavenia zo stavu `stav`? Nie, keď sú staršie ako už prijaté. (Podpis overí
+    /// [`nastavenia_zo_stavu`].)
+    pub fn smu_nastavenia(&self, stav: &[u8]) -> bool {
+        std::str::from_utf8(stav)
+            .ok()
+            .and_then(NastaveniaKanala::z_textu)
+            .is_none_or(|n| n.cas >= self.nastavenia)
+    }
+
+    fn riadky(&self) -> String {
+        format!("zostavenie={}\nnastavenia={}\n", self.zostavenie, self.nastavenia)
+    }
+
+    /// Text súboru záznamu – s kontrolným odtlačkom, aby sa poškodenie poznalo.
+    pub fn do_textu(&self) -> String {
+        let r = self.riadky();
+        format!(
+            "# ORCHIDEA – najvyššie prijaté časy kanála aktualizácií (H500). Nemeniť.\n{r}kontrola={}\n",
+            balik::hex(&balik::odtlacok(r.as_bytes()))
+        )
+    }
+
+    /// Záznam zo súboru; `None` – poškodený alebo neúplný.
+    pub fn z_textu(t: &str) -> Option<Najvyssie> {
+        let pole = |k: &str| t.lines().find_map(|r| r.strip_prefix(k)?.strip_prefix('='));
+        let n = Najvyssie {
+            zostavenie: pole("zostavenie")?.parse().ok()?,
+            nastavenia: pole("nastavenia")?.parse().ok()?,
+        };
+        (pole("kontrola")? == balik::hex(&balik::odtlacok(n.riadky().as_bytes()))).then_some(n)
+    }
+
+    /// Záznam z oboch kópií: platí vyššia hodnota z tých, ktoré sú v poriadku; druhá hodnota = počet dobrých kópií.
+    pub fn z_kopii(kopie: &[Option<String>]) -> (Najvyssie, usize) {
+        kopie
+            .iter()
+            .filter_map(|k| Najvyssie::z_textu(k.as_deref()?))
+            .fold((Najvyssie::default(), 0), |(n, i), k| (n.spoj(k), i + 1))
+    }
 }
 
 /// Zdroj súborov vydania: (meno súboru vydania, najviac bajtov) → bajty.
@@ -454,8 +490,20 @@ mod skusky {
     use super::*;
     use crate::aktualizacia::Subor;
 
-    fn par(i: u8) -> ([u8; 32], String) {
-        par_klucov(&[i.wrapping_mul(37).wrapping_add(11); 40])
+    /// Pár kľúčov len pre skúšky (zo známych bajtov). Verejné texty ostanú v pamäti do konca behu.
+    fn par(i: u8) -> (TajneKluce, VerejneKluce<'static>) {
+        let t = TajneKluce::z_nahody(&[i.wrapping_mul(37).wrapping_add(11); dvojpodpis::NAHODA_KLUCOV_B]);
+        let (p, s) = t.verejne();
+        (t, VerejneKluce { p384: p.leak(), slhdsa: s.leak() })
+    }
+
+    fn podpis(t: &TajneKluce, stav: &[u8]) -> Option<String> {
+        super::podpis(t, stav, &[3; 16])
+    }
+
+    /// Krabička s procesorom ARM64 bez záznamu o prijatých časoch.
+    fn krabicka<'a>(verzia: &'a str, cas: u64, zlyhane: &'a [String]) -> Krabicka<'a> {
+        Krabicka { arch: "aarch64", verzia, cas, najvyssi_cas: 0, zlyhane }
     }
 
     fn balik(verzia: &str, cas: u64, data: &[u8]) -> Balik {
@@ -479,7 +527,7 @@ mod skusky {
         let stav = stav_z_popisu(&balik("bbb2222", 2000, b"KLIC"));
         let p = podpis(&t, stav.as_bytes()).unwrap();
         let ps = |stav: &str, p: Option<&str>, verzia: &str, cas: u64| {
-            posud(stav.as_bytes(), p, &v, "aarch64", verzia, cas, &[])
+            posud(stav.as_bytes(), p, &v, &krabicka(verzia, cas, &[]))
         };
         // dobrý podpis, novšia verzia
         assert!(matches!(ps(&stav, Some(&p), "aaa1111", 1000), Posudok::Novsia(b) if b.verzia == "bbb2222"));
@@ -496,24 +544,33 @@ mod skusky {
         let cudzi = podpis(&t2, stav.as_bytes()).unwrap();
         assert!(matches!(ps(&stav, Some(&cudzi), "aaa1111", 1000), Posudok::Odmietnuty(_)));
         // pokazený text podpisu
-        assert!(matches!(ps(&stav, Some("alg=rsa\npodpis=00\n"), "aaa1111", 1000), Posudok::Odmietnuty(_)));
-        let mut rs = podpis_z_textu(&p).unwrap();
-        rs[5] ^= 1;
-        assert!(matches!(ps(&stav, Some(&podpis_do_textu(&rs)), "aaa1111", 1000), Posudok::Odmietnuty(_)));
-        // podpis bez predpony oblasti (napr. podpis balíka zberača H328) tu neplatí
-        assert_ne!(
-            odtlacok_spravy(stav.as_bytes()).to_vec(),
-            orchidea_kryptografia::sha2::Sha256::z(stav.as_bytes())
-        );
+        assert!(matches!(
+            ps(&stav, Some("alg=ecdsa-p256-sha256\npodpis=00\n"), "aaa1111", 1000),
+            Posudok::Odmietnuty(_)
+        ));
+        // zmenený bit v jednom aj v druhom podpise, len jeden podpis platný
+        let (ec, slh) = dvojpodpis::rozober(&p).unwrap();
+        let (mut ec2, mut slh2) = (ec, slh.clone());
+        ec2[5] ^= 1;
+        slh2[5000] ^= 1;
+        for zly in [dvojpodpis::do_textu(&ec2, &slh), dvojpodpis::do_textu(&ec, &slh2)] {
+            assert!(
+                matches!(ps(&stav, Some(&zly), "aaa1111", 1000), Posudok::Odmietnuty(e) if e.contains("nesedí"))
+            );
+        }
+        // podpis toho istého textu v inom kontexte (balík zberača) tu neplatí
+        let iny_ucel = t.podpis(dvojpodpis::KONTEXT_BALIK, stav.as_bytes(), &[3; 16]).unwrap();
+        assert!(matches!(ps(&stav, Some(&iny_ucel), "aaa1111", 1000), Posudok::Odmietnuty(_)));
         // rovnaká verzia, starší a rovnaký čas → nič
         assert!(matches!(ps(&stav, Some(&p), "bbb2222", 1000), Posudok::Nic(_)));
         assert!(matches!(ps(&stav, Some(&p), "ccc3333", 2000), Posudok::Nic(_)));
         assert!(matches!(ps(&stav, Some(&p), "ccc3333", 3000), Posudok::Nic(_)));
         // zlyhaná verzia → nič
-        let z = posud(stav.as_bytes(), Some(&p), &v, "aarch64", "aaa1111", 1000, &["bbb2222".into()]);
+        let z = posud(stav.as_bytes(), Some(&p), &v, &krabicka("aaa1111", 1000, &["bbb2222".into()]));
         assert!(matches!(z, Posudok::Nic(e) if e.contains("zlyhala")));
         // iný procesor → nič
-        assert!(matches!(posud(stav.as_bytes(), Some(&p), &v, "arm", "aaa1111", 1000, &[]), Posudok::Nic(_)));
+        let arm = Krabicka { arch: "arm", ..krabicka("aaa1111", 1000, &[]) };
+        assert!(matches!(posud(stav.as_bytes(), Some(&p), &v, &arm), Posudok::Nic(_)));
         // stav iného kanála (podpísaný správnym kľúčom) sa odmietne
         let iny_kanal = stav.replace("kanal=pouzivatel-stabilne", "kanal=vyvoj");
         let p2 = podpis(&t, iny_kanal.as_bytes()).unwrap();
@@ -555,22 +612,86 @@ mod skusky {
         assert!(stiahni_subory(&b, &mut nic, &mut || false).is_err());
     }
 
-    /// **H350:** tajný kľúč – súbor tam a späť, nesúhlasný verejný kľúč sa odmietne; verejný kľúč v kóde je platný bod.
+    /// Kľúče kanála v programe: cudzí podpis nimi neprejde; kým nie sú vyplnené, kanál nič neprijme a povie prečo.
     #[test]
-    fn h350_kluce() {
-        let (t, v) = par(3);
-        let text = tajny_do_textu(&t, &v);
-        assert_eq!(tajny_z_textu(&text).unwrap(), t);
-        let (_, v2) = par(4);
-        assert!(tajny_z_textu(&tajny_do_textu(&t, &v2)).is_err());
-        assert!(tajny_z_textu("nic\n").is_err());
-        let k = z_hex(VEREJNY_KLUC).expect("verejný kľúč kanála je šestnástkový");
-        assert_eq!((k.len(), k[0]), (65, 4));
-        // podpis cudzím kľúčom pod verejným kľúčom kanála neprejde
+    fn h500_kluce_kanala() {
+        let (t, _) = par(3);
         let stav = stav_z_popisu(&balik("bbb2222", 2000, b"KLIC"));
-        assert!(over(stav.as_bytes(), &podpis(&t, stav.as_bytes()).unwrap(), VEREJNY_KLUC).is_err());
+        let p = podpis(&t, stav.as_bytes()).unwrap();
+        assert!(over(stav.as_bytes(), &p, VEREJNY_KLUC).is_err());
+        let k = krabicka("aaa1111", 1000, &[]);
+        let prazdne = VerejneKluce { p384: "", slhdsa: "" };
+        assert!(matches!(
+            posud(stav.as_bytes(), Some(&p), &prazdne, &k),
+            Posudok::Odmietnuty(e) if e.contains("nie sú v programe nastavené")
+        ));
+        assert!(nastavenia_zo_stavu(stav.as_bytes(), Some(&p), &prazdne).is_err());
         assert_eq!(subor_vydania("klic", "aarch64", "usr/share/a.b"), "klic-aarch64--usr--share--a.b");
         assert!(adresa(STAV).ends_with("/releases/download/pouzivatel-stabilne/stav-pouzivatel.txt"));
+    }
+
+    /// **H500:** krabička beží zo staršieho programu na karte (čas 1000), ale už raz prijala verziu s časom 3000 –
+    /// podpísaný stav medzi nimi odmietne, ten istý a novší prijme; bez záznamu platí aspoň čas programu.
+    #[test]
+    fn h500_starsi_stav_po_navrate() {
+        let (t, v) = par(7);
+        let stav = |verzia: &str, cas: u64| {
+            let s = stav_z_popisu(&balik(verzia, cas, b"KLIC"));
+            let p = podpis(&t, s.as_bytes()).unwrap();
+            (s, p)
+        };
+        let (bbb, ccc, ddd) = (stav("bbb2222", 2000), stav("ccc3333", 3000), stav("ddd4444", 4000));
+        let ps = |(s, p): &(String, String), cas: u64, najvyssi_cas: u64| {
+            let k = Krabicka { najvyssi_cas, ..krabicka("aaa1111", cas, &[]) };
+            posud(s.as_bytes(), Some(p), &v, &k)
+        };
+        assert!(
+            matches!(ps(&bbb, 1000, 3000), Posudok::Odmietnuty(e) if e.contains("staršia ako už prijatá"))
+        );
+        assert!(
+            matches!(ps(&ccc, 1000, 3000), Posudok::Novsia(_)),
+            "tá istá verzia sa smie nainštalovať znova"
+        );
+        assert!(matches!(ps(&ddd, 1000, 3000), Posudok::Novsia(_)));
+        // bežiaca verzia je novšia ako stav – bežné „nič nové“, nie odmietnutie
+        assert!(matches!(ps(&bbb, 3000, 3000), Posudok::Nic(_)));
+        // bez záznamu (chýba, poškodený): krabička sa nezasekne, platí čas programu
+        assert!(matches!(ps(&bbb, 1000, 0), Posudok::Novsia(_)));
+        assert!(matches!(ps(&bbb, 2000, 0), Posudok::Nic(_)));
+    }
+
+    /// **H500:** záznam najvyšších časov – tam a späť, poškodenie, dve kópie, hodnoty len rastú; nastavenia.
+    #[test]
+    fn h500_zaznam_najvyssich_casov() {
+        let n = Najvyssie { zostavenie: 1_798_700_000, nastavenia: 1_798_000_000 };
+        let t = n.do_textu();
+        assert_eq!(Najvyssie::z_textu(&t), Some(n));
+        for zly in [
+            t.replace("1798700000", "1798700001"),
+            t.replace("nastavenia=", "nastavenie="),
+            t[..t.len() / 2].to_string(),
+            t.replace("kontrola=", "kontrola=0"),
+            String::new(),
+        ] {
+            assert_eq!(Najvyssie::z_textu(&zly), None, "{zly}");
+        }
+        let mensi = Najvyssie { zostavenie: 5, nastavenia: 1_799_000_000 };
+        let spolu = Najvyssie { zostavenie: n.zostavenie, nastavenia: mensi.nastavenia };
+        let zla = Some("nic".to_string());
+        assert_eq!(Najvyssie::z_kopii(&[Some(t.clone()), Some(mensi.do_textu())]), (spolu, 2));
+        assert_eq!(Najvyssie::z_kopii(&[zla.clone(), Some(t)]), (n, 1), "jedna kópia poškodená");
+        assert_eq!(Najvyssie::z_kopii(&[zla, None]), (Najvyssie::default(), 0));
+        // časy zo stavu: balík pre iný procesor sa neráta, nastavenia áno
+        let nast = NastaveniaKanala { cas: 77, ..NastaveniaKanala::default() };
+        let s = stav_s_nastaveniami(Some(&stav_z_popisu(&balik("bbb2222", 2000, b"K"))), &nast);
+        assert_eq!(Najvyssie::zo_stavu(&s, "aarch64"), Najvyssie { zostavenie: 2000, nastavenia: 77 });
+        assert_eq!(Najvyssie::zo_stavu(&s, "arm"), Najvyssie { zostavenie: 0, nastavenia: 77 });
+        assert_eq!(Najvyssie::zo_stavu("nezmysel", "arm"), Najvyssie::default());
+        // staršie nastavenia nie, rovnaké (obnova po strate súboru), novšie a žiadne áno
+        let z = |nastavenia| Najvyssie { zostavenie: 0, nastavenia };
+        assert!(!z(78).smu_nastavenia(s.as_bytes()));
+        assert!(z(77).smu_nastavenia(s.as_bytes()) && z(0).smu_nastavenia(s.as_bytes()));
+        assert!(z(78).smu_nastavenia(b"kanal=pouzivatel-stabilne\n"));
     }
 
     /// **H360:** nastavenia na diaľku – podpis dobrý/zlý/chýba, biely zoznam a medze, stav len s nastaveniami (bez
@@ -589,7 +710,7 @@ mod skusky {
         let z = nastavenia_zo_stavu(stav.as_bytes(), Some(&p), &v).unwrap().unwrap();
         assert_eq!((z.cas, z.hodnoty.clone(), z.odmietnute.len()), (n.cas, n.hodnoty.clone(), 0));
         assert!(matches!(
-            posud(stav.as_bytes(), Some(&p), &v, "aarch64", "aaa1111", 1000, &[]),
+            posud(stav.as_bytes(), Some(&p), &v, &krabicka("aaa1111", 1000, &[])),
             Posudok::Nic(r) if r.contains("len nastavenia")
         ));
         // zlý podpis, chýba podpis, cudzí kľúč → nastavenia neplatia
@@ -625,7 +746,7 @@ mod skusky {
         assert!(!len_nastavenia(&oba));
         let p2 = podpis(&t, oba.as_bytes()).unwrap();
         assert!(matches!(
-            posud(oba.as_bytes(), Some(&p2), &v, "aarch64", "aaa1111", 1000, &[]),
+            posud(oba.as_bytes(), Some(&p2), &v, &krabicka("aaa1111", 1000, &[])),
             Posudok::Novsia(_)
         ));
         assert_eq!(nastavenia_zo_stavu(oba.as_bytes(), Some(&p2), &v).unwrap().unwrap().hodnoty, n.hodnoty);
@@ -648,6 +769,22 @@ mod skusky {
         // uložený text na krabičke tam a späť
         assert_eq!(NastaveniaKanala::z_textu(&n.riadky()).unwrap(), n);
         assert_eq!(NastaveniaKanala::z_textu("nastav hlasenia_suhrn_dni=3\n"), None, "bez času neplatí");
+    }
+
+    /// **H503:** kľúče vyplnené v programe sú platné (malé číslice, bod na krivke) – preklep zastaví už skúška, nie až
+    /// krabička, ktorá by neprijala žiadnu aktualizáciu. Popis do denníka má odtlačok.
+    #[test]
+    fn h503_verejny_kluc_v_programe() {
+        if VEREJNY_KLUC.nastavene() {
+            assert_eq!(dvojpodpis::skontroluj_kluce(VEREJNY_KLUC), Ok(()), "VEREJNY_KLUC v kanal.rs");
+        }
+        println!("{}", popis_klucov(VEREJNY_KLUC));
+        assert!(popis_klucov(&VerejneKluce { p384: "", slhdsa: "" }).contains("ešte nie sú"));
+        let k = dvojpodpis::SKUSOBNE_KLUCE;
+        let t = popis_klucov(&k);
+        assert!(t.ends_with(&dvojpodpis::odtlacok_klucov(&k)) && !t.contains("NEPLATIA"), "{t}");
+        let zly = k.p384.replacen("044f", "044e", 1);
+        assert!(popis_klucov(&VerejneKluce { p384: &zly, ..k }).contains("NEPLATIA"));
     }
 
     /// **H356:** skúšobný kanál – značka podľa nastavenia, adresa; stabilný kanál ostáva presne ako H350.

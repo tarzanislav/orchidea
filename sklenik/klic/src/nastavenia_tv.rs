@@ -308,6 +308,28 @@ impl UlozeneNastavenia {
         n
     }
 
+    /// **H489:** voľby z karty prečítané dodatočne – čo sa medzitým zmenilo (`self`), má prednosť, ostatné je z karty.
+    pub fn doplnene(self, z: UlozeneNastavenia) -> UlozeneNastavenia {
+        UlozeneNastavenia {
+            jazyk: self.jazyk.or(z.jazyk),
+            kalendar_mien: self.kalendar_mien.or(z.kalendar_mien),
+            velkost_pisma: self.velkost_pisma.or(z.velkost_pisma),
+            rezim: self.rezim.or(z.rezim),
+            vystup_zvuku: self.vystup_zvuku.or(z.vystup_zvuku),
+            ostrost_4k: self.ostrost_4k.or(z.ostrost_4k),
+            setric: self.setric.or(z.setric),
+            vzhlad: self.vzhlad.or(z.vzhlad),
+            okraje_tv: self.okraje_tv.or(z.okraje_tv),
+            s3_po_starte: self.s3_po_starte.or(z.s3_po_starte),
+            hlasenia_von: self.hlasenia_von.or(z.hlasenia_von),
+            dni_pocasia: self.dni_pocasia.or(z.dni_pocasia),
+            klavesnica: self.klavesnica.or(z.klavesnica),
+            klavesnica_abecedna: self.klavesnica_abecedna.or(z.klavesnica_abecedna),
+            pisanie_prediktivne: self.pisanie_prediktivne.or(z.pisanie_prediktivne),
+            novinky: self.novinky.or(z.novinky),
+        }
+    }
+
     /// Krátky popis do záznamu (len kódy volieb – nič súkromné).
     pub fn popis(&self) -> String {
         let mut v = Vec::new();
@@ -1359,6 +1381,7 @@ mod skusky {
         for (t, d) in [
             ("s3", DruhSetrica::FilmyS3),
             ("Filmy zo servera médií", DruhSetrica::FilmyS3),
+            ("Filmy z Kinovne", DruhSetrica::FilmyS3),
             ("films", DruhSetrica::FilmyS3),
             ("striedat", DruhSetrica::Striedat),
             ("Střídat spořiče", DruhSetrica::Striedat),

@@ -1,0 +1,233 @@
+{
+ "format": "OH2",
+ "opis": "Skúšobné vzory tvaru hlásení OH2 (H499). Počíta ich nastroje/vzory_oh2.py (Python cryptography), nie kód ORCHIDEE.",
+ "pozor": "skusobny_kluc je VEREJNÝ SKÚŠOBNÝ kľúč – v ostrej prevádzke ho program odmietne.",
+ "tvar": "OH2 <pseudonym: 16 malých hex> <base64url bez =: S(16) || AES-256-GCM(pocitadlo(8, BE) || text) || znacka(16)>; pridané údaje = \"OH2 <pseudonym>\"; kľúč(32) || nonce(12) = HKDF-SHA-256(K, soľ, \"sprava\" || S)",
+ "vysledky": {
+  "tvar": "nemá tvar OH2 – zahodiť",
+  "znacka": "značka nesedí – zahodiť a počítať",
+  "text": "značka sedí, text nie je UTF-8 – zahodiť a počítať",
+  "opakovana": "rovnaká značka ako už prijatá správa – ticho vynechať",
+  "nizsie_cislo": "nižšie alebo rovnaké počítadlo s inou značkou – uložiť s poznámkou"
+ },
+ "tvar_ok": "čo prijme relé a server bez kľúča (len dĺžka a znaky)",
+ "najviac_sprava": 4096,
+ "najmenej_sprava": 76,
+ "najviac_text": 3016,
+ "sol": "ORCHIDEA hlasenia v2",
+ "skusobny_kluc": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+ "k_rele": {
+  "hex": "fb7e33fd2308a933e057e9afc5ee642e0a802d799753af0cae9765d317e3c00a",
+  "base64url": "-34z_SMIqTPgV-mvxe5kLgqALXmXU68Mrpdl0xfjwAo",
+  "sha256": "697a4e67ab616b800581c5a463b6e1d98042b63ccfcc74f2047f756fe68c0a54"
+ },
+ "dobre": [
+  {
+   "meno": "najkratsi",
+   "opis": "najkratší možný text (1 bajt) – riadok má 76 znakov",
+   "pseudonym": "0123456789abcdef",
+   "s": "aa4fc8d108ce4f2890677aa79ca87bfb",
+   "pocitadlo": "1798718400",
+   "text": ".",
+   "text_bajtov": 1,
+   "kluc_spravy": "da1572ce0c56435126cecde96a54ecb1634e21d33acef7fb233f5073b06ff274",
+   "nonce": "abb6f3b58f3e9dd1c01b491d",
+   "znacka": "ddf823651fcd942c4a1f0640215a9b62",
+   "riadok_znakov": 76,
+   "riadok": "OH2 0123456789abcdef qk_I0QjOTyiQZ3qnnKh7-5eE5YkKTViwUt34I2UfzZQsSh8GQCFam2I"
+  },
+  {
+   "meno": "bezny",
+   "opis": "bežná kritická správa",
+   "pseudonym": "0123456789abcdef",
+   "s": "835621042f76007eeab9f1c69469ece1",
+   "pocitadlo": "1798718401",
+   "text": "hlasenie=1\ndruh=kriticke\nid=a1b2c3d4\npseudonym=0123456789abcdef\ncas=2026-12-31 12:00:01\ncast=1/1\nudalost=pad_domova\n",
+   "text_bajtov": 116,
+   "kluc_spravy": "d30f5c1ec17168d8a38e1a67727494aa140c3100be406e93488721942d3bb6bc",
+   "nonce": "3682ebea9c3a43655301e338",
+   "znacka": "3ef6c33f46265a6ea34b4973f9f6ffb8",
+   "riadok_znakov": 229,
+   "riadok": "OH2 0123456789abcdef g1YhBC92AH7qufHGlGns4RccXuKjnxZsMksm44T08xdVAeMrW4C0NOO7Nm7O4mxK1RETGIpBZa4HAMhpAkRRQCFwDfL2AekPvf7oulxiuNI1GDBSD-ZCUkZTVu5BlfScuh6jw2JG91rbJ0Qz-jty4K9sUedbgv2cNZ-HXHxB9QCCBqFOlm1wg8IGLE8-9sM_RiZabqNLSXP59v-4"
+  },
+  {
+   "meno": "diakritika",
+   "opis": "text s diakritikou a znakom mimo základnej roviny Unicode; počítadlo nad 32 bitov",
+   "pseudonym": "fedcba9876543210",
+   "s": "49bec2c71dea7b002ffaa284009516c4",
+   "pocitadlo": "5000000000",
+   "text": "hlasenie=1\ndruh=problem\npopis=Žltý kôň úpel ďábelské ódy – obraz mrzne po ľavej strane „vždy“ 📺\n",
+   "text_bajtov": 116,
+   "kluc_spravy": "3e99951a3d0001990908998f73062311d96cb657118973f556751135d52ff7dd",
+   "nonce": "b45d06653a39ee40d78abdbb",
+   "znacka": "6f12003b8597449e7b1d0ddeee6c3793",
+   "riadok_znakov": 229,
+   "riadok": "OH2 fedcba9876543210 Sb7Cxx3qewAv-qKEAJUWxPEIPsAfi7NLGtMWBJ9vGcZ53HW8JWXAPlWcRXrkQ5IKOAHJ5OMaV-8XKI5XgUZDGZjU5yLeLpgmDlhTTJAYVp7OGcQqefZGR-AjbftzJiuON3aEFieqIZDmzcvmshWgKSDIFshAYQfFCdYMhdZBeWStTud7n2Xly1drNmpvEgA7hZdEnnsdDd7ubDeT"
+  },
+  {
+   "meno": "najdlhsi",
+   "opis": "najdlhší možný text (3 016 bajtov) – riadok má presne 4 096 znakov",
+   "pseudonym": "0123456789abcdef",
+   "s": "1cfb8987a60df7fcdcc7be46d7092586",
+   "pocitadlo": "1798718402",
+   "text": "hlasenie=1\ndruh=suhrn\nden=00 teplota_max=60.5 štarty=0 výpadky_linky=0 kľúč=v_poriadku\nden=01 teplota_max=61.5 štarty=1 výpadky_linky=1 kľúč=v_poriadku\nden=02 teplota_max=62.5 štarty=2 výpadky_linky=2 kľúč=v_poriadku\nden=03 teplota_max=63.5 štarty=0 výpadky_linky=3 kľúč=v_poriadku\nden=04 teplota_max=64.5 štarty=1 výpadky_linky=4 kľúč=v_poriadku\nden=05 teplota_max=65.5 štarty=2 výpadky_linky=0 kľúč=v_poriadku\nden=06 teplota_max=66.5 štarty=0 výpadky_linky=1 kľúč=v_poriadku\nden=07 teplota_max=67.5 štarty=1 výpadky_linky=2 kľúč=v_poriadku\nden=08 teplota_max=68.5 štarty=2 výpadky_linky=3 kľúč=v_poriadku\nden=09 teplota_max=69.5 štarty=0 výpadky_linky=4 kľúč=v_poriadku\nden=10 teplota_max=70.5 štarty=1 výpadky_linky=0 kľúč=v_poriadku\nden=11 teplota_max=71.5 štarty=2 výpadky_linky=1 kľúč=v_poriadku\nden=12 teplota_max=72.5 štarty=0 výpadky_linky=2 kľúč=v_poriadku\nden=13 teplota_max=73.5 štarty=1 výpadky_linky=3 kľúč=v_poriadku\nden=14 teplota_max=74.5 štarty=2 výpadky_linky=4 kľúč=v_poriadku\nden=15 teplota_max=75.5 štarty=0 výpadky_linky=0 kľúč=v_poriadku\nden=16 teplota_max=76.5 štarty=1 výpadky_linky=1 kľúč=v_poriadku\nden=17 teplota_max=77.5 štarty=2 výpadky_linky=2 kľúč=v_poriadku\nden=18 teplota_max=78.5 štarty=0 výpadky_linky=3 kľúč=v_poriadku\nden=19 teplota_max=79.5 štarty=1 výpadky_linky=4 kľúč=v_poriadku\nden=20 teplota_max=60.5 štarty=2 výpadky_linky=0 kľúč=v_poriadku\nden=21 teplota_max=61.5 štarty=0 výpadky_linky=1 kľúč=v_poriadku\nden=22 teplota_max=62.5 štarty=1 výpadky_linky=2 kľúč=v_poriadku\nden=23 teplota_max=63.5 štarty=2 výpadky_linky=3 kľúč=v_poriadku\nden=24 teplota_max=64.5 štarty=0 výpadky_linky=4 kľúč=v_poriadku\nden=25 teplota_max=65.5 štarty=1 výpadky_linky=0 kľúč=v_poriadku\nden=26 teplota_max=66.5 štarty=2 výpadky_linky=1 kľúč=v_poriadku\nden=27 teplota_max=67.5 štarty=0 výpadky_linky=2 kľúč=v_poriadku\nden=28 teplota_max=68.5 štarty=1 výpadky_linky=3 kľúč=v_poriadku\nden=29 teplota_max=69.5 štarty=2 výpadky_linky=4 kľúč=v_poriadku\nden=30 teplota_max=70.5 štarty=0 výpadky_linky=0 kľúč=v_poriadku\nden=31 teplota_max=71.5 štarty=1 výpadky_linky=1 kľúč=v_poriadku\nden=32 teplota_max=72.5 štarty=2 výpadky_linky=2 kľúč=v_poriadku\nden=33 teplota_max=73.5 štarty=0 výpadky_linky=3 kľúč=v_poriadku\nden=34 teplota_max=74.5 štarty=1 výpadky_linky=4 kľúč=v_poriadku\nden=35 teplota_max=75.5 štarty=2 výpadky_linky=0 kľúč=v_poriadku\nden=36 teplota_max=76.5 štarty=0 výpadky_linky=1 kľúč=v_poriadku\nden=37 teplota_max=77.5 štarty=1 výpadky_linky=2 kľúč=v_poriadku\nden=38 teplota_max=78.5 štarty=2 výpadky_linky=3 kľúč=v_poriadku\nden=39 teplota_max=79.5 štarty=0 výpadky_linky=4 kľúč=v_poriadku\nden=40 teplota_max=60.5 štarty=1 výpadky_linky=0 kľúč=v_poriadku\nden=41 teplota_max=61.5 štarty=2 výpadky_linky=1 kľúč=v_poriadku\n......................................................",
+   "text_bajtov": 3016,
+   "kluc_spravy": "a2b9d05395a0d056af9e34739e5c932a5c648dfa67a5f92e030313bf158b8140",
+   "nonce": "c70bdd4f3050d132fc4a778b",
+   "znacka": "968f07f5e96f242524654e7740ad3833",
+   "riadok_znakov": 4096,
+   "riadok": "OH2 0123456789abcdef HPuJh6YN9_zcx75G1wklhrmmUlV8UTlmmmlGCVwSNwJuW6ltwU-Lhif6FVbg8gJgyJcx4siaJ0p4skmCTDeffUI6K_ePX37HoOaRenljQCYqiCdlmIbIuFmIS2pFXLX-k4scN-JaVI-Bs3-ZiwGvesGeEekVvi8Kt61zjgOpjOeqcm9zTV8UQpYKGVjRDGXAM1DBo1lpLQq-c3OVoh01GTyjZ-cxRSWTZSvLYjdKQEKplrFD5SOIqFBDVtF6ECIGif9Ta_WjekTL4wGhXQ1dIMlIRZfdZSmu3-obQ-VJQp4HwTagF4Ax-7NdYyjRwFFdKVe0zBH5b-o333PXejvWgHw2-wKAn2AoANOzg5xp27CubNARK2HSpFAuGyENhidb6SVm9eT5imLKP2QIDOIGtMHRghIsfiGakka1CAZ2s6S_tSMFAXnxIpP9jyGuMer4nxAR1lituLvk5JKeymiM4Lbe2GOMSIe46xGc87nFCzD1oSQcMvNFhD2i0BT6xrip3TjZygz5UdX4vQj2mpjNsSar1AoTPLv5JUvzmQgUA-gkMh8ctFt3yL402WJ_hFQPSaTX7LLTSTkeFpqfdPhX-pNryWcl4IMHeLNdni05YwHb7mROYUwhVR58wWTctNUXVp3pjP7nDN1--NaHiu-lG6xHhzAAcK0zE2sF9HuNKpOyRXFy479LQq_4tbSyP76qKEnCu1MfhEBZu9nrPo_kwu0JzDHtKVwuZpkykLdgW9mk9ArwNd_akSECYml8TFWTbCIg0UjdhJMppXRJJCOiaIUYFak1f9STkuuU840mtrigwUkkwh2OJ0GdfoHc_5TCfDjz-RiqM5rJhiKMjFcjzIBAbC-gAQmMWRqQKr-McnbpvPaXTbCVlA_9m19B2HdEHhsWS9D9oXSx1jrH1fG-_I9Jg7Eyloskt0qcXuXUl6t61WqUcYsDgSixQX0M8WadX8InoSTKAqCtLl-IaMCfMZZdzZ93HhubpcVH-NLE685RF1gmtUsE4u8jvlblsJgIb1wU2_CkXNko2_iBSI9OIB23Bgoz_2GDVDpwQ0yzQEdfVcX-QTzGzOYde7IPkh_BCqgWeBs-jJslKm5BYgPg6dE8zvL9Ah3cvf-Y0jtnzRvZC9SIel0_9xOtdGhXLTxRqWjyBcVwvQydNT0ptfIBUzS4mKSx7E8Mfy_Mpg5Eebgea2sr5Ao531UXlX86nN7Ti_qppFXjlRldSdh9p1-kyV-Ol_3YGTm_6EMgUtsVxzH3I2kGTJaMzmk4YsdceXFrpifeQ2Wi_kQ8hRXHKNflRUwJvQDLDSyeGzqU628vqg93H0iPZHpu5sMfEybv7LALlfyEfDKDN-TXPtsSriVvFbw-wvW1RkkLwR8_jN_UhfQvGlP5OJgsd1E07Tf42q9GyNDa6-ERpHUYKDLY5RalhibYv00vZdtVaueHCA5CFE8xS5uUhbr-NQdF5FxJs2hm1DQcYd7vcNpHXnGB_b1hZgDFS3pscUgAs4LcWzfousCCIzpHJS3cUw6Oruod9Iyv28OSpmiq6P5b0DE-2Cn6LYJNzgVwNm3D6smz1_V-ABW4tsSWve_uPslenVeUwoKEmOfL91QiPYH3kyhdPH5ZhNAar2Z1EjlnX8wSC4jorIIbrpH6w9Re7Hg5M74-Jiw7yMOOByVjhJclTstPVS9_9Sa_CfjRkxS9WfFsOYuAANtYRSqSw4rQYlhz9KRDeBYIk5s51fpeEMETMAuuInperjwSVLPbRaBVF2cROROdJLkOYau-XosxLNsVbohUJaxczT4Xa1VK81qzwk8z9AiK2LD-DjYHnzG_OzFijpym_F1DSHaJGGLknWVGRzV82W7PJo2DB418K-szpf0--haEkVxnN2xQJycQA4xFN3rswyNGOa9LSHaJPPN8a3dnIg9xHTiiNFN2OktmqczDvR5rasX8fFcBtQRam8U-MRY-OH9h26ArbGjymMsX_BxAGCSbarXOTZRFV8k9KfX3oWXUly-SCed8Vk4GZHl2qQN044tmJ5I-RfIgcGkpyfpisZWAk4Ikpvc_liWSsl7VtiC6M4HWPHaZc0PQ3ko_DTCVjC9qo8GKKY8cQdwEgLO7DcOPAkm2UF8Vtq97qot-5kk6KvwSjDq_NlumLeL0KBQWGDTMB9WOAImYI9ESJNHZcYxLkvrlzBEQwZYd4i-bVSIAElF5uLREam6ZlEgGqzPszdZXPOEPdxcBna9EGqGhMwqBEStJvpO7MR_uAhkTqVYzjED0_ZYDABMVhTGkWUdsPXOlCG87UAzyaY6yuRdJ7g0ezgtNZ4_j3Qq2rzBIscUE5LLRzTzaVhiS4LwAzDDrlzoxqXQblW9LeeixzepSgL1cGUAMsGk6Si574sCORNpEZBDmjjO7To83dp8jvAwScBE0gwB6pKwm8ACuR4GWYsm4E-7i25i2DRcpUlWWjIUC8FiKvpybTxc0v7EiNvJxLizjjT-NLKqBo2Aw7EIL9u50QtSQ7yLyDViUlm3FyhbhkpVYz8Y0TOhJa-JPv6hKbvcyHoN0WWmioujBgzVViBrd8FDGvF3mfixe3JOiS_unAmuYfzO80Qh6Uy5_Sw2vxIdX8dPvLxESyothZft-M2B6OGYsO4ru4utVIsja9zp0dlPg_WUhMKcfvj04Syj0rnmfEkgyG9LEyQdCcUedXKDckerJyQ29GYlyWP_aF7zkjHJiShhXq30R_b2gdhJK9x8T23prPtjqAE6sOuTqsLyuY18oQTW2hKLSuYNkGraoldd-gPVhnWXG_6vLsVy02kY0jo1nRaO8Hymj8eC0YOhsehtGVzuHMJFPKy2zciYwbup7o5hoev4X_jfYqsJFvABx0HrqNdTroKSivPSB7NbZGU5zYKdLEA0GhqhtH7ZB7XKVIFs-QWHEjtfZClpk7bkq8pxw3LxIWnGPIgt7ccy3fHWXoFj7Z-5XPryzG8EFo13Xr-bUBJxIxXNUXEdrtShbSvdzgYfZy87pZjkjKxpmm793lcezylXHXszXPM5hT_AB6jdlEpxaInhGd2_NRs987NwACP1T5pGILBsJ3jR0bIMNwJjUxZW0-MMOQEhMp0WYcWTOll4q0N3z2alG20hOVRjnaHTHXCuIuxN_aWcP7ABOFfm6Dzxz9xNKimUmGYc7YNz2DUMVvrcBPwtTulkvxN1OHgKtY9nz96FPiAK29Bu1VGJ9rdokb6rjiWzmA_MqE5qQWvYXcvXwFR9miWp_W3pbEthjqf4Huhs76fDjdLY9n5pFQOznsopL8JQLnuWOpvHRpXRHOp018b1AHpV3CY2mTLEVrEkr2RVZ9rW421hCKiuH_3Mb0eRloL6BVq6K0rpwM21A8nX99PwF6J8isKrVjmgE_83MJERDF4tSwtH62-1X7ZM5Kr6AFiTLzqaH1mb-5M8xsBhljmOuhcZ1L1qy59zU2wQ8yltgH_SHBbjfckn3-r61PkVT38ftbz1pZvyaoYOii-wI77QskoWQKGxAs2xvKFSJoD__U0Q8ButLz1dE-5Ne7x8Y28iOvoTVyMaMIeSW5K_nzqrCN5WkXdBQSnWxk6mOm5qjEpJW7jhWp01rnPA_w_y2lxkkJ6t3zjwDqb1TUa4KUaIdWrIdwf4geSdE15j7FaxNeK-djBTP0S7aeIwsK2ri6mpB1SB_up8D2tYSpjtCBJP944oPgycDF_8Myb-BLIyEt5acXHVXcvyNrtY2yGzE2AVweLiwK8YkZ98XVOEN5j1RUki39oEncWzCti4NFnWZY3uw-cGk335Xig5OquajejqpxxWrkCE53C-ms1Vq_GNuBIPYJv3eoXrGyQ7vOw03wiVes7AVy6SdkMPTyc9A4x_4BsOw2_P9eIQMYhcwBy_dX87wq6hdyoyVjBOlXigmfSZQzFgSMA0eJVwRzhNgjXNB_zyaDZ6jrRXX3PIAwKDJ3EU5ONq62oI7MUComt7VStT3Qd7ksW6wsFg_YZ7wlhYOWRFLjcpj_mdSZuny3M1Zu-nKgKheEndTp9UtRutvTDuoMp81Y3QrYXjBqK8upVx_HJaPB_XpbyQlJGVOd0CtODM"
+  }
+ ],
+ "zle": [
+  {
+   "meno": "zmeneny_bit_s",
+   "opis": "zmenený jeden bit v S",
+   "po": [],
+   "tvar_ok": true,
+   "vysledok": "znacka",
+   "riadok": "OH2 0123456789abcdef g1YhBS92AH7qufHGlGns4RccXuKjnxZsMksm44T08xdVAeMrW4C0NOO7Nm7O4mxK1RETGIpBZa4HAMhpAkRRQCFwDfL2AekPvf7oulxiuNI1GDBSD-ZCUkZTVu5BlfScuh6jw2JG91rbJ0Qz-jty4K9sUedbgv2cNZ-HXHxB9QCCBqFOlm1wg8IGLE8-9sM_RiZabqNLSXP59v-4"
+  },
+  {
+   "meno": "zmeneny_bit_sifry",
+   "opis": "zmenený jeden bit v šifre",
+   "po": [],
+   "tvar_ok": true,
+   "vysledok": "znacka",
+   "riadok": "OH2 0123456789abcdef g1YhBC92AH7qufHGlGns4RccXuKjnxZsMksm44T08xdVAeMrW4C0NOK7Nm7O4mxK1RETGIpBZa4HAMhpAkRRQCFwDfL2AekPvf7oulxiuNI1GDBSD-ZCUkZTVu5BlfScuh6jw2JG91rbJ0Qz-jty4K9sUedbgv2cNZ-HXHxB9QCCBqFOlm1wg8IGLE8-9sM_RiZabqNLSXP59v-4"
+  },
+  {
+   "meno": "zmeneny_bit_znacky",
+   "opis": "zmenený jeden bit v značke",
+   "po": [],
+   "tvar_ok": true,
+   "vysledok": "znacka",
+   "riadok": "OH2 0123456789abcdef g1YhBC92AH7qufHGlGns4RccXuKjnxZsMksm44T08xdVAeMrW4C0NOO7Nm7O4mxK1RETGIpBZa4HAMhpAkRRQCFwDfL2AekPvf7oulxiuNI1GDBSD-ZCUkZTVu5BlfScuh6jw2JG91rbJ0Qz-jty4K9sUedbgv2cNZ-HXHxB9QCCBqFOlm1wg8IGLE8-9sM_RiZabqNLSXP59v-5"
+  },
+  {
+   "meno": "iny_pseudonym",
+   "opis": "pseudonym v riadku vymenený za iný",
+   "po": [],
+   "tvar_ok": true,
+   "vysledok": "znacka",
+   "riadok": "OH2 fedcba9876543210 g1YhBC92AH7qufHGlGns4RccXuKjnxZsMksm44T08xdVAeMrW4C0NOO7Nm7O4mxK1RETGIpBZa4HAMhpAkRRQCFwDfL2AekPvf7oulxiuNI1GDBSD-ZCUkZTVu5BlfScuh6jw2JG91rbJ0Qz-jty4K9sUedbgv2cNZ-HXHxB9QCCBqFOlm1wg8IGLE8-9sM_RiZabqNLSXP59v-4"
+  },
+  {
+   "meno": "velke_hex",
+   "opis": "pseudonym veľkými písmenami",
+   "po": [],
+   "tvar_ok": false,
+   "vysledok": "tvar",
+   "riadok": "OH2 0123456789ABCDEF g1YhBC92AH7qufHGlGns4RccXuKjnxZsMksm44T08xdVAeMrW4C0NOO7Nm7O4mxK1RETGIpBZa4HAMhpAkRRQCFwDfL2AekPvf7oulxiuNI1GDBSD-ZCUkZTVu5BlfScuh6jw2JG91rbJ0Qz-jty4K9sUedbgv2cNZ-HXHxB9QCCBqFOlm1wg8IGLE8-9sM_RiZabqNLSXP59v-4"
+  },
+  {
+   "meno": "kratky_pseudonym",
+   "opis": "pseudonym má 15 znakov",
+   "po": [],
+   "tvar_ok": false,
+   "vysledok": "tvar",
+   "riadok": "OH2 0123456789abcde g1YhBC92AH7qufHGlGns4RccXuKjnxZsMksm44T08xdVAeMrW4C0NOO7Nm7O4mxK1RETGIpBZa4HAMhpAkRRQCFwDfL2AekPvf7oulxiuNI1GDBSD-ZCUkZTVu5BlfScuh6jw2JG91rbJ0Qz-jty4K9sUedbgv2cNZ-HXHxB9QCCBqFOlm1wg8IGLE8-9sM_RiZabqNLSXP59v-4"
+  },
+  {
+   "meno": "doplnenie",
+   "opis": "base64 s doplnením „=“",
+   "po": [],
+   "tvar_ok": false,
+   "vysledok": "tvar",
+   "riadok": "OH2 0123456789abcdef qk_I0QjOTyiQZ3qnnKh7-5eE5YkKTViwUt34I2UfzZQsSh8GQCFam2I="
+  },
+  {
+   "meno": "obycajna_abeceda",
+   "opis": "telo v obyčajnom base64 (znaky „+“ a „/“)",
+   "po": [],
+   "tvar_ok": false,
+   "vysledok": "tvar",
+   "riadok": "OH2 0123456789abcdef g1YhBC92AH7qufHGlGns4RccXuKjnxZsMksm44T08xdVAeMrW4C0NOO7Nm7O4mxK1RETGIpBZa4HAMhpAkRRQCFwDfL2AekPvf7oulxiuNI1GDBSD+ZCUkZTVu5BlfScuh6jw2JG91rbJ0Qz+jty4K9sUedbgv2cNZ+HXHxB9QCCBqFOlm1wg8IGLE8+9sM/RiZabqNLSXP59v+4"
+  },
+  {
+   "meno": "nevyuzite_bity",
+   "opis": "nenulové nevyužité bity posledného znaku – druhý zápis tej istej správy",
+   "po": [],
+   "tvar_ok": true,
+   "vysledok": "tvar",
+   "riadok": "OH2 0123456789abcdef qk_I0QjOTyiQZ3qnnKh7-5eE5YkKTViwUt34I2UfzZQsSh8GQCFam2J"
+  },
+  {
+   "meno": "dlhsi_ako_strop",
+   "opis": "text 3 017 bajtov – riadok je dlhší ako 4 096 znakov",
+   "po": [],
+   "tvar_ok": false,
+   "vysledok": "tvar",
+   "riadok": "OH2 0123456789abcdef a-9ab4__2IlnujeN9ohf5H0q5jff-SrUdXVHe53cSS6EEF4mucuFYlN_7LHKUS6JXqbQ8xRA-fVfd7Bm4DiabtgM7n0VokLyd7wM1odOibDMAZUiy32COZpmfErNNaIRxf5RL2a-FcxLG3NzUE7uJRhnqFKR4I9B12Wemq63OtSCQ5jN2KP8OrYnKkioR30DhoYDcUH0N7FRnZbUaBDvuZTsypIOI0oFvbRVfs1QGlG4wDA1irpfozI_N2b_LVvpVyZEF_3DaN2PZHW5kYP4VbA7HKIA2kOIkZjzEYw7c-U9VOAaYBtFK5MNFhgZzh_tT4lv7sv-mOATsoTNo5czDDc40_2tZjvunsPeliodo_PO73fj0v26Hwt9UbYuPnKprBUu0oeGoV80P99b_LFzRbQr_QoHlLEZUKKNoMLhVYZSaOvR3OL3wH_quUrK0ROmYHNHpGvbiofRFAxizCr0OfXuLFqkMSQIcDPpYU29h79iCbZfarcdBzG-YRwvVA-WW-a9cyNZ1_ZEVIfIh2Da0RMvXaLQkSllzaBFLBQHMziNKH8lAdDYdWCtdbG7-IUOryGFhQ8rErPwavMSIEVv0z1UAYIZYg9xAz3vcglF54GuKSTJQQE8jsoJ1SaY6x1QKd81vIyjbTPhjmdTVLK0Yj9FNUB1yUnMRjTufznnBH49CGfCemPGdQY2ji2_BYHfuo949hmO7O-LkxjXEprfd2YIaqUM8q2wJJFmGGl7bC-MCAbMYglXL0KslXbP42eYqbEL2_SJ1GgaR6fRY0h8eMWh6DC_V_61WWn7OD--AA8Ak-6Q58cyjJDYQAufGEi-Y7XvLQiUc_2WbBQxVO9oKr_wFRac9cOoei7kFnH9tAHlXVuyEkO9NSqyaC6WQDydxEZhlhVUJLj1evLdQAvzocaCU1HZRJFZeT8PWP_4kon9BSjaP4DRn4dEKjKc65PUaGWYKmUQGSsR8jfZf0Itg_kduRjciO57SszEvtUImeXp5_SVExOhnTDSkNYao1v8MD_o43FdVGXuDhPt277CRgHpIMtsd17vyu4zQ9m-H4gx-y6937Nl-dDzusmO0I9LPTWqPMhv2xd8TiAbMalFJleLQOl73iPokmP3QyWGZy21zMp_AieH8jVyjloaHylfIPLrCdt6mqXhUYhvf866PQBLmKolKVjUjWQ4aXz_AeH_calYaN7DNWgxpBppDztOxXXoulT_XEAQxvpunDPpImvN_GXm6wjOLw1Q6UF1ILDTB1sD-cCDoYAyEKryvKHpFvmX1t1K-zAAZVqmAltKhxl75lWKKUwK4cfDjapv-65QBs8UANaR2Mkl_wttyqniVUbgaQvbUXOmQlzpJ-07QGds0ipy9hTNFAy4Ddl_kfhIlo9lhRltBAsa1UdtqfJNCjWFzHxdFlMbvyxon7R83HDz_GmFfC3PcfpIENO_r0lqYDJYo8UwKQmRvfyoBhWFyFFZj7H42OeJTyCNEooHNcsXDKjh3nZnTkllV9BaeCafGd2ilApy0TaZ9HEfnGD-qtVQE95rC87jL5iv6jh7ddpPMsAh1LT3SQVE5Ad9JA7C79dub8NvOmiXQUUJSt7FrORTMw2nvxDYvUQP4bbu6I1crqbrn2iFv25FcWvXJGisI9fq4uFBEvQFFXthL5hJPxmB6Z3J5T5yFcXFcplqqQSeMKXdoiXpk54DfgbcpP1YYLOdkQSXh83j7sLEZdET1B0q3MEfV0uSn4VuR8QNoE1MTgpL5qaG6tirwK499i8I15eM_e32ZbYvmGhyeLvkKMW_qtz_Pj9vJ-re3PAHqKnoNsxIwR_UXj7vBVOKpSgEXrIW00QdPCHGIIAycFhQrxEfRYnr35gf5--J9UeNYvIUWS32gWDMPF0TuMjInMb4Z72s6sf4qkNg9JVMb-Do9m4x_WWpGmfdaoEaD41ThQV0Lh7WMYdQHpokKDbTWgKSrmf3IBq8D6EXRUtLwIuaKEa9tu9hE4N_6XQOYuPrJ-ZG1Tj6dhRPWpibyxokdocELoS2tIrP3cCg5OtWfx7o8nXvMSpgFp5HeFGNnxvNZLTy0_LbrgQ3QCkZ8SJ7ixIPccuSHPD6wSaDsl4d_krd3N3zp7_i4p9iDhvMlXmohVcj1fDHhyqXet3Mwf3r2qhhJYid4c3_gyS9v5A8vryXfGNR7FvLYepN5yD9oOKdy032_Y-K-z5_2OeqXXABM3T8Eh9yDMJjytHB7SKxKQMPmK3jy7ZybKXHDaqvaRNrQfRPl_oRGA3LU5Y2wZk8rQ0JaheVSPad7YktfIVlR_k6p8k55uHKFtkGsmtHKmBtcscVe8RXNdY5Bb2XA-6dHSk_mPlU9RXo1WwOSx7fc-d7gt7w0WFmPITkW4IkILyGeRf6vi8Wp8lgXi-OJqB5UnUzBam0LE83NFIuWMyowSkW1fbhL8BY1oX4z_KrI-f8srPh6QLNGWfGkjI2CFKsif25YQyiti9Xe4sLVddY84ehUyHJOqexunOLz48iGBlrVe8ea-lz5wu8YYyEgY3IStjc3K8K2b0yfk3JZBro5EY9LwgUAWT1x-BbyzZjqvEoWMcL82IimI8bR9N9kLSnyGn-idwFUBNB6hCojagInMArWmZef2eBZKXUU5YFsvLxCM0gI-B174h2mq0iiDba98dqca7If6KmtEzW4uPxytAC-vsTc3U7BSLrqN9Qr6xrPnBYXsM3E0sunnYzhnkRNFrSUKV4ne_kHCRLyGY6J-7JtbOdlZAseAWhRhDhFs1jpqAL0P4fdRMw0nHJILD70y9bIJyCFjqHVJ6ShMH0ADkSDjZWzdNrP4R6h0zLG1VvJjIIhT3i7VsV07TExomtrxDPh8ohUNI5ua0O7Saty2O-OMkRVlT6kcoaMrKEFcNXFLfE6w17GXaAldjJhKKvxCFwi44fF28IUlHQ2mABWbQzxjSKDAtQ-xxkYjYauseqJ74UvqVNIHp-BKU6ZbB6uqTtF5krhVmpSmssnwKn_XiCdYbymClBz7kRhBgr-Ai36Yn6TAgPdtlyk0fbdLhLNrS_f5ZjDz03VE4S20hN0_9JsKZUdV6GkMNb-ZoQ34WfCI2e-bKzNP5hVbhQC3-xstlyQMBAepnPV37O6o2EcdS77SBYLr09S_tvVqYzLtmduJaAkdIMiMX6hkTIRapUkfF70cDZEr6XGZy8mCqI4QRdNbM-GCC4fYhEfuHZHpqs32vt4_NMN9twZ3FyHXrlcfL0PxuNtUrmVrJuh_Q-TsIVTr6U3eNZ20r_Wfe3S0Qdcu8ySfajMDetW7bqvTW2Vag174P4or_vYg4J4xYxijmMPPlCjktw507MluHVnwgWPHYUlhI7HEBQIzp_2_QpaWZrVMdRoVYEchPCwRm_bVcr33Km7HLp5Ro5HQ-CgFljjO_-RzpDxqNLv9LNu8MzVP3ry0ypU07xzHuXcKNAcrdaB_DczQEpqmAeq4dFgLF4jdSxDOmM4yE6rlakxf9xGKcyjqebDPkeQ20wLbsvRQpjSC-iqF1S2N5-lkpCFWB9PIPVs9kuBWw9ColAWdy_NfBj_49kijcXGDdq9mMzoJ4jYnb3A6UD-ffE7rgSG4gADbr4j5bQjxuSaKj6M1XjsXYyhUrStUwIrAtA3-LondtrL79r6DcIv7hZZMV8sKxn8rN9TXQ5hODAlE2CrgIGt0O7kSqDazrwv0i8G94xBuv1kEaSMuY7DonHeTkEqr4g6CweJO-sal0iRmQyObufXhXm-qziB26hcHvXAv6toejefGxx2yiOp31sXJ8lhq3cC5Y7FEQ0Hhtm4Hgl9elV5j0W-vj1al-pT5mZctMJkb1JZC0-qEcMA2g22Z1VZPYyqFaAzQrlgohWVdRCLn9rD5MfsbpG3lN1y329cmIf2NH71jvx6qdvbqWyiF5xFmBJVW19zSKdLV0cbFouKHxS2-o8bKYaJLsdwp608_Le_AOWLTMiW7ch6xFYzuBm1jHkSUXCGOLMXAS-eit-1OqeDP5ULiRhscfeW3rgt-pTS6N6VBt2e3AblbtFMeD67M3PbBdshBWBwJej_Tz-CGgZMzbX"
+  },
+  {
+   "meno": "prazdny_text",
+   "opis": "vo vnútri je len počítadlo, bez textu",
+   "po": [],
+   "tvar_ok": false,
+   "vysledok": "tvar",
+   "riadok": "OH2 0123456789abcdef EwoA8rCPWgCg6JsH-Q5rpAICQRFUY9Isho6FqNX1EnJ8NRUSh_hjAQ"
+  },
+  {
+   "meno": "nie_utf8",
+   "opis": "značka sedí, ale text nie je UTF-8",
+   "po": [],
+   "tvar_ok": true,
+   "vysledok": "text",
+   "riadok": "OH2 0123456789abcdef J4gDbfHdD2wFZYJ_YErRetOju9duCQ8MbJmBXdRyj4d1N7bP7o0YboFOPusMY7tVjpvyaR4"
+  },
+  {
+   "meno": "novy_riadok",
+   "opis": "nový riadok na konci",
+   "po": [],
+   "tvar_ok": false,
+   "vysledok": "tvar",
+   "riadok": "OH2 0123456789abcdef g1YhBC92AH7qufHGlGns4RccXuKjnxZsMksm44T08xdVAeMrW4C0NOO7Nm7O4mxK1RETGIpBZa4HAMhpAkRRQCFwDfL2AekPvf7oulxiuNI1GDBSD-ZCUkZTVu5BlfScuh6jw2JG91rbJ0Qz-jty4K9sUedbgv2cNZ-HXHxB9QCCBqFOlm1wg8IGLE8-9sM_RiZabqNLSXP59v-4\n"
+  },
+  {
+   "meno": "medzera_navyse",
+   "opis": "dve medzery pred telom",
+   "po": [],
+   "tvar_ok": false,
+   "vysledok": "tvar",
+   "riadok": "OH2 0123456789abcdef  g1YhBC92AH7qufHGlGns4RccXuKjnxZsMksm44T08xdVAeMrW4C0NOO7Nm7O4mxK1RETGIpBZa4HAMhpAkRRQCFwDfL2AekPvf7oulxiuNI1GDBSD-ZCUkZTVu5BlfScuh6jw2JG91rbJ0Qz-jty4K9sUedbgv2cNZ-HXHxB9QCCBqFOlm1wg8IGLE8-9sM_RiZabqNLSXP59v-4"
+  },
+  {
+   "meno": "ina_verzia",
+   "opis": "iná predpona",
+   "po": [],
+   "tvar_ok": false,
+   "vysledok": "tvar",
+   "riadok": "OH3 0123456789abcdef g1YhBC92AH7qufHGlGns4RccXuKjnxZsMksm44T08xdVAeMrW4C0NOO7Nm7O4mxK1RETGIpBZa4HAMhpAkRRQCFwDfL2AekPvf7oulxiuNI1GDBSD-ZCUkZTVu5BlfScuh6jw2JG91rbJ0Qz-jty4K9sUedbgv2cNZ-HXHxB9QCCBqFOlm1wg8IGLE8-9sM_RiZabqNLSXP59v-4"
+  },
+  {
+   "meno": "bez_tela",
+   "opis": "chýba telo",
+   "po": [],
+   "tvar_ok": false,
+   "vysledok": "tvar",
+   "riadok": "OH2 0123456789abcdef"
+  },
+  {
+   "meno": "opakovana",
+   "opis": "tá istá správa prijatá druhý raz – ticho vynechať",
+   "po": [
+    "bezny"
+   ],
+   "tvar_ok": true,
+   "vysledok": "opakovana",
+   "riadok": "OH2 0123456789abcdef g1YhBC92AH7qufHGlGns4RccXuKjnxZsMksm44T08xdVAeMrW4C0NOO7Nm7O4mxK1RETGIpBZa4HAMhpAkRRQCFwDfL2AekPvf7oulxiuNI1GDBSD-ZCUkZTVu5BlfScuh6jw2JG91rbJ0Qz-jty4K9sUedbgv2cNZ-HXHxB9QCCBqFOlm1wg8IGLE8-9sM_RiZabqNLSXP59v-4"
+  },
+  {
+   "meno": "nizsie_cislo",
+   "opis": "platná správa s nižším počítadlom, ako už prijaté – uložiť s poznámkou",
+   "po": [
+    "najkratsi",
+    "bezny"
+   ],
+   "tvar_ok": true,
+   "vysledok": "nizsie_cislo",
+   "riadok": "OH2 0123456789abcdef JfW76x6QDEHn_7D4R5bsV0JfGjjldKnU4B15qS5aMtoX3aE3kBoUst009fpjP8v5hi9sD6OzrYk-xXtp1Hs"
+  }
+ ]
+}

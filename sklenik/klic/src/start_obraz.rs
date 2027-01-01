@@ -38,6 +38,9 @@ use orchidea_vzhlad::znak::{self, Znak};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
+/// **H495:** text, ktorý nakreslil štartér z karty, ostáva bez zmeny až po Domov.
+pub mod prevzaty;
+
 /// Obrázok štartu – jediné miesto: `grafika/start/start.png` (prázdny súbor = kvet kreslený kódom).
 pub const OBRAZOK: &[u8] = include_bytes!("../../../grafika/start/start.png");
 /// Najväčší prijatý súbor obrázka (väčší sa nepoužije – kvet kódom).
@@ -309,11 +312,13 @@ fn slovo_textu(t: TextStartu) -> &'static str {
     }
 }
 
-/// **H378:** hodnota [`PREMENNA_STARTU`] (bez súkromných údajov – text, počet fáz, kód jazyka).
+/// **H378:** hodnota [`PREMENNA_STARTU`] (bez súkromných údajov – text, počet fáz, kód jazyka). **H495:**
+/// `pismo=startera` – na televízore je text štartéra, Domov ho prevezme zo súboru ([`prevzaty`]).
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub fn premenna_startu(text: TextStartu, hotovych: usize, jazyk: Option<&str>) -> String {
     let jazyk = jazyk.filter(|j| !j.is_empty() && j.bytes().all(|b| b.is_ascii_alphabetic())).unwrap_or("-");
-    format!("text={} hotovych={hotovych} jazyk={jazyk}", slovo_textu(text))
+    let pismo = if prevzaty::odovzdaj() { " pismo=startera" } else { "" };
+    format!("text={} hotovych={hotovych} jazyk={jazyk}{pismo}", slovo_textu(text))
 }
 
 /// **H378:** obrazovka štartu z [`PREMENNA_STARTU`] (text, hotových fáz, jazyk); `None` = chýba alebo je chybná.
@@ -329,6 +334,15 @@ pub fn z_premennej(v: &str) -> Option<(TextStartu, usize, Option<String>)> {
     let hotovych = pole("hotovych=")?.parse::<usize>().ok()?.min(FAZY.len());
     let jazyk = pole("jazyk=").filter(|j| *j != "-").map(str::to_string);
     Some((text, hotovych, jazyk))
+}
+
+/// **H495:** (Domov) [`z_premennej`] a text štartéra od KLÍČA, ak je na televízore.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn start_od_premennej(v: &str) -> Option<(TextStartu, usize, Option<String>)> {
+    if v.split_whitespace().any(|p| p == "pismo=startera") {
+        prevzaty::prevezmi();
+    }
+    z_premennej(v)
 }
 
 /// **H378:** riadok `START_OBRAZ krok=<krok> pred=<režim> po=<režim> modeset=ano|nie … predkreslene=ano|nie
@@ -512,44 +526,55 @@ struct Pamat {
     pripraveny: Option<((usize, usize), Option<(Vec<Farba>, usize, usize)>)>,
 }
 
+#[cfg(not(test))]
 static PAMAT: std::sync::Mutex<Option<Pamat>> = std::sync::Mutex::new(None);
+
+#[cfg(not(test))]
+fn pamat<R>(f: impl FnOnce(&mut Option<Pamat>) -> R) -> R {
+    f(&mut PAMAT.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+// skúšky bežia súbežne v jednom procese – uvoľnenie v jednej nesmie vziať obrázok druhej (ako `prevzaty`)
+#[cfg(test)]
+thread_local!(static PAMAT: std::cell::RefCell<Option<Pamat>> = const { std::cell::RefCell::new(None) });
+
+#[cfg(test)]
+fn pamat<R>(f: impl FnOnce(&mut Option<Pamat>) -> R) -> R {
+    PAMAT.with(|p| f(&mut p.borrow_mut()))
+}
 
 /// Obrázok pre obrazovku `w × h`: z pamäte, inak dekódovanie súboru a zmenšenie (raz za rozmer).
 fn s_obrazkom<R>(w: usize, h: usize, f: impl FnOnce(Option<(&[Farba], usize, usize)>) -> R) -> R {
-    let mut g = PAMAT.lock().unwrap_or_else(|e| e.into_inner());
-    let p = g.get_or_insert_with(Pamat::default);
-    if p.pripraveny.as_ref().is_none_or(|(r, _)| *r != (w, h)) {
-        let zdroj = p.zdroj.get_or_insert_with(|| citaj_png(OBRAZOK));
-        let o = zdroj.as_ref().and_then(|o| {
-            let z;
-            let o = if o.sirka > w || o.vyska > h {
-                z = orchidea_formaty::zmensenie::vmesti(o, w, h).ok()?;
-                &z
-            } else {
-                o
-            };
-            Some((na_body(o)?, o.sirka, o.vyska))
-        });
-        p.pripraveny = Some(((w, h), o));
-    }
-    let o = p.pripraveny.as_ref().and_then(|(_, o)| o.as_ref()).map(|(b, ow, oh)| (b.as_slice(), *ow, *oh));
-    f(o)
+    pamat(|g| {
+        let p = g.get_or_insert_with(Pamat::default);
+        if p.pripraveny.as_ref().is_none_or(|(r, _)| *r != (w, h)) {
+            let zdroj = p.zdroj.get_or_insert_with(|| citaj_png(OBRAZOK));
+            let o = zdroj.as_ref().and_then(|o| {
+                let z;
+                let o = if o.sirka > w || o.vyska > h {
+                    z = orchidea_formaty::zmensenie::vmesti(o, w, h).ok()?;
+                    &z
+                } else {
+                    o
+                };
+                Some((na_body(o)?, o.sirka, o.vyska))
+            });
+            p.pripraveny = Some(((w, h), o));
+        }
+        f(p.pripraveny.as_ref().and_then(|(_, o)| o.as_ref()).map(|(b, ow, oh)| (b.as_slice(), *ow, *oh)))
+    })
 }
 
 /// Kreslil sa pri poslednom kreslení obrázok zo súboru (inak kvet kódom)?
 pub fn ma_obrazok() -> bool {
-    PAMAT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|p| p.pripraveny.as_ref())
-        .is_some_and(|(_, o)| o.is_some())
+    pamat(|p| p.as_ref().and_then(|p| p.pripraveny.as_ref()).is_some_and(|(_, o)| o.is_some()))
 }
 
 /// Po štarte Domova: pamäť obrázka (súbor ~6 MB a pripravený obrázok) späť systému – KLÍČ je proces 1 a beží stále.
 /// Pri ďalšej obrazovke štartu (pád Domova) sa súbor prečíta znova.
 pub fn uvolni() {
-    *PAMAT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    pamat(|p| *p = None);
+    prevzaty::uvolni();
 }
 
 /// Predvolený obrázok (kvet ORCHIDEE kódom a meno) – `sirka × vyska`, bez textov štartu.
@@ -560,18 +585,8 @@ pub fn kresli_predvoleny(k: &mut Kreslic, sirka: f32, vyska: f32, t: &Tema) {
     k.text_v_strede("ORCHIDEA", 0.0, sirka, vyska * 0.63, rez, POZNAMKA);
 }
 
-/// Obrazovka štartu `sirka × vyska`: obrázok (alebo kvet kódom), riadok textu, tenký pás priebehu (`hotovych`
-/// z `vsetkych` fáz; `tep` = sekundy – koniec pásu sa raz za 2 s jemne rozjasní) a pod ním poznámka. Rozloženie podľa
-/// H374 (body pri 1080p): text na stred y = 872, pás y = 932, šírka 560, výška 6; pod tým tmavé pozadie.
-pub fn nakresli(
-    sirka: usize,
-    vyska: usize,
-    text: TextStartu,
-    jazyk: Option<&str>,
-    hotovych: usize,
-    vsetkych: usize,
-    tep: u64,
-) -> Platno {
+/// Obrázok štartu (alebo kvet kódom) na obrazovke `sirka × vyska` – bez textu a pásu priebehu.
+fn podklad(sirka: usize, vyska: usize) -> Kreslic {
     let (w, h) = (sirka as f32, vyska as f32);
     let mut k = Kreslic::novy(w, h, 1.0, POZADIE);
     let obrazok = s_obrazkom(sirka, vyska, |o| match o {
@@ -592,12 +607,34 @@ pub fn nakresli(
     if !obrazok {
         kresli_predvoleny(&mut k, w, h, &NOC);
     }
+    k
+}
+
+/// Obrazovka štartu `sirka × vyska`: obrázok (alebo kvet kódom), riadok textu, tenký pás priebehu (`hotovych`
+/// z `vsetkych` fáz; `tep` = sekundy – koniec pásu sa raz za 2 s jemne rozjasní) a pod ním poznámka. Rozloženie podľa
+/// H374 (body pri 1080p): text na stred y = 872, pás y = 932, šírka 560, výška 6; pod tým tmavé pozadie. **Jediné miesto,
+/// kde sa obrazovka štartu kreslí** (obrazovka jadra, KLÍČ, slučka, Domov); H495: text, ktorý je už na obrazovke od
+/// štartéra, sa nekreslí znova, len prevezme ([`prevzaty`]).
+pub fn nakresli(
+    sirka: usize,
+    vyska: usize,
+    text: TextStartu,
+    jazyk: Option<&str>,
+    hotovych: usize,
+    vsetkych: usize,
+    tep: u64,
+) -> Platno {
+    let (w, h) = (sirka as f32, vyska as f32);
+    let mut k = podklad(sirka, vyska);
     let j = h / 1080.0;
     let (nadpis, poznamka) = texty(text, jazyk);
+    let [hotovy_nadpis, hotova_poznamka] = prevzaty::vloz(&mut k.p, (nadpis, poznamka));
     let r1 = Rez { meno: "start text", velkost: 34.0 * j, hrubka: 34.0 * j * 0.09 };
     let r2 = Rez { meno: "start poznamka", velkost: 24.0 * j, hrubka: 24.0 * j * 0.08 };
     // stred riadku y = 872 → účiar o ~0,35 výšky písma nižšie
-    k.text_v_strede(nadpis, 0.0, w, (872.0 + 34.0 * 0.35) * j, r1, TEXT);
+    if !hotovy_nadpis {
+        k.text_v_strede(nadpis, 0.0, w, (872.0 + 34.0 * 0.35) * j, r1, TEXT);
+    }
     // pás priebehu
     let (pw, ph, py) = (560.0 * j, (6.0 * j).max(2.0), 932.0 * j);
     let px = (w - pw) / 2.0;
@@ -611,7 +648,9 @@ pub fn nakresli(
         let f = if tep.is_multiple_of(2) { PAS_TEP } else { PAS_PRIEBEH };
         k.obdlznik(px + plne - koniec, py, koniec, ph, ph / 2.0, f);
     }
-    k.text_v_strede(poznamka, 0.0, w, 992.0 * j, r2, POZNAMKA);
+    if !hotova_poznamka {
+        k.text_v_strede(poznamka, 0.0, w, 992.0 * j, r2, POZNAMKA);
+    }
     k.p
 }
 

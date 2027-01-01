@@ -313,6 +313,10 @@ mod tempo;
 // A8: diaľkový ovládač – tlačidlá CEC a IR (kódy KEY_*) pre Domov a prehrávač
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod ovladac;
+// H497: ovládanie krabičky – stlačenia z prijímača IR a CEC, výkon a budík pri stlačení, súhrn OVLADANIE
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+mod ovladanie;
 // A6: prehrávač filmu – obraz na KMS bez kopírovania (dmabuf z dekodéra V4L2), samostatný proces `klic --prehraj`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prehravac;
@@ -382,6 +386,9 @@ mod tv_obrazovka;
 // H27 / H458: meranie odozvy ovládača a pomalý kláves v hľadaní (`HLADANIE_KLAVES_POMALY`)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod odozva_klavesov;
+// H497: pokračovanie filmu po pauze – koľko sa film vráti, meranie obrazu a zvuku od stlačenia
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod pokracovanie;
 // H301 (A, 17. 12. 2026), H308: AI agent v krabičke Hýfa (z robota používateľa H301) – samostatný proces `hyfa`
 // (`argv[0]` = `hyfa`, len `hyfa=ano` / `robot=ano`), klávesy cez Domov ako ovládač TV (CEC), riadky `HYFA …`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -447,6 +454,10 @@ mod radia_zberaca;
 // v `ORCHIDEA/NASTAVENIA/` – prechod zo starých priečinkov (`.presunute`), záložná cesta na 1. oddiele
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod nastavenia_oddiel;
+// H489 (A, 30. 12. 2026): oddiel karty na čas práce – vlastný bod pripojenia každého procesu, zvyšky po skončených
+// procesoch, zaneprázdnená karta (EBUSY) sa skúsi znova
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod karta_pripojenie;
 // H79 (A, 8. 12. 2026): ďalšie nastavenia z telefónu alebo PC (stránka H68, Zapisovač H69, API-TOKENY.TXT) – S3,
 // IPTV, počasie, doplnky, poradie jazykov, Wi-Fi
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -507,6 +518,13 @@ fn main() {
     // vlákno F (R400, R408): pomocné procesy hybridu (spúšťa ich KLÍČ sám cez /proc/self/exe) a skúška
     // `klic --hybrid …` – len ako prvý argument
     match argumenty.get(1).map(String::as_str) {
+        Some("--licencie") => {
+            print!(
+                "Ikona Kinovna: https://github.com/Kinovna/kinovna-sdk\n\n{}",
+                domov_zberaca::LICENCIA_IKONY_KINOVNA
+            );
+            std::process::exit(0)
+        }
         Some("--hybrid-pomocnik") => std::process::exit(hybrid::pomocnik()),
         Some("--hybrid-relacia") => std::process::exit(hybrid::relacia()),
         Some("--hybrid-chroot") if std::process::id() != 1 => {

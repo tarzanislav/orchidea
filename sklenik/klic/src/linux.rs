@@ -424,6 +424,10 @@ impl Hardver for Sysfs {
         self.jadier
     }
 
+    fn uplatnena(&self) -> Option<(u32, u32)> {
+        self.uplatnena
+    }
+
     fn uplatni(&mut self, u: &Uroven) {
         if self.uplatnena == Some((u.jadra, u.takt_khz)) {
             return;
@@ -3181,6 +3185,7 @@ pub fn spusti() {
         crate::hlasenia_von::zapni(
             pid1 && nastavenie.as_ref().is_some_and(|(_, n)| n.pouzivatel),
             nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
+            nastavenie.as_ref().and_then(|(_, n)| n.hlasenia_rele2.as_ref()),
         );
     }
     let mut hw = Sysfs::najdi(smie_parkovat(&model));
@@ -3506,8 +3511,6 @@ pub fn spusti() {
     let mut restarty_linky: Vec<Instant> = Vec::new();
     let (mut hdmi_restartov, mut hdmi_oprav) = (0u32, 0u32);
     let mut stlacenia: std::collections::VecDeque<Instant> = std::collections::VecDeque::new();
-    // H27: odozva ovládača v správcovi systému (čakanie stlačenia v jadre)
-    let mut meranie_vstupu = crate::ovladac::MeranieVstupu::default();
     let mut rucny_restart = false;
     let (mut limit_hlaseny, mut hdmi_zamknuty) = (false, false);
     let straz_hdmi = novinka(&nastavenie, "straz_hdmi");
@@ -3804,11 +3807,8 @@ pub fn spusti() {
     let mut hyfa_udrzba = crate::hyfa_oprava::UdrzbaUloziska::nova();
     #[cfg_attr(not(target_pointer_width = "64"), allow(unused_mut))]
     let mut hyfa_odomknute = crate::hyfa_teplo::Povolene::default();
-    // H35: opakovanie podržaného klávesu (evdev hodnota 2) – len navigačné, bez hromadenia
-    let mut opakovanie_klavesov = crate::ovladac::OpakovanieKlavesov::default();
-    // H70: stlačenia z prijímača IR zlúčené jadrom (počet od štartu a posledný riadok záznamu)
-    let mut zlucenych_ir: u64 = 0;
-    let mut posledne_hlasenie_ir: Option<Instant> = None;
+    // H497: ovládanie – opakovanie podržaného klávesu (H35), stlačenia zlúčené jadrom (H70), výkon pri stlačení, súhrn
+    let mut ovladanie = crate::ovladanie::spravca::Spravca::default();
     // H73: tlačidlá hlasitosti – CEC na TV (AV prijímač), inak softvér v prehrávači (Domov)
     let mut hlasitost = crate::hlasitost::RiadenieHlasitosti::new(novinka(&nastavenie, "hlasitost_cec"));
     // H137: Domov v pokoji – riadok DOMOV_POKOJ (teplota, takt, jadrá, prebudenia, roviny) raz za 60 s
@@ -4537,6 +4537,7 @@ pub fn spusti() {
                             &stav_okolia,
                             teplota,
                             profil.ciel,
+                            profil.strop,
                             regulator.predpoved_30s(),
                             uroven.jadra,
                             uroven.takt_khz,
@@ -4664,7 +4665,7 @@ pub fn spusti() {
                                         Some(disk.clone()),
                                         zaznamnik_startu.1.is_some(),
                                     );
-                                    crate::hlasenia_von::zapni(true, Some(disk));
+                                    crate::hlasenia_von::zapni(true, Some(disk), n.hlasenia_rele2.as_ref());
                                 }
                                 hlas(&riadok_neskoreho_nastavenia(n.pouzivatel, hore_ms()));
                             }
@@ -8091,6 +8092,7 @@ pub fn spusti() {
         // H43: poistka Domova čaká na odpoveď alebo ukončuje jeho procesy – prebudiť sa načas (inak nič navyše)
         let cakat =
             tv_domov.termin().map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
+        let cakat = cec.as_ref().and_then(|c| c.cakat_najviac()).map_or(cakat, |t| cakat.min(t)); // H497: druhé OK
         // H318: klon karty – priebeh a opakovanie otázky pre Domov načas
         #[cfg(target_pointer_width = "64")]
         let cakat = klon
@@ -8116,43 +8118,30 @@ pub fn spusti() {
         let aktivita_pred = posledna_aktivita;
         udalost = match &udalosti {
             Some(u) => {
-                let ine: Vec<i32> = cec.as_ref().map(|c| vec![c.fd()]).unwrap_or_default();
+                let ine: Vec<i32> = cec.iter().map(|c| c.fd()).chain(tv_domov.budik_fd()).collect(); // H497: budík
                 let (bola, _, davka) = u.cakaj_so_vstupmi(
                     cakat.as_millis() as u64,
                     if hybrid.bezi() { &mut [] } else { vstupy.zariadenia() },
                     &ine,
                 );
-                let sys::DavkaVstupu { cinnost: vstup, stlacene, klavesy, cakanie, zlucene, hdmi } = davka;
-                // H70: stlačenie, ktoré jadro (rc-core, NEC) zlúčilo s držaním – ide ďalej ako stlačenie (je
-                // v `klavesy`); opakovanie toho klávesu pri držaní chvíľu nie (krok by bol dvakrát)
-                for k in &zlucene {
-                    opakovanie_klavesov.zlucene(*k, Instant::now());
-                    // H73: aj + a − – opakovanie jadra po zlúčení nie je ďalší krok hlasitosti
-                    if let Some(krok) = crate::hlasitost::Krok::z_klavesu(*k) {
-                        hlasitost.zlucene(krok, Instant::now());
-                    }
-                    zlucenych_ir += 1;
-                    if posledne_hlasenie_ir.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(10)) {
-                        posledne_hlasenie_ir = Some(Instant::now());
-                        hlas(&format!(
-                            "TV vstup (IR): rýchle opakované stlačenie {k} – jadro (rc-core, NEC) ho zlúčilo s \
-                             predošlým, KLÍČ ho posiela ako nové (H70; od štartu {zlucenych_ir}×)"
-                        ));
-                    }
-                }
-                // H27: čakanie stlačenia v jadre (časť odozvy pred Domovom) – do záznamu po 10 a pri pomalom
-                if let Some(ms) = cakanie
-                    && tv_domov.bezi()
-                    && let Some(r) = meranie_vstupu.stlacenie("klávesnica/IR", ms, Instant::now())
-                {
+                // H70, H27, H497: stlačenia zlúčené jadrom, čakanie v jadre a počty (`ovladanie::spravca`)
+                for r in ovladanie.davka(&davka, &mut hlasitost, tv_domov.bezi(), Instant::now()) {
                     hlas(&r);
                 }
+                let sys::DavkaVstupu { cinnost: vstup, stlacene, klavesy, veky, hdmi, .. } = davka;
                 // A8: tlačidlá ovládača (IR, klávesnica) počas filmu → príkazy prehrávača
                 let teraz = Instant::now();
                 // H382: nové stlačenie (nie pustenie, opakovanie pri držaní ani kód IR bez stlačenia) – prebúdza
                 // z pohotovosti a z „Vypnúť obraz“
                 let nove_stlacenie = stlacene > 0 || klavesy.iter().any(|&(_, opakovanie, _)| !opakovanie);
-                for (k, opakovanie, modifikatory) in klavesy {
+                // H497 (V3): zaparkovaná krabička hneď späť na takt – pred klávesom; jadrá hneď po ňom
+                let smie_zdvihnut =
+                    !len_sledovanie && faza_teraz.is_none() && nocny_zasah.is_none() && !hybrid.bezi();
+                if nove_stlacenie {
+                    ovladanie.clovek(&mut regulator, &mut hw, smie_zdvihnut);
+                }
+                let teraz_ms = crate::ovladanie::teraz_ms();
+                for ((k, opakovanie, modifikatory), vek) in klavesy.into_iter().zip(veky) {
                     // H73: + / − / stlmiť ovládača krabičky (IR, USB) – televízoru (AV prijímaču) cez CEC, inak
                     // softvérová hlasitosť prehrávača cez Domov; podržané + a − najviac 4× za sekundu
                     if let Some(krok) = crate::hlasitost::Krok::z_klavesu(k)
@@ -8175,27 +8164,27 @@ pub fn spusti() {
                         napajanie_stlacene = Some(stav_obrazu_tv == Some(StavObrazu::Zapnuty) && !tv_spi);
                     }
                     if !opakovanie {
-                        opakovanie_klavesov.stlacenie(k, teraz);
+                        ovladanie.opakovanie.stlacenie(k, teraz);
                         film.klaves(k);
                         // H420: so stavom modifikátorov pred stlačením (Shift, AltGr, Caps Lock …) – Domov podľa neho
                         // a zvoleného rozloženia (SK, CZ, EN) preloží kláves na znak; predtým KLÍČ pred znakom
                         // zopakoval Shift (A, 6. 12.)
-                        tv_domov.klaves_s(k, modifikatory);
+                        tv_domov.klaves_v(k, modifikatory, teraz_ms.saturating_sub(vek.into()));
                     } else if tv_domov.prehrava() || film.bezi() {
                         // H119: počas filmu len podržané ◀ ▶, najviac raz za 200 ms a ako ⏪ ⏩ – zberač pretáčania
                         // prehrávača z nich urobí súvislé pretáčanie so zrýchľovaním (predtým film opakovanie
                         // nedostal vôbec: držanie = jedno stlačenie); živá stanica IPTV ⏪ ⏩ ignoruje (podržaná
                         // šípka tam nie je ďalší jazyk zvuku); ▲ ▼ OK Späť sa vo filme neopakujú
-                        if opakovanie_klavesov.opakovanie_vo_filme(k, teraz)
+                        if ovladanie.opakovanie.opakovanie_vo_filme(k, teraz)
                             && let Some(p) = crate::ovladac::pretacanie_drzanim(k)
                         {
                             film.klaves(p);
                             tv_domov.klaves(p);
                         }
-                    } else if opakovanie_klavesov.opakovanie(k, teraz) {
+                    } else if ovladanie.opakovanie.opakovanie(k, teraz) {
                         // H35: podržaná šípka (autorepeat jadra) = ďalšie stlačenie – len pre zoznamy Domova; OK,
                         // Späť, Domov opakovanie nedostanú
-                        tv_domov.klaves_s(k, modifikatory);
+                        tv_domov.klaves_v(k, modifikatory, teraz_ms.saturating_sub(vek.into()));
                     }
                 }
                 // H73: pustené podržané + / − – televízoru (AV prijímaču) `<User Control Released>`
@@ -8247,16 +8236,20 @@ pub fn spusti() {
                     for ud in c.prijmi(cec_obraz == Some(StavObrazu::Zapnuty)) {
                         // F4 (R412–R414): počas hybridu tlačidlá ovládača TV dostane aplikácia (uinput)
                         match &ud {
-                            cec::Udalost::Tlacidlo(k) => {
-                                hybrid.tlacidlo_cec(*k);
+                            cec::Udalost::Tlacidlo(k) | cec::Udalost::DruheStlacenie(k) => {
+                                ovladanie.clovek(&mut regulator, &mut hw, smie_zdvihnut);
+                                if matches!(ud, cec::Udalost::Tlacidlo(_)) {
+                                    hybrid.tlacidlo_cec(*k);
+                                }
                                 film.tlacidlo_cec(*k);
-                                tv_domov.tlacidlo_cec(*k);
+                                tv_domov.tlacidlo_cec_v(*k, c.cas_stlacenia());
                                 // H43: Domov (Root Menu) aj pre poistku Domova
                                 tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(*k), false);
                             }
                             // H35: podržané tlačidlo TV – hybrid dostane každé opakovanie ako doteraz (R413, R425);
                             // prehrávač a Domov len šípky a CH± (OK, Späť, Domov by sa opakovali)
                             cec::Udalost::Opakovanie(k) => {
+                                let cas = c.cas_stlacenia();
                                 hybrid.tlacidlo_cec(*k);
                                 // H43: podržané Späť (Exit) – poistka Domova
                                 tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(*k), true);
@@ -8265,7 +8258,7 @@ pub fn spusti() {
                                 let vo_filme = tv_domov.prehrava() || film.bezi();
                                 if let Some(p) = crate::ovladac::opakovanie_cec(*k, vo_filme) {
                                     film.tlacidlo_cec(p);
-                                    tv_domov.tlacidlo_cec(p);
+                                    tv_domov.tlacidlo_cec_v(p, cas);
                                 }
                             }
                             cec::Udalost::TvSpi => hybrid.tv_spi(),
@@ -8274,6 +8267,7 @@ pub fn spusti() {
                         match ud {
                             cec::Udalost::Tlacidlo(_)
                             | cec::Udalost::Opakovanie(_)
+                            | cec::Udalost::DruheStlacenie(_)
                             | cec::Udalost::ChceMa => {
                                 // H301: človek (ovládač TV) – Hýfa ustúpi
                                 #[cfg(target_pointer_width = "64")]
@@ -8337,11 +8331,15 @@ pub fn spusti() {
                     }
                     // H27: čakanie tlačidla ovládača TV v jadre – do záznamu po 10 a pri pomalom
                     if let Some(ms) = c.vezmi_cakanie()
-                        && tv_domov.bezi()
-                        && let Some(r) = meranie_vstupu.stlacenie("CEC", ms, Instant::now())
+                        && let Some(r) = ovladanie.cakanie_cec(ms, tv_domov.bezi(), Instant::now())
                     {
                         hlas(&r);
                     }
+                    ovladanie.cec(c.vezmi_pocty(), Instant::now());
+                }
+                ovladanie.po_klavesoch(&mut hw);
+                if let Some(r) = ovladanie.suhrn(Instant::now(), || tv_domov.vezmi_ovladanie()) {
+                    hlas_aj_zberacu(&r);
                 }
                 // pripojenie zariadenia je dávka udalostí – počká sa, kým utíchne (najviac 1 s); H236: zmena výstupu
                 // obrazu z celej dávky ostáva (predtým sa počas utíchania zahodila – pripojenie TV Domov nedostal)
@@ -8390,6 +8388,14 @@ impl BezFilmu {
     }
     fn klaves(&mut self, _kod: u16) {}
     fn tlacidlo_cec(&mut self, _kod: u8) {}
+    fn klaves_v(&mut self, _kod: u16, _modifikatory: u8, _cas_ms: u64) {}
+    fn tlacidlo_cec_v(&mut self, _kod: u8, _cas_ms: u64) {}
+    fn budik_fd(&self) -> Option<i32> {
+        None
+    }
+    fn vezmi_ovladanie(&mut self) -> (Option<u64>, u32) {
+        (None, 0)
+    }
     fn prehrava(&self) -> bool {
         false
     }

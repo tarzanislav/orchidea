@@ -3645,11 +3645,12 @@ fn hotovo(hwnd: Hwnd) {
             let domov =
                 platforma::DOMOV_KARTY.lock().ok().and_then(|g| g.clone()).map(|d| format!("\n\n{d}"));
             // H263: zachované údaje starej karty a kde je záloha na PC
-            let zachovanie = platforma::ZACHOVANIE
-                .lock()
-                .ok()
-                .and_then(|g| g.clone())
-                .map(|t| format!("\n\n{}", texty::preloz(j, &t)));
+            // H499: kľúč hlásení krabičky (kde je, bez jeho obsahu)
+            let zachovanie: String = [&platforma::ZACHOVANIE, &platforma::KLUC_HLASENI]
+                .into_iter()
+                .filter_map(|g| g.lock().ok().and_then(|g| g.clone()))
+                .map(|t| format!("\n\n{}", texty::preloz(j, &t)))
+                .collect();
             sprava(
                 hwnd,
                 &format!(
@@ -3657,7 +3658,7 @@ fn hotovo(hwnd: Hwnd) {
                     tx(j, "okno.hotovo.sprava"),
                     tx(j, if tokeny { "okno.hotovo.pockat_na_setup" } else { "okno.hotovo.vybrat" }),
                     tx(j, "okno.rada_umiestnenie"),
-                    zachovanie.unwrap_or_default(),
+                    zachovanie,
                     domov.unwrap_or_default(),
                     // H389: kľúč pre používateľa – ďalší kľúč bez „Pre používateľa“
                     if pouzivatel {

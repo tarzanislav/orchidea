@@ -43,7 +43,7 @@ Pred odoslaním over na **skutočnej krabičke X96 s obrazom „Pre používate�
 20. Počas stanice: ▲/▼ stanica, ◀/▶ zvuková stopa, OK/Zpět zoznam, ☰ obľúbená, číslice.
 21. Má ovládač X96 tlačidlo **Nabídka (tri čiarky)**, **Domů** a číslice? (Návod ich menuje.)
 22. Nastavení → Zdroje → **Kvalita filmů IPTV**: **Full HD (výchozí)** / **4K, pokud je k dispozici**.
-23. Kinovna: obrazovka **„Připojit server médií“** s kódom – ako má rodina kód zadať (kto má účet servera)?
+23. Kinovna: obrazovka **„Připojit Kinovnu“** s kódom – ako má rodina kód zadať (kto má účet servera)?
     Ak je kľúč už spárovaný, môžem krok vynechať.
 24. Klávesnica pri hľadaní: v Živej TV **ABC**, **abc**, **!#%**, **Mezera** len na strane !#%, **Smazat**,
     **Hledat**; v Kinovni abeceda + **Mezera**, **Smazat**, **Hledat**. Dlhé stlačenie písmena **nič navyše

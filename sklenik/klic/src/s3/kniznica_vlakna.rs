@@ -111,8 +111,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         self.kniznica.citanie = Some(std::sync::Arc::clone(&vysledok));
         let m = self.m.clone();
         let _ = std::thread::Builder::new().name("s3-kniznica".into()).spawn(move || {
-            let b =
-                m.otvor_pamat().and_then(|o| citaj_slot_najviac(o.priecinok(), sk::SLOT, sk::NAJVIAC_BAJTOV));
+            // H489: zaneprázdnená karta nie je prázdna knižnica – tá by sa celá sťahovala zo servera znova
+            let b = crate::karta_pripojenie::trpezlivo(|| {
+                m.otvor_pamat().and_then(|o| citaj_slot_najviac(o.priecinok(), sk::SLOT, sk::NAJVIAC_BAJTOV))
+            });
             let mut k = crate::s3_kniznica::Kniznica::default();
             k.nacitaj(b.ok().flatten().as_deref(), kluc.as_deref());
             k.server = kluc;
@@ -235,9 +237,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             use crate::s3_poziadavky_den as pd;
             let m = &self.m;
             let citaj = || {
-                let b =
-                    m.otvor_pamat().and_then(|o| citaj_slot_najviac(o.priecinok(), pd::SLOT_KARTY, 1 << 12));
-                b.ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned())
+                m.otvor_pamat()
+                    .and_then(|o| citaj_slot_najviac(o.priecinok(), pd::SLOT_KARTY, 1 << 12))
+                    .map(|b| b.map(|b| String::from_utf8_lossy(&b).into_owned()))
             };
             let zapis = |t: &str| {
                 let _ = m
@@ -248,28 +250,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 (self.posli)(SpravaS3::Zaznam(r));
             }
         }
-        let teraz = Instant::now();
-        if self.strazca_na_karte.is_some_and(|t| teraz.saturating_duration_since(t) < st::NA_KARTU_KAZDYCH) {
-            return;
-        }
-        let prvy = self.strazca_na_karte.is_none();
-        self.strazca_na_karte = Some(teraz);
-        if prvy {
-            if let Ok(Some(b)) =
-                self.m.otvor_pamat().and_then(|o| citaj_slot_najviac(o.priecinok(), st::SLOT_KARTY, 1 << 16))
-                && st::nacitaj_z_karty(&String::from_utf8_lossy(&b))
-            {
-                (self.posli)(SpravaS3::Zaznam(
-                    "S3: strop požiadaviek – stav z karty (reštart krabičky)".into(),
-                ));
-            }
-            return;
-        }
-        if let Some(t) = st::text_spolocneho() {
-            let _ = self
-                .m
+        let m = &self.m;
+        let citaj = || {
+            m.otvor_pamat()
+                .and_then(|o| citaj_slot_najviac(o.priecinok(), st::SLOT_KARTY, 1 << 16))
+                .map(|b| b.map(|b| String::from_utf8_lossy(&b).into_owned()))
+        };
+        let zapis = |t: &str| {
+            let _ = m
                 .otvor_pamat()
                 .and_then(|o| zapis_slot_najviac(o.priecinok(), st::SLOT_KARTY, t.as_bytes(), 1 << 16));
+        };
+        if let Some(r) = self.strazca_na_karte.krok(citaj, zapis) {
+            (self.posli)(SpravaS3::Zaznam(r.into()));
         }
     }
 

@@ -820,6 +820,9 @@ jobs:
           strings "$b/usr/lib/orchidea/lyra/libmpv.so.2" | grep -m1 'ORCHIDEA-LYRA-VERZIA: ' | tee -a "$GITHUB_STEP_SUMMARY"
           cargo run --locked --release -q -p sklenik-zberac -- --balik "$b" klic aarch64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > /tmp/popis.txt
           { echo "### Balík aktualizácie klic-aarch64 (R264) – ${GITHUB_SHA::7}"; echo '```'; cat /tmp/popis.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          # H503: odtlačok verejných kľúčov kanála – musí sa zhodovať s odtlacok= vo VEREJNE-KLUCE.TXT vlastníka
+          ( set -o pipefail
+            cargo run --locked --release -q -p sklenik-zberac -- --kluce-odtlacok | sed 's/^/- H503: /' | tee -a "$GITHUB_STEP_SUMMARY" )
       - uses: actions/upload-artifact@v4
         if: matrix.id == 'v8'
         with:
@@ -1038,6 +1041,10 @@ jobs:
             python3-dev python3-setuptools python3-pyelftools swig gcc-aarch64-linux-gnu mtools dosfstools fdisk
           curl -sSfL "https://github.com/u-boot/u-boot/archive/refs/tags/${UBOOT_TAG}.tar.gz" | tar xz
           curl -sSfL "https://github.com/LibreELEC/amlogic-boot-fip/archive/${FIP_COMMIT}.tar.gz" | tar xz
+          # pri nábehu nič na televízor (X96 aj Odroid C4): výpisy U-Bootu len na sériovú linku
+          sed -i 's/#define STDOUT_CFG "vidconsole,serial"/#define STDOUT_CFG "serial"/' \
+            "u-boot-${UBOOT_TAG#v}/include/configs/meson64.h"
+          if grep -q 'STDOUT_CFG.*vidconsole' "u-boot-${UBOOT_TAG#v}/include/configs/meson64.h"; then exit 1; fi
           cp -r "u-boot-${UBOOT_TAG#v}" u-boot-x96
           # H407: čistá kópia pre simulátor U-Bootu (skúška príkazu štartu X96)
           cp -r "u-boot-${UBOOT_TAG#v}" u-boot-piesok
@@ -1050,6 +1057,7 @@ jobs:
             echo "::warning::odroid-c4_defconfig bez CONFIG_BOOTCOMMAND – za háčikom run distro_bootcmd; bootflow scan -lb"
             povodny='run distro_bootcmd; bootflow scan -lb'
           fi
+          povodny="$povodny; setenv stdout serial,vidconsole; echo; echo SKLENIK: system sa nenasiel - skontrolujte kartu"
           hacik='for d in 0 1; do if fatload mmc ${d}:1 ${pxefile_addr_r} amlogic/jadro.scr; then setenv skl_if mmc; setenv skl_cis ${d}; source ${pxefile_addr_r}; fi; done'
           grep -v '^#' ../sklenik/boot/amlogic/c4-uboot.config >> .config
           printf 'CONFIG_BOOTCOMMAND="%s; %s"\n' "$hacik" "$povodny" >> .config
@@ -1138,6 +1146,7 @@ jobs:
           x=uboot-vystup/x96/u-boot.ext
           echo "### X96 Max Plus – u-boot.ext $(stat -c %s $x) B, sha256 $(sha256sum $x | cut -c1-16)…" | tee -a "$GITHUB_STEP_SUMMARY"
           grep -aq "SKLENIK x96-max-plus" "$x"
+          tr '\0' '\n' < "$x" | grep -axq 'stdout=serial' || { echo "U-Boot X96 by pri nábehu písal na televízor"; exit 1; }
           grep -aq "amlogic/meson-sm1-x96-air-gbit.dtb" "$x"
           grep -aq "SKLENIK: hladam system na USB" "$x"
           grep -aq "extlinux/x96.conf" "$x"
@@ -1568,6 +1577,8 @@ jobs:
           modely="Raspberry Pi ${v6:+1, }${v7:+2, }3, 4, 5, ${v6:+Zero, Zero W, }Zero 2 W"
           printf 'ORCHIDEA OS %s – univerzálna karta pre %s, Odroid C4 a X96 Max Plus\njadro: https://github.com/raspberrypi/linux/tree/%s + sklenik/jadro.config (úplné nastavenie v jadro-*.config)\nfirmvér: https://github.com/raspberrypi/firmware/tree/%s/boot (LICENCE.broadcom)\nAmlogic S905X3 (Odroid C4, X96 Max Plus) – jadro: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-%s.tar.xz + sklenik/jadro.config + sklenik/jadro-odroid.config (amlogic/jadro-s905x3.config)\nfirmvér dekodéra videa (amlogic/vdec/, samostatne – nie v jadre): https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/meson/vdec (licencia amlogic/vdec/licencia.txt)\nOdroid C4 – zavádzač (prvé 4 MiB karty): https://github.com/u-boot/u-boot/tree/%s (GPL-2.0+) a podpísané časti Amlogic https://github.com/LibreELEC/amlogic-boot-fip/tree/%s/odroid-c4\nX96 Max Plus – u-boot.ext: https://github.com/u-boot/u-boot/tree/%s (GPL-2.0+, bananapi-m5_defconfig + popis X96 Air), skripty sklenik/boot/amlogic/\nKLÍČ a ORCHIDEA: https://github.com/tarzanislav/orchidea\n' \
             "$GITHUB_SHA" "$modely" "$JADRO_TAG" "$FIRMVER_TAG" "$ODROID_JADRO" "$UBOOT_TAG" "$FIP_COMMIT" "$UBOOT_TAG" > boot/ZDROJE.txt
+          # ikona Kinovne je v programe krabičky (MIT); prvý riadok pozná aj Zapisovač, záznam sa preto nezdvojí
+          { printf '\nIkona dlaždice S3 obrazu u používateľa: Kinovna – https://github.com/Kinovna/kinovna-sdk\n'; cat cudzie/kinovna/LICENSE; } >> boot/ZDROJE.txt
           ls -l boot
           du -sh boot
       # H33: chyba tejto časti nezastaví kartu ani vydanie aktualizácie (continue-on-error; vydanie berie balík, len ak je)

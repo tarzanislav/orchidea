@@ -1603,9 +1603,9 @@ fn h340_s3_po_starte() {
     let r = NastaveniaSystemu::nove(st, udaje(true)).riadky();
     let i = r.iter().position(|x| *x == RiadokSystemu::S3PoStarte).expect("riadok");
     assert_eq!(r[i - 1], RiadokSystemu::IptvKvalita);
-    assert_eq!(nazov_s3_po_starte(Jazyk::Sk, None), "Spustiť server médií hneď po štarte");
+    assert_eq!(nazov_s3_po_starte(Jazyk::Sk, None), "Spustiť Kinovnu hneď po štarte");
     assert_eq!(nazov_s3_po_starte(Jazyk::Sk, Some("Kino")), "Spustiť Kino hneď po štarte");
-    assert_eq!(nazov_s3_po_starte(Jazyk::En, Some(" ")), "Start media server right after start-up");
+    assert_eq!(nazov_s3_po_starte(Jazyk::En, Some(" ")), "Start Kinovna right after start-up");
     // OK na riadku → výber, Dole a OK → Zapnuté
     while n.zameranie() != Some(RiadokSystemu::S3PoStarte) {
         n.udalost(UdalostSystemu::Kluc(Kluc::Dole));

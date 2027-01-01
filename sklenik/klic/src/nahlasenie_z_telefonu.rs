@@ -353,7 +353,7 @@ const TEXTY: &[(&str, &str, &str, &str)] = &[
     ("k_zvuk", "Zvuk", "Zvuk", "Sound"),
     ("k_obraz", "Obraz", "Obraz", "Picture"),
     ("k_iptv", "IPTV", "IPTV", "IPTV"),
-    ("k_kinovna", "Kinovňa", "Kinovňa", "Kinovňa"),
+    ("k_kinovna", "Kinovna", "Kinovna", "Kinovna"),
     ("k_ovladanie", "Ovládání", "Ovládanie", "Controls"),
     ("k_ine", "Jiné", "Iné", "Other"),
     ("text", "Popis problému", "Popis problému", "Describe the problem"),
