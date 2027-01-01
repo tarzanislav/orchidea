@@ -906,12 +906,9 @@ mod beh {
             crate::posledna_sanca::zamkni(&NOSIC).as_ref().map(|x| x.0).ok_or("doska nie je známa")?;
         let mut ziadaj = |s: sklenik_korene::zber::Sprava| crate::zber::poziadaj(s);
         let zaklad = crate::zber::identita_spravy();
-        let (b, _) = match balik::stiahni_popis(&mut ziadaj, &zaklad, DRUH, crate::aktualizacia::arch(), v) {
-            Ok(x) => x,
-            Err(e) if e.contains("balík už nie je") || e.contains("ponúkaná je už") => {
-                return Ok(Some(String::new()));
-            }
-            Err(e) => return Err(format!("popis balíka {DRUH}: {e}")),
+        // zberač balík nemá, ponúka inú verziu alebo balík čaká na podpis (H505) – ticho, skúsi sa neskôr
+        let Some(b) = crate::aktualizacia::podpis::popis_zavadzania(DRUH, v)? else {
+            return Ok(Some(String::new()));
         };
         if !je_pre_dosku(&b, doska) {
             return Ok(Some(format!(

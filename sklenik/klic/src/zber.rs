@@ -198,7 +198,7 @@ fn odtlacok(b: &[u8]) -> u64 {
 }
 
 fn s_identitou(i: &Identita) -> Sprava {
-    Sprava::nova()
+    let s = Sprava::nova()
         .s("zariadenie", &i.zariadenie)
         .s("meno", &i.meno)
         .s("id", &i.id)
@@ -209,7 +209,9 @@ fn s_identitou(i: &Identita) -> Sprava {
         .s("aktualizacia", "1")
         .s("arch", crate::aktualizacia::arch())
         .s("cas", &crate::aktualizacia::cas().to_string())
-        .s("klic", &crate::aktualizacia::popis_rezimu())
+        .s("klic", &crate::aktualizacia::popis_rezimu());
+    // H505: krabička prijme len balík podpísaný vydavateľom – iný nech jej zberač ani neponúkne
+    if crate::aktualizacia::podpis::povinny() { s.s(sklenik_korene::podpis_balika::POLE, "1") } else { s }
 }
 
 /// Záznam zapísaný na kartu (súbor `subor` v priečinku MERANIA, pripojený text `obsah`). R253: `posledny` –
