@@ -269,6 +269,7 @@ mod skusky {
 
     /// Podpis všetkých troch balíkov, zabalenie ako v CI a kontrola stiahnutého vydania.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn h505_podpis_a_kontrola_vydania() {
         let d = docasny("domace");
         let (baliky, von) = (d.join("baliky"), d.join("von"));
@@ -298,6 +299,7 @@ mod skusky {
 
     /// K6: vzorka sa overí kľúčmi programu a ako balík ju nikto neprijme; cudzím kľúčom nevznikne.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn h508_vzorka_podpisu() {
         let d = docasny("domace-vzorka");
         let tajne = TajneKluce::z_nahody(&SKUSOBNE_SEMENO);
@@ -318,6 +320,7 @@ mod skusky {
 
     /// H508: obraz karty – podpis popisu z behu CI a kontrola zipu z vydania; cudzí commit a zmenený zip nie.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn h508_podpis_obrazu_karty() {
         let d = docasny("domace-obraz");
         let (baliky, von) = (d.join("baliky"), d.join("von"));
@@ -357,6 +360,7 @@ mod skusky {
 
     /// Čo sa nepodpíše – a že pri chybe jedného balíka nevznikne ani jeden podpis.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn h505_co_sa_nepodpise() {
         let d = docasny("domace-nie");
         let (baliky, von) = (d.join("baliky"), d.join("von"));

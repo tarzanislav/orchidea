@@ -142,7 +142,7 @@ call :cielvydania %1
 if not "!CIEL!"=="!SHA!" exit /b 2
 set "NAHRATE=0"
 for /f "delims=" %%p in ('dir /b /a-d "%PRAC%\podpisy\%1\*.podpis" 2^>nul') do (
-  echo  Nahrávam %%p ...
+  echo  Nahrávam "%%p" ...
   gh release upload %1 "%PRAC%\podpisy\%1\%%p" -R %REPO% --clobber
   if errorlevel 1 exit /b 1
   gh release download %1 -R %REPO% -p "%%p" -D "%PRAC%\spat\%1"
@@ -206,7 +206,7 @@ echo  CHYBA: GitHub CLI nie je prihlásený. Spusti v príkazovom riadku:  gh au
 goto koniec
 
 :bezcommitu
-echo  CHYBA: chýba VYDANIE.TXT s riadkom commit=... ^(%VYD%^). Napíš vláknu A.
+echo  CHYBA: chýba VYDANIE.TXT s riadkom commit=... v priečinku "%VYD%". Napíš vláknu A.
 goto koniec
 
 :zlycommit

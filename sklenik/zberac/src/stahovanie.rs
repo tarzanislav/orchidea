@@ -1400,6 +1400,7 @@ pub(crate) mod skusky {
     /// sťahovania) a odvtedy je povinný. Ďalšie vydanie potichu čaká na podpis; podpis predošlého balíka pri novom je
     /// jeden riadok, nie poplach; so správnym podpisom sa balík stiahne.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn h505_prechod_a_cakanie_na_podpis() {
         let mut s = Server::novy("h505-prechod");
         let (b1, p1) = podpisane(&s.d, &KLIC, "aaa1111", 1000, &[("init", b"PRVY")]);
@@ -1456,6 +1457,7 @@ pub(crate) mod skusky {
     /// Povinný podpis: zlý, cudzí, starší balík a zmenený súbor sa odmietnu – jeden riadok, jedno stiahnutie, ostáva
     /// terajší balík; nový podpis sa hneď skúsi.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn h505_odmietnute_vydania() {
         let mut s = Server::novy("h505-odmietnute");
         let (b1, p1) = podpisane(&s.d, &KLIC, "aaa1111", 1000, &[("init", b"PRVY")]);
@@ -1508,6 +1510,7 @@ pub(crate) mod skusky {
     /// Výpadok v polovici: sieť pri podpise alebo balíku, nedokončený priečinok po vypnutí prúdu, stratený balík aj
     /// poškodená značka – vždy sa dá pokračovať a podpis ostáva povinný.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn h505_vypadok_v_polovici() {
         let mut s = Server::novy("h505-vypadok");
         let (b1, p1) = podpisane(&s.d, &KLIC, "aaa1111", 1000, &[("init", b"PRVY")]);
@@ -1541,6 +1544,7 @@ pub(crate) mod skusky {
 
     /// Podpis, ktorý nesedí (napr. iný kľúč v programe), server pred zapnutím neodreže: balík príde, dôvod je v denníku.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok")]
     fn h505_zly_podpis_pred_zapnutim() {
         let mut s = Server::novy("h505-iny-kluc");
         let (b1, _) = podpisane(&s.d, &KLIC, "aaa1111", 1000, &[("init", b"PRVY")]);
