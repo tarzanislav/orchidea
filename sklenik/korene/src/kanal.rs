@@ -57,7 +57,10 @@ pub const NAJVIAC_STAV_B: usize = 64 * 1024;
 /// `orchidea-zberac --kanal-kluce`, hodnoty sú v `VEREJNE-KLUCE.TXT`; tajné kľúče má len on.
 ///
 /// **Prázdne = kanál nič neprijme** (ani sa nepýta siete – `aktualizacia_pouzivatel::spusti`).
-pub const VEREJNY_KLUC: &VerejneKluce<'static> = &VerejneKluce { p384: "", slhdsa: "" };
+pub const VEREJNY_KLUC: &VerejneKluce<'static> = &VerejneKluce {
+    p384: "0493089bf197d9b0d6543be4ec126e7ff5e4c3fd972c16b745bf490b234adad173c47c9601b359584a67bf47552472e3d2a403775e82fe115440869218a28fcf255e6c4028e47fa0d23e3debadfdaccd0cdc7013d72f2a5a1685f710849101f0af",
+    slhdsa: "531f65cc70419fa122bf5890166a3c863bdae06091c5127ea9024076fa88e433",
+};
 
 // Poistky pri preklade: buď sú prázdne oba kľúče, alebo majú oba správnu dĺžku; skúšobné kľúče do programu nesmú.
 const _: () = assert!(
