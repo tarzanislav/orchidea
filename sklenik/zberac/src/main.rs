@@ -669,31 +669,30 @@ fn zaciatok_dennika(hlas: &dyn Fn(&str), zostavenie: &str, priecinok: &std::path
     hlas(&sklenik_korene::kanal::popis_klucov(sklenik_korene::kanal::VEREJNY_KLUC));
 }
 
+/// Príkazy, ktoré píšu do príkazového riadka (vo Windows bez okna).
+const PRIKAZY_KONZOLY: &[&str] = &[
+    "--balik",
+    "--server",
+    "--media",
+    "--domace-podpis",
+    "--domace-over",
+    "--podpis-vzorky",
+    "--kanal-kluce",
+    "--kluce-zaloha",
+    "--kluce-obnova",
+    "--kluce-odtlacok",
+    "--kanal-vydanie",
+    "--kanal-over",
+    "--kanal-nastavenia",
+    "--kluc-krabicky",
+    "--rele-zapis",
+];
+
 fn main() {
     let arg: Vec<String> = std::env::args().skip(1).collect();
     vydanie_windows::pripadne(&arg);
     // Windows: zberač s oknom (bez konzoly); príkazy `--balik` a `--server` píšu do príkazového riadka
-    let s_oknom = cfg!(windows)
-        && !arg.iter().any(|a| {
-            [
-                "--balik",
-                "--server",
-                "--media",
-                "--domace-podpis",
-                "--domace-over",
-                "--podpis-vzorky",
-                "--kanal-kluce",
-                "--kluce-zaloha",
-                "--kluce-obnova",
-                "--kluce-odtlacok",
-                "--kanal-vydanie",
-                "--kanal-over",
-                "--kanal-nastavenia",
-                "--kluc-krabicky",
-                "--rele-zapis",
-            ]
-            .contains(&a.as_str())
-        });
+    let s_oknom = cfg!(windows) && !arg.iter().any(|a| PRIKAZY_KONZOLY.contains(&a.as_str()));
     #[cfg(windows)]
     if !s_oknom {
         okno::pripoj_konzolu();
