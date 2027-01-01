@@ -7,7 +7,7 @@ rem
 rem Co robi: precita commit zo suboru VYDANIE.TXT (napise ho vlakno A), stiahne baliky z behov CI presne tohto commitu,
 rem podpise ich, skontroluje podpis oproti suborom, ktore su naozaj vo vydani na GitHube, a podpisy k vydaniam prida.
 rem Podpisuje a kontroluje program orchidea-zberac.exe, ktory uz na tomto PC je - nie ten prave stiahnuty.
-rem VYDANIE.TXT: riadok  commit=(hash)  vedla skriptu alebo v priecinku VYDANIE vedla priecinka KLUCE.
+rem VYDANIE.TXT: riadok  commit=(hash)  (moze ich byt viac - vydania byvaju z roznych commitov)  vedla skriptu alebo v priecinku VYDANIE vedla priecinka KLUCE.
 title ORCHIDEA - podpis pre domace krabicky
 set "REPO=tarzanislav/orchidea"
 set "GH_PROMPT_DISABLED=1"
@@ -39,39 +39,75 @@ rem --- 2. commit
 set "SUBOR="
 for %%f in ("%~dp0VYDANIE.TXT" "%VYD%\VYDANIE.TXT") do if not defined SUBOR if exist "%%~f" set "SUBOR=%%~f"
 if not defined SUBOR goto bezcommitu
-set "COMMIT="
-for /f "usebackq tokens=1,* delims==" %%a in ("%SUBOR%") do if /i "%%a"=="commit" set "COMMIT=%%b"
-if not defined COMMIT goto bezcommitu
-set "SHA="
-for /f "usebackq delims=" %%c in (`gh api "repos/%REPO%/commits/!COMMIT!" --jq .sha 2^>nul`) do if not defined SHA set "SHA=%%c"
-if not defined SHA goto zlycommit
-if not "!SHA:~40!"=="" goto zlycommit
-echo  Commit: !SHA!
-
-rem --- 3. baliky z behov CI tohto commitu a subory, ktore su teraz vo vydaniach
+set "COMMITY="
+for /f "usebackq tokens=1,* delims==" %%a in ("%SUBOR%") do if /i "%%a"=="commit" set "COMMITY=!COMMITY! %%b"
+if not defined COMMITY goto bezcommitu
 set "CAS="
 for /f "usebackq delims=" %%d in (`powershell -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd-HHmmss"`) do set "CAS=%%d"
 if not defined CAS set "CAS=%RANDOM%%RANDOM%"
-set "PRAC=%VYD%\podpis-doma-%CAS%"
+
+rem kazdy commit zvlast: vlastny priecinok, vlastny podpis
+set "PODPISANE=-"
+set "VYSLEDOK="
+for %%c in (%COMMITY%) do (
+  call :commit %%c
+  set "STAV=!ERRORLEVEL!"
+  if not "!STAV!"=="0" if not defined VYSLEDOK set "VYSLEDOK=!STAV!"
+)
+
+rem co ostalo bez podpisu a z akeho commitu to je
+set "ZOSTALO="
+for %%v in (aktualizacia-klic aktualizacia-zberac obraz-skusobny) do call :zostalo %%v
+if "%VYSLEDOK%"=="3" goto zlycommit
+if "%VYSLEDOK%"=="2" goto nesedi
+if defined VYSLEDOK goto chyba
+if "%PODPISANE%"=="-" goto nicnove
+echo.
+if not defined ZOSTALO echo  HOTOVO. Všetky podpisy sú na GitHube.
+if defined ZOSTALO echo  HOTOVO len z časti – vydania uvedené vyššie na podpis ešte čakajú.
+echo  Server si novú verziu vezme sám do pár minút, potom PC a krabičky. Obraz karty
+echo  stiahne zberač, keď mu to vlákno A povie.
+echo  Napíš vláknu A: „podpísané“.
+set "KOD=0"
+goto koniec
+
+rem ------------------------------------------------------------------------------------------------------------
+rem :zostalo (znacka) - vypise vydanie, ktore tento beh nepodpisal
+:zostalo
+for %%p in (%PODPISANE%) do if "%%p"=="%1" exit /b 0
+set "ZOSTALO=1"
+call :cielvydania %1
+if not defined CIEL echo  BEZ PODPISU: %1 – vydanie na GitHube teraz nie je.
+if defined CIEL echo  BEZ PODPISU: %1 – vydanie je z commitu !CIEL:~0,12!
+exit /b 0
+
+rem :commit (hash) - 0 = v poriadku, 1 = chyba, 2 = podpis nesedi s vydanim, 3 = commit na GitHube nie je
+:commit
+set "SHA="
+for /f "usebackq delims=" %%c in (`gh api "repos/%REPO%/commits/%1" --jq .sha 2^>nul`) do if not defined SHA set "SHA=%%c"
+if not defined SHA exit /b 3
+if not "!SHA:~40!"=="" exit /b 3
+echo  Commit: !SHA!
+
+rem --- 3. baliky z behov CI tohto commitu a subory, ktore su teraz vo vydaniach
+set "PRAC=%VYD%\podpis-doma-%CAS%-!SHA:~0,7!"
 mkdir "%PRAC%\baliky"
-if not exist "%PRAC%\baliky" goto chyba
+if not exist "%PRAC%\baliky" exit /b 1
 set "ZNACKY="
-set "VYNECHANE="
 call :priprav aktualizacia-klic sklenik.yml aktualizacia-klic-aarch64 aktualizacia-zavadzanie-aarch64
-if errorlevel 1 goto chyba
+if errorlevel 1 exit /b 1
 call :priprav aktualizacia-zberac zostavenie.yml aktualizacia-zberac-windows
-if errorlevel 1 goto chyba
-rem obraz karty (H508): popis z behu CI, k nemu zip a popis z vydania
+if errorlevel 1 exit /b 1
+rem obraz karty (H508): popis z behu CI, k nemu zip a popis z vydania; ked chyba, podpise sa aspon ostatne
 call :priprav obraz-skusobny sklenik.yml popis-obrazu
-if errorlevel 1 set "VYNECHANE=!VYNECHANE! obraz-skusobny"
-if not defined ZNACKY goto nicnove
+if not defined ZNACKY exit /b 0
 
 rem --- 4. podpis (program skontroluje commit, cas zostavenia a kazdy subor; pri chybe nepodpise nic)
 echo  Podpisujem ...
 "%ZBERAC%" --domace-podpis "%KLUCE%" !SHA! "%PRAC%\baliky" "%PRAC%\podpisy" > "%PRAC%\zaznam.txt" 2>&1
 set "STAV=!ERRORLEVEL!"
 type "%PRAC%\zaznam.txt"
-if not "!STAV!"=="0" goto chyba
+if not "!STAV!"=="0" exit /b 1
 
 rem --- 5. kontrola este pred nahratim: podpis musi sediet so subormi, ktore su naozaj vo vydani
 set "ZLE="
@@ -80,26 +116,19 @@ for %%v in (%ZNACKY%) do (
   "%ZBERAC%" --domace-over "%PRAC%\vydania\%%v" > "%PRAC%\kontrola-%%v.txt" 2>&1
   set "STAV=!ERRORLEVEL!"
   type "%PRAC%\kontrola-%%v.txt"
-  if not "!STAV!"=="0" set "ZLE=1"
+  if not "!STAV!"=="0" set "ZLE=2"
 )
-if defined ZLE goto nesedi
+if defined ZLE exit /b 2
 
 rem --- 6. nahratie podpisov a kontrola, ze na GitHube su tie iste
-set "ZLE="
 for %%v in (%ZNACKY%) do (
   call :nahraj %%v
-  if errorlevel 1 set "ZLE=1"
-  if errorlevel 2 set "ZLE=2"
+  set "STAV=!ERRORLEVEL!"
+  if "!STAV!"=="0" set "PODPISANE=!PODPISANE! %%v"
+  if not "!STAV!"=="0" if not "!ZLE!"=="2" set "ZLE=!STAV!"
 )
-if "%ZLE%"=="2" goto nesedi
-if defined ZLE goto chyba
-echo.
-echo  HOTOVO. Podpisy sú na GitHube. Server si novú verziu vezme sám do pár minút,
-echo  potom PC a krabičky. Obraz karty stiahne zberač, keď mu to vlákno A povie.
-if defined VYNECHANE echo  POZOR, bez podpisu ostalo:!VYNECHANE!
-echo  Napíš vláknu A: „podpísané“.
-set "KOD=0"
-goto koniec
+if defined ZLE exit /b !ZLE!
+exit /b 0
 
 rem ------------------------------------------------------------------------------------------------------------
 :cielvydania
@@ -128,11 +157,7 @@ exit /b 0
 rem :priprav (znacka vydania) (postup CI) (balik) [druhy balik] - stiahne baliky z behu CI a subory vydania
 :priprav
 call :cielvydania %1
-if not "!CIEL!"=="!SHA!" (
-  echo  %1: vydanie na GitHube je z iného commitu alebo ešte nie je – vynechávam.
-  set "VYNECHANE=!VYNECHANE! %1"
-  exit /b 0
-)
+if not "!CIEL!"=="!SHA!" exit /b 0
 set "BEH="
 for /f "usebackq delims=" %%r in (`gh run list -R %REPO% --workflow %2 --commit !SHA! --branch main --event push --limit 1 --json databaseId --jq ".[0].databaseId" 2^>nul`) do set "BEH=%%r"
 if not defined BEH (
@@ -190,7 +215,7 @@ goto koniec
 
 :nicnove
 echo.
-echo  Nič som nepodpísal: vydania na GitHube nie sú z commitu vo VYDANIE.TXT.
+echo  Nič som nepodpísal: žiadne vydanie na GitHube nie je z commitu vo VYDANIE.TXT.
 echo  Beží ešte CI, alebo medzitým vyšla novšia verzia. Napíš vláknu A.
 goto koniec
 

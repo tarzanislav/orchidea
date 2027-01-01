@@ -11,6 +11,9 @@
 //! **H508:** rovnako sa podpisuje obraz karty – `popis-obrazu.txt` v priečinku s balíkmi (artefakt behu CI), podpis je
 //! `popis-obrazu.podpis` vo vydaní `obraz-skusobny`. Pri kontrole vydania sa overí aj veľkosť a SHA-256 zipu.
 //!
+//! - `--podpis-vzorky <priečinok KLUCE> <výstup>` podpíše pevný text ([`VZORKA`]), ktorý nie je balíkom, a zapíše `popis.txt`
+//!   a `popis.podpis` – vzorka skutočného podpisu do skúšok (`korene/tests/vzory/podpis-vydavatela/`).
+//!
 //! Podpis sa vždy hneď overí verejnými kľúčmi zostavenými v programe: iný tajný kľúč = chyba a nič sa nezapíše. Tak sa
 //! ešte pred nasadením zistí, že krabičky podpisy vlastníka prijmú.
 
@@ -23,6 +26,9 @@ use std::path::Path;
 
 /// Balíky, ktoré server sťahuje z GitHubu a vlastník ich podpisuje.
 const BALIKY: [Vydanie; 3] = [KLIC, ZAVADZANIE, ZBERAC_WINDOWS];
+
+/// Text vzorky podpisu: nemá súbory ani procesor, ako balík ho nikto neprijme.
+const VZORKA: &str = "# ORCHIDEA – vzorka podpisu vydavateľa (H505), nie je to balík\ndruh=vzorka\n";
 
 /// Značka vydania obrazu karty, ktorú vlastník podpisuje.
 const OBRAZ: &str = "obraz-skusobny";
@@ -45,6 +51,22 @@ fn prikaz_s(
         ("--domace-podpis", [tajne, commit, baliky, von]) => {
             let tajne = kluce::nacitaj(Path::new(tajne), ochrana)?;
             podpis(&tajne, commit, Path::new(baliky), Path::new(von), verejne)?
+        }
+        ("--podpis-vzorky", [tajne, von]) => {
+            let t = kluce::nacitaj(Path::new(tajne), ochrana)?
+                .podpis(podpis_balika::KONTEXT, VZORKA.as_bytes(), &kluce::nahoda()?)
+                .ok_or("podpis sa nepodaril")?;
+            podpis_balika::over(VZORKA.as_bytes(), t.as_bytes(), verejne)
+                .map_err(|e| format!("podpis nesedí s verejným kľúčom v programe ({e}) – iný tajný kľúč?"))?;
+            let von = Path::new(von);
+            std::fs::create_dir_all(von)
+                .and_then(|()| std::fs::write(von.join(POPIS), VZORKA))
+                .and_then(|()| std::fs::write(von.join(podpis_balika::SUBOR), t))
+                .map_err(|e| format!("{}: {e}", von.display()))?;
+            vec![format!("vzorka podpisu je v {}", von.display())]
+        }
+        ("--podpis-vzorky", _) => {
+            return Err("použitie: orchidea-zberac --podpis-vzorky <priečinok KLUCE> <výstup>".into());
         }
         ("--domace-over", [priecinok]) => over(Path::new(priecinok), verejne)?,
         ("--domace-podpis", _) => {
@@ -271,6 +293,26 @@ mod skusky {
         // podpisy dvoch balíkov prehodené
         std::fs::copy(vydanie.join(KLIC.podpis), vydanie.join(ZAVADZANIE.podpis)).unwrap();
         assert!(over(&vydanie, &SKUSOBNE_KLUCE).unwrap_err().contains("neplatí"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// K6: vzorka sa overí kľúčmi programu a ako balík ju nikto neprijme; cudzím kľúčom nevznikne.
+    #[test]
+    fn h508_vzorka_podpisu() {
+        let d = docasny("domace-vzorka");
+        let tajne = TajneKluce::z_nahody(&SKUSOBNE_SEMENO);
+        std::fs::create_dir_all(d.join("KLUCE")).unwrap();
+        kluce::uloz(&d.join("KLUCE"), &tajne, &kluce::skusky::SKUSKA).unwrap();
+        let von = d.join("vzorka");
+        let arg = [d.join("KLUCE").display().to_string(), von.display().to_string()];
+        let cudzie = sklenik_korene::kanal::VEREJNY_KLUC;
+        assert!(prikaz_s("--podpis-vzorky", &arg, cudzie, &kluce::skusky::SKUSKA).is_err());
+        assert!(!von.exists());
+        prikaz_s("--podpis-vzorky", &arg, &SKUSOBNE_KLUCE, &kluce::skusky::SKUSKA).unwrap();
+        let (popis, podpis) =
+            (std::fs::read(von.join(POPIS)).unwrap(), std::fs::read(von.join(podpis_balika::SUBOR)).unwrap());
+        assert_eq!(podpis_balika::over(&popis, &podpis, &SKUSOBNE_KLUCE), Ok(()));
+        assert!(Balik::z_textu(std::str::from_utf8(&popis).unwrap()).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

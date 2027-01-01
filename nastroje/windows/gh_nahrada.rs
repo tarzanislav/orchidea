@@ -1,7 +1,8 @@
 //! H505 – náhrada programu `gh` pre skúšku `PODPISAT-DOMACE.bat` bez siete (CI vo Windows, Wine). Len skúšky.
 //!
 //! Preklad: `rustc nastroje/windows/gh_nahrada.rs -o gh.exe`. Priečinok `%GH_NAHRADA%` má `behy\<balík>\…` (súbory behu
-//! CI), `vydania\<značka>\…` (súbory vydania) a `commit.txt` (celý odtlačok). Nahratie je kópia do vydania.
+//! CI), `vydania\<značka>\…` (súbory vydania) a `commit.txt` (celý odtlačok). Nahratie je kópia do vydania. Viac commitov:
+//! `commit.txt` má viac riadkov, `<značka>.commit` je commit vydania (inak prvý riadok) a beh č. N (od 0) má súbory v `behy-N`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,26 +24,39 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let za = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned().unwrap_or_default();
     let slovo = |i: usize| a.get(i).map_or("", String::as_str);
-    let sha = fs::read_to_string(koren.join("commit.txt")).unwrap().trim().to_string();
+    let commity = fs::read_to_string(koren.join("commit.txt")).unwrap();
+    let commity: Vec<&str> = commity.split_whitespace().collect();
     let vydanie = koren.join("vydania").join(slovo(2));
     let kod = match (slovo(0), slovo(1)) {
         ("auth", "status") => 0,
-        ("api", _) | ("run", "view") => {
-            println!("{sha}");
+        ("api", _) => {
+            let hladany = slovo(1).rsplit('/').next().unwrap_or("");
+            let najdeny = commity.iter().find(|c| c.starts_with(hladany));
+            najdeny.iter().for_each(|c| println!("{c}"));
+            i32::from(najdeny.is_none())
+        }
+        ("run", "view") => {
+            println!("{}", commity[slovo(2).parse::<usize>().unwrap()]);
             0
         }
         ("release", "view") if vydanie.is_dir() => {
-            println!("{sha}");
+            let c = fs::read_to_string(koren.join(format!("{}.commit", slovo(2))));
+            println!("{}", c.as_deref().unwrap_or(commity[0]).trim());
             0
         }
         ("run", "list") => {
-            assert_eq!((za("--commit"), za("--branch"), za("--event")), (sha, "main".into(), "push".into()));
-            println!("42");
+            assert_eq!((za("--branch"), za("--event")), ("main".into(), "push".into()));
+            println!("{}", commity.iter().position(|c| *c == za("--commit")).unwrap());
             0
         }
-        ("run", "download") if koren.join("behy").join(za("-n")).is_dir() => {
-            kopiruj(&koren.join("behy").join(za("-n")), Path::new(&za("-D")));
-            0
+        ("run", "download") => {
+            let behy = koren.join(format!("behy-{}", slovo(2)));
+            let behy = if behy.is_dir() { behy } else { koren.join("behy") };
+            let balik = behy.join(za("-n"));
+            if balik.is_dir() {
+                kopiruj(&balik, Path::new(&za("-D")));
+            }
+            i32::from(!balik.is_dir())
         }
         ("release", "download") => {
             let kam = PathBuf::from(za("-D"));

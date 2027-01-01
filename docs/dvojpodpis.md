@@ -129,19 +129,21 @@ každého súboru, takže podpis popisu kryje celý balík. Kód: `sklenik/koren
 **`PODPISAT-DOMACE.bat`** a počkaj na **HOTOVO**. Nič iné. Server si verziu vezme do pár minút, potom PC a krabičky.
 Kým neklikneš, všetko beží ďalej na terajšej verzii.
 
-Commit je v súbore `VYDANIE.TXT` (riadok `commit=…`), píše ho vlákno A – vedľa skriptu, alebo do priečinka `VYDANIE` vedľa
+Commit je v súbore `VYDANIE.TXT` (riadok `commit=…`; vydania bývajú z rôznych commitov, riadkov preto môže byť viac), píše ho
+vlákno A – vedľa skriptu, alebo do priečinka `VYDANIE` vedľa
 `KLUCE`. Jednorazová príprava na PC je GitHub CLI (`docs/kanal-pouzivatel.md`, *Vydanie jedným dvojklikom*).
 
 Skript stiahne balíky z behov CI **presne toho commitu**, podpíše ich zberačom, ktorý už na PC je, podpis ešte pred nahratím
 skontroluje proti súborom, ktoré sú naozaj vo vydaní, a potom ho k vydaniu pridá. Pri akejkoľvek chybe nenahrá nič. Medzi
-zeleným CI a dvojklikom sa nesmie nič posielať na `main`: nové vydanie nahradí staré a skript to povie.
+zeleným CI a dvojklikom sa nesmie nič posielať na `main`: nové vydanie nahradí staré a skript to povie. Na konci vypíše každé
+vydanie, ktoré ostalo **bez podpisu**, a z akého commitu je.
 
 ### Cesta podpisu
 
 | kto | kedy overuje | čo urobí bez platného podpisu |
 |---|---|---|
 | CI | – (tajné kľúče nemá) | vydá balík nepodpísaný |
-| server zberača | po stiahnutí z GitHubu, pred zápisom na kartu | potichu čaká, balík nesťahuje |
+| server zberača | po stiahnutí z GitHubu, pred zápisom na kartu | čaká, balík nesťahuje; riadok v denníku raz a pripomienka po 6 h |
 | zberač na PC | pri prevzatí zo servera a znova pred výmenou seba a Zapisovača (aj ručne vložený balík) | ostáva terajší program |
 | krabička | po popise, pred stiahnutím prvého súboru | verzia čaká, beží terajšia |
 
@@ -185,7 +187,9 @@ z karty.
 ### Postup prechodu
 
 1. Do repozitára pridať vzorku skutočného podpisu: `sklenik/korene/tests/vzory/podpis-vydavatela/popis.txt` a `popis.podpis`.
-   Skúška `h505_skutocny_podpis_vydavatela` ju overí kľúčmi v programe; kým vzorka nie je, skúška je vynechaná.
+   Vyrobí ju `start /wait "" orchidea-zberac.exe --podpis-vzorky "<KLUCE>" "<priečinok>"` (podpíše pevný text, ktorý nie je
+   balíkom). Poslúži aj `popis.txt` podpísaného balíka a jeho `.podpis` z vydania. Skúška `h505_skutocny_podpis_vydavatela`
+   vzorku overí kľúčmi v programe; kým vzorka nie je, skúška je vynechaná.
 2. Vydať prvú verziu s H505. K zariadeniam príde doterajšou cestou.
 3. Počkať, kým ju hlási PC, server aj krabičky.
 4. Dvojklik `PODPISAT-DOMACE.bat`: server podpis doplní k balíku, ktorý už má, a odvtedy ho vyžaduje.

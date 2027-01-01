@@ -28,7 +28,8 @@
 //!    pokazený súbor vydania) sa súbor znova sťahuje s odstupom ([`odstup`]), malá otázka na číslo ostáva každé 2 min.
 //! 6. **H505 (1. 1. 2027) – podpis vydavateľa:** CI vydáva balíky nepodpísané, podpis je samostatný súbor toho istého
 //!    vydania ([`Vydanie::podpis`]) a pridá ho vlastník zo svojho PC (`PODPISAT-DOMACE.bat`). Server sa pýta najprv na
-//!    podpis. **Kým je podpis povinný** ([`podpis_balika::Stav`]) a vydanie ho nemá, **potichu čaká** a balík nesťahuje.
+//!    podpis. **Kým je podpis povinný** ([`podpis_balika::Stav`]) a vydanie ho nemá, **čaká** a balík nesťahuje; do
+//!    denníka to napíše raz na vydanie a pripomenie po [`PRIPOMIENKA`].
 //!    Keď ho má, stiahne balík raz a ešte v pamäti overí podpis popisu, druh, vek a každý súbor ([`over_archiv`]) – až
 //!    potom niečo zapíše a vymení. Podpis, ktorý k balíku nepatrí (napr. ostal od predošlého), starší balík alebo
 //!    zmenený súbor: **jeden riadok** v denníku, ostáva terajší balík a tá istá dvojica podpis + balík sa už nesťahuje
@@ -435,8 +436,10 @@ fn zapamataj(zoznam: &mut Vec<(String, String)>, v: &Vydanie, cislo: &str) {
 /// Výsledok jednej kontroly súboru vydania ([`skontroluj`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kontrola {
-    /// nič nové, alebo nové vydanie ešte nemá povinný podpis (čaká sa potichu)
+    /// nič nové
     Nic,
+    /// nové vydanie (číslo súboru) ešte nemá povinný podpis – čaká sa na vlastníka
+    Caka(String),
     /// nový balík stiahnutý, overený a pripravený; dôvod, prečo podpis neplatí (`None` = platí)
     Novy(String, Option<String>),
     /// podpis patrí k balíku, ktorý už na karte je – len sa k nemu doplnil
@@ -463,9 +466,6 @@ pub fn skontroluj(
     let (druh, arch) = v.druh_a_arch();
     let podpisy = podpis_balika::Stav::citaj(&akt);
     let cislo_podpisu = cislo(zdroj, &vp)?;
-    if cislo_podpisu.is_none() && podpisy.povinny {
-        return Ok(Kontrola::Nic);
-    }
     let mut zoznam = nacitaj_stiahnute(&akt);
     let ciel = akt.join(v.priecinok);
     let popis_na_karte = std::fs::read(ciel.join(aktualizacia::POPIS)).ok();
@@ -479,6 +479,10 @@ pub fn skontroluj(
         return Ok(Kontrola::Nic);
     }
     let Some(cislo_balika) = cislo(zdroj, v)? else { return Ok(Kontrola::Nic) };
+    if cislo_podpisu.is_none() && podpisy.povinny {
+        let uz_je = popis_na_karte.is_some() && zapisane(&zoznam, &v.kluc(), &cislo_balika);
+        return Ok(if uz_je { Kontrola::Nic } else { Kontrola::Caka(cislo_balika) });
+    }
     let ten_isty = popis_na_karte.is_some() && zapisane(&zoznam, &v.kluc(), &cislo_balika);
     if cislo_podpisu.is_none() && ten_isty {
         return Ok(Kontrola::Nic);
@@ -780,6 +784,16 @@ pub fn kolo(
                     "GitHub: {} {verzia} – podpis vydavateľa doplnený k balíku, ktorý tu už je (H505)",
                     v.meno()
                 ));
+            }
+            // K2: raz na nové vydanie a potom pripomienka – inak by sa o čakaní nikto nedozvedel
+            Ok(Kontrola::Caka(cislo)) => {
+                stav.uspech(&kluc, false);
+                if stav.chyba(&kluc, format!("čaká {cislo}"), false, teraz).is_some() {
+                    riadky.push(format!(
+                        "GitHub: vydanie {} čaká na podpis vlastníka (PODPISAT-DOMACE.bat) – ostáva terajšia verzia (H505)",
+                        v.meno()
+                    ));
+                }
             }
             Ok(Kontrola::Nic) => stav.uspech(&kluc, false),
             Err(e) => {
@@ -1412,7 +1426,11 @@ pub(crate) mod skusky {
         let (b2, p2) = podpisane(&s.d, &KLIC, "bbb2222", 2000, &[("init", b"DRUHY")]);
         s.z.daj(&KLIC, "b2", b2);
         s.bez_podpisu();
+        let r = s.kolo();
+        assert!(r.len() == 1 && r[0].contains("čaká na podpis vlastníka"), "{r:?}");
         s.ticho("čaká na podpis");
+        assert_eq!(s.kolo().len(), 1, "pripomienka po 6 h");
+        assert_eq!((s.verzia().as_str(), s.z.stiahnute(&KLIC)), ("aaa1111", 1), "nič sa nestiahlo");
         // podpis starého balíka pri novom: terajší balík je stále ten podpísaný
         s.z.daj(&KLIC.podpis(), "p1-znova", p1);
         let r = s.kolo();
@@ -1429,6 +1447,7 @@ pub(crate) mod skusky {
         // CI to isté vydalo znova (iné čísla) a vlastník znova podpísal: nesťahuje sa
         s.z.daj(&KLIC, "b2b", b1);
         s.bez_podpisu();
+        assert_eq!(s.kolo().len(), 1, "nové číslo vydania = nový riadok");
         s.ticho("znova vydané");
         assert_eq!(s.verzia(), "bbb2222");
         let _ = std::fs::remove_dir_all(&s.d);

@@ -677,6 +677,7 @@ fn main() {
                 "--media",
                 "--domace-podpis",
                 "--domace-over",
+                "--podpis-vzorky",
                 "--kanal-kluce",
                 "--kluce-zaloha",
                 "--kluce-obnova",
@@ -729,7 +730,9 @@ fn main() {
         });
     }
     // H505: podpis balíkov pre domáce krabičky, server a PC a jeho kontrola (len počítač vlastníka)
-    if let Some(prikaz @ ("--domace-podpis" | "--domace-over")) = arg.first().map(String::as_str) {
+    if let Some(prikaz @ ("--domace-podpis" | "--domace-over" | "--podpis-vzorky")) =
+        arg.first().map(String::as_str)
+    {
         std::process::exit(match domace::prikaz(prikaz, &arg[1..]) {
             Ok(()) => 0,
             Err(e) => {

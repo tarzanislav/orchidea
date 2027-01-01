@@ -41,16 +41,28 @@ pub fn bezpecna(c: &str) -> bool {
         && c.split('/').all(|k| !k.is_empty() && k != "." && k != ".." && !k.chars().any(char::is_control))
 }
 
+/// Programy, rozpísané súbory a priečinok balíkov aktualizácie, ako ich uvidí Windows: nerozlišuje veľkosť písmen, na
+/// konci mena zahodí bodky a medzery a k menu pozná aj krátky tvar (`_AKTUA~1`).
+fn vynechat_vo_windows(cesta: &str) -> bool {
+    let ako_windows = |k: &str| k.trim_end_matches(['.', ' ']).to_lowercase();
+    let meno = ako_windows(cesta.rsplit('/').next().unwrap_or(""));
+    let prvy = cesta.split_once('/').map(|(p, _)| ako_windows(p)).unwrap_or_default();
+    [".exe", ".stary", ".nainstalovane", ".tmp", ".cast"].iter().any(|p| meno.ends_with(p))
+        || prvy == crate::aktualizacia::PRIECINOK
+        || (prvy.starts_with('_') && prvy.contains('~'))
+}
+
 /// Súbory, ktoré sa nesynchronizujú (programy a ich zálohy, rozpísané súbory, balíky aktualizácie, H162: sloty
 /// servera `.domov-od-pc/`). `_domov` tu nie je – ten vynecháva len PC ([`len_na_pc`]).
 ///
 /// **Balíky aktualizácie (`_aktualizacia/`) sa medzi PC a serverom neprenášajú** (28. 11. 2026, 22:25): antivírus
 /// na PC vyhodnotil zberač, ktorý po sieti prijímal programy (`init`, `orchidea-zberac` zo servera), ako škodlivý
 /// a zmazal ho. Server si balíky sťahuje z GitHubu sám, PC ich dostáva ako doteraz (E).
+///
+/// Programy a `_aktualizacia/` spoznáva podľa pravidiel Windows ([`vynechat_vo_windows`]).
 pub(crate) fn vynechat(cesta: &str) -> bool {
     let meno = cesta.rsplit('/').next().unwrap_or("");
-    [".exe", ".stary", ".nainstalovane", ".tmp", ".cast"].iter().any(|p| meno.ends_with(p))
-        || cesta.starts_with("_aktualizacia/")
+    vynechat_vo_windows(cesta)
         // H240: balíky zip šetričov si zostaví každý zberač sám zo svojich obrázkov (veľké prepisované súbory)
         || cesta.starts_with(&format!(
             "{}/{}/",
@@ -916,6 +928,18 @@ mod skusky {
         assert!(
             vynechat("_aktualizacia/klic-aarch64/popis.txt") && vynechat("_aktualizacia/klic-aarch64/init")
         );
+        // H508: Windows tie isté súbory otvorí aj pod iným zápisom mena
+        for c in [
+            "_AKTUALIZACIA/podpis-stav-1.txt",
+            "_Aktualizacia/zberac-windows-x86_64/orchidea-zberac.EXE",
+            "_aktualizacia./podpis-stav-1.txt",
+            "_aktualizacia /podpis-stav-1.txt",
+            "_AKTUA~1/podpis-stav-1.txt",
+            "_domov/a.Exe",
+            "_domov/a.exe.",
+        ] {
+            assert!(vynechat(c), "{c}");
+        }
         assert!(vynechat("VIDEO-BEZI.TXT") && vynechat("JADRA-SPANOK.TXT") && !vynechat("_prehlad.txt"));
         assert!(vynechat("popis.txt") && vynechat("aktualizacia-zberac-windows.tar.gz"));
         assert!(vynechat("aktualizacia-zberac-windows/zberac-windows-x86_64/popis.txt"));

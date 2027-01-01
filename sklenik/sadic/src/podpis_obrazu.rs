@@ -61,6 +61,7 @@ fn popis_suboru(vybrany: &Path, kluce: &VerejneKluce<'_>) -> Result<Option<Obraz
 }
 
 /// Podpis vedľa súboru `vybrany` bez čítania obrazu (obsah sa overí pri zápise – [`over`]).
+#[allow(dead_code)] // volá len okno Zapisovača (Windows), nie Zápis obrazu
 pub fn rychlo(vybrany: &Path, kluce: &VerejneKluce<'_>) -> Podpis {
     match popis_suboru(vybrany, kluce) {
         Ok(Some(o)) => Podpis::Platny(o.verzia),

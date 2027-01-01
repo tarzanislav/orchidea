@@ -1090,7 +1090,8 @@ pub fn skript_vymeny(pid: u32, exe_meno: &str, novy: &Path, argumenty: &[String]
          goto cakaj\r\n\
          :vymen\r\n\
          copy /y \"{exe_meno}\" \"{stary}\" >nul\r\n\
-         copy /y \"{novy}\" \"{exe_meno}\" >nul || copy /y \"{stary}\" \"{exe_meno}\" >nul\r\n\
+         copy /y \"{novy}\" \"{exe_meno}\" >nul\r\n\
+         if errorlevel 1 copy /y \"{stary}\" \"{exe_meno}\" >nul\r\n\
          del /q \"{novy}\" >nul 2>nul\r\n\
          start \"\" \"{exe_meno}\"{args}\r\n\
          (goto) 2>nul & del \"%~f0\"\r\n"
@@ -1186,8 +1187,12 @@ mod r272 {
         assert!(t.contains("tasklist /FI \"PID eq 4242\" /NH | find \" 4242 \""));
         assert!(t.contains("copy /y \"orchidea-zberac.exe\" \"orchidea-zberac.stary\""));
         assert!(t.contains(
-            r#"copy /y "D:\M\_aktualizacia\zberac-windows-x86_64\orchidea-zberac.exe" "orchidea-zberac.exe" >nul || copy /y "orchidea-zberac.stary" "orchidea-zberac.exe""#
+            r#"copy /y "D:\M\_aktualizacia\zberac-windows-x86_64\orchidea-zberac.exe" "orchidea-zberac.exe" >nul"#
         ));
+        assert!(t.contains(
+            "\r\nif errorlevel 1 copy /y \"orchidea-zberac.stary\" \"orchidea-zberac.exe\" >nul\r\n"
+        ));
+        assert!(!t.contains("||\u{20}copy"), "vetva || závisí od verzie cmd");
         assert!(t.contains("start \"\" \"orchidea-zberac.exe\" \"--priecinok\" \"D:\\M\"\r\n"));
         assert!(!t.contains("timeout"), "timeout bez konzoly nefunguje");
         assert!(t.lines().all(|r| !r.is_empty()));
