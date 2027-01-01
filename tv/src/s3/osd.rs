@@ -12,6 +12,10 @@
 //! okno otvorené pri skrytom OSD sa zavrie celé (film bez panela). Info ([`UdalostOsd::Info`]) ukáže alebo skryje
 //! panel s názvom a časom – to robil ▲ pri skrytom OSD predtým.
 //!
+//! **H504:** pod zvukovými stopami je v tom istom okne riadok **Vyrovnať zvuk** – OK prepína Vypnuté ·
+//! Automaticky · Vždy, okno ostane otvorené a zmenu hneď počuť. Riadok je, len keď zvuk dekóduje krabička
+//! ([`OsdS3::nastav_vyrovnanie`]).
+//!
 //! **Chladný systém:** OSD nemá vlastný časovač. Hostiteľ posiela stav prehrávača ([`UdalostOsd::Stav`]) a čas
 //! ([`UdalostOsd::Cas`]); OSD sa samo skryje 5 s po poslednom klávese (nie pri pauze ani pri otvorenom zozname)
 //! a pri behu prekreslí len riadok času, keď sa zmení zobrazená sekunda.
@@ -29,6 +33,7 @@ use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
+use lyra_ladenie::vyrovnanie_filmu::Rezim;
 use lyra_s3::typy::{DruhUseku, Hratelnost, Plan, Usek};
 use orchidea_pismo::zmiesaj;
 use orchidea_vzhlad::ikony::Ikona;
@@ -76,6 +81,8 @@ pub enum PrikazOsd {
     Zvuk(Option<u32>),
     /// titulky – identifikátor pre nový plán (`PlanZiadost::titulky`); `None` = vypnuté
     Titulky(Option<String>),
+    /// **H504:** vyrovnanie hlasitosti
+    Vyrovnanie(Rezim),
     DalsiDiel,
     /// **H478:** predchádzajúci diel seriálu (hostiteľ ho pozná z detailu v pamäti)
     PredoslyDiel,
@@ -335,6 +342,8 @@ pub struct OsdS3 {
     /// **H451:** krátka hláška namiesto názvu (kľúč textu a monotónny čas v ms, do ktorého platí) – napr. prepnutie
     /// zvuku sa nepodarilo
     hlaska: Option<(&'static str, u64)>,
+    /// **H504:** vyrovnanie hlasitosti; `None` = riadok v okne nie je
+    vyrovnanie: Option<Rezim>,
 }
 
 /// **H421:** rozloženie okna Zvuk a titulky (body): panel, okraj, účarie nadpisov stĺpcov, horný okraj prvého
@@ -495,6 +504,7 @@ impl OsdS3 {
             zt_navrat: None,
             zt_kratko: false,
             hlaska: None,
+            vyrovnanie: None,
         };
         o.rozloz();
         o
@@ -759,7 +769,25 @@ impl OsdS3 {
 
     /// **H421:** má film čo vyberať v okne Zvuk a titulky (aspoň dve zvukové stopy alebo titulky)?
     pub fn ma_zvuk_a_titulky(&self) -> bool {
-        self.zvuk.len() >= 2 || !self.titulky.is_empty()
+        self.zvuk.len() >= 2 || !self.titulky.is_empty() || self.vyrovnanie.is_some()
+    }
+
+    /// **H504:** terajšia voľba vyrovnania hlasitosti; `None` = nedá sa (zvuk ide do televízora nedekódovaný). Vráti
+    /// oblasť na prekreslenie, keď je okno otvorené a voľba sa zmenila.
+    pub fn nastav_vyrovnanie(&mut self, r: Option<Rezim>) -> Option<Obdlznik> {
+        if self.vyrovnanie == r {
+            return None;
+        }
+        let pred = self.oblast_obrazu();
+        self.vyrovnanie = r;
+        self.zt_zvuk = self.zt_zvuk.min(self.riadkov_zvuku().saturating_sub(1));
+        let okno = self.viditelne && self.zona == ZonaOsd::ZvukTitulky;
+        okno.then(|| self.prechod(pred)).flatten()
+    }
+
+    /// Riadky stĺpca zvuku v okne Zvuk a titulky: stopy a pod nimi Vyrovnať zvuk.
+    fn riadkov_zvuku(&self) -> usize {
+        self.zvuk.len() + usize::from(self.vyrovnanie.is_some())
     }
 
     /// **H421:** riadok zameraný v otvorenom zozname (zvuk, titulky, kapitoly) – riadok denníka `FILM_OSD`.
@@ -808,7 +836,7 @@ impl OsdS3 {
         }
         self.viditelne = true;
         self.zona = ZonaOsd::ZvukTitulky;
-        self.zt_titulky = (titulky && !self.titulky.is_empty()) || self.zvuk.is_empty();
+        self.zt_titulky = (titulky && !self.titulky.is_empty()) || self.riadkov_zvuku() == 0;
         self.prechod(pred)
     }
 
@@ -1476,7 +1504,7 @@ impl OsdS3 {
         let nic = OdozvaOsd::default();
         let okno = Some(self.oblast_okna_zt());
         let (n_zvuk, n_tit) =
-            (self.zvuk.len(), if self.titulky.is_empty() { 0 } else { self.titulky.len() + 1 });
+            (self.riadkov_zvuku(), if self.titulky.is_empty() { 0 } else { self.titulky.len() + 1 });
         match k {
             Kluc::Hore | Kluc::Dole => {
                 self.zt_kratko = false;
@@ -1497,6 +1525,12 @@ impl OsdS3 {
                 self.zt_titulky = false;
             }
             Kluc::Vlavo | Kluc::Spat => return OdozvaOsd { prikaz: None, prekresli: self.zavri_zt() },
+            Kluc::Ok if !self.zt_titulky && self.zt_zvuk >= self.zvuk.len() => {
+                let Some(v) = &mut self.vyrovnanie else { return nic };
+                *v = v.dalsi();
+                self.zt_kratko = false;
+                return OdozvaOsd { prikaz: Some(PrikazOsd::Vyrovnanie(*v)), prekresli: okno };
+            }
             Kluc::Ok => {
                 let prikaz = if self.zt_titulky {
                     self.titulky_vybrane = self.zt_tit;
@@ -1519,7 +1553,7 @@ impl OsdS3 {
         let r = |b: f32| st.rozmer(b);
         let p = r(24.0);
         let mut druhy = Vec::new();
-        if !self.zvuk.is_empty() {
+        if self.riadkov_zvuku() > 0 {
             druhy.push(false);
         }
         if !self.titulky.is_empty() {
@@ -1528,7 +1562,8 @@ impl OsdS3 {
         let c = druhy.len().max(1) as f32;
         let w = (c * r(640.0) + (c + 1.0) * p).min(W - 2.0 * st.okraj_x());
         let sirka_stlpca = (w - (c + 1.0) * p) / c;
-        let n = self.zvuk.len().max(if self.titulky.is_empty() { 0 } else { self.titulky.len() + 1 }).max(1);
+        let n =
+            self.riadkov_zvuku().max(if self.titulky.is_empty() { 0 } else { self.titulky.len() + 1 }).max(1);
         let hlavicka = p + (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.nadpis.velkost + r(24.0);
         let vyska_riadku = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost + r(28.0);
         let napoveda_h = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.popis.velkost + r(16.0);
@@ -1566,20 +1601,32 @@ impl OsdS3 {
             let (n, zamerany, vybrany) = if tit {
                 (self.titulky.len() + 1, self.zt_tit, self.titulky_vybrane)
             } else {
-                (self.zvuk.len(), self.zt_zvuk, self.zvuk_vybrany.unwrap_or(usize::MAX))
+                (self.riadkov_zvuku(), self.zt_zvuk, self.zvuk_vybrany.unwrap_or(usize::MAX))
             };
             let pocet = n.min(z.vidno);
             let od = zamerany.saturating_sub(pocet.saturating_sub(1)).min(n - pocet);
             for i in od..od + pocet {
                 let ry = z.hore + (i - od) as f32 * z.vyska_riadku;
                 let rh = z.vyska_riadku - r(8.0);
-                let (text, druh) = if tit {
-                    (self.text_titulkov(j, i), None)
-                } else {
-                    (self.text_zvuku(j, i), self.druh_zvuku(i))
+                let (text, druh, zapnuty) = match self.vyrovnanie {
+                    _ if tit => (self.text_titulkov(j, i), None, vybrany == i),
+                    // H504: plný kruh = zapnuté (aj automaticky)
+                    Some(r) if i == self.zvuk.len() => (
+                        texty::text(j, "s3.osd.vyrovnanie").to_string(),
+                        Some(
+                            match r {
+                                // celé slovo by na užšom stĺpci skrátilo názov riadka
+                                Rezim::Automaticky => texty::text(j, "s3.osd.vyrovnanie.automaticky"),
+                                r => texty::text(j, crate::nastavenia::kluc_vyrovnania(r)),
+                            }
+                            .to_string(),
+                        ),
+                        r != Rezim::Vypnute,
+                    ),
+                    _ => (self.text_zvuku(j, i), self.druh_zvuku(i), vybrany == i),
                 };
                 let ma_zameranie = tit == self.zt_titulky && i == zamerany;
-                self.kresli_riadok(k, v, (x, ry, w, rh), &text, druh, vybrany == i, ma_zameranie);
+                self.kresli_riadok(k, v, (x, ry, w, rh), &text, druh, zapnuty, ma_zameranie);
             }
         }
         // nápoveda: žltá bodka (žlté tlačidlo) a text

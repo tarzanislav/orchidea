@@ -443,6 +443,8 @@ pub fn zostav(
     let (cesta_obrazu, docasny) =
         crate::zip::priprav_obraz(z.obraz).map_err(|e| format!("{}: {e}", z.obraz.display()))?;
     let _upratanie_obrazu = Upratanie(docasny.then(|| cesta_obrazu.clone()));
+    // H508: nový obraz bude iný (bez podpisu), preto sa overí pôvodný; neplatný podpis = nič sa nezostaví
+    crate::podpis_obrazu::over_subor(z.obraz, &cesta_obrazu, &mut |_, _| {})?;
     let mut zdroj = File::open(&cesta_obrazu).map_err(|e| e.to_string())?;
     sklenik_karta::citaj_nastavenie(&mut zdroj).map_err(|e| format!("nie je to obraz ORCHIDEA OS: {e}"))?;
     let mbr = oddiel::citaj_sektor(&mut zdroj, 0).map_err(|e| e.to_string())?;

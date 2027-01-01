@@ -19,11 +19,19 @@
 //!   A-OFICIALNY-S3\STABILNY\<RRRR-MM-DD HH-MM verzia>\   sklenik-rpi.zip + popis.txt (ukladajú sa všetky)
 //! ```
 //!
+//! **H508 – podpis vydavateľa** ([`sklenik_korene::podpis_obrazu`]): vydanie má aj `popis-obrazu.podpis`, ktorý pridá
+//! vlastník (`PODPISAT-DOMACE.bat`). Keď toto PC podpis už vyžaduje (ten istý stav ako pri aktualizáciách – [`crate::podpis`]),
+//! obraz bez platného podpisu sa nestiahne ani neuloží; dovtedy sa uloží a dôvod je v denníku. Podpis sa ukladá vedľa popisu
+//! ako `popis.podpis` a pred zápisom na kartu ho znova overí Zapisovač.
+//!
 //! Odosiela sa len požiadavka HTTP GET na verejné vydanie – žiadne údaje.
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use orchidea_kryptografia::dvojpodpis::VerejneKluce;
+use sklenik_korene::podpis_balika::Stav;
+use sklenik_korene::podpis_obrazu::{self, NA_PC, VO_VYDANI};
 use sklenik_merania::obrazy::{
     DRUH_A, PopisObrazu, je_stabilny, meno_priecinka, najnovsi, priecinok_obrazov, rozober_popis,
 };
@@ -51,7 +59,7 @@ pub enum Ciel {
 impl Ciel {
     fn z_textu(t: &str) -> Option<Ciel> {
         match t.trim() {
-            "skusobny" | "skúšobný" => Some(Ciel::Skusobny),
+            "skusobny" | "skúšobný" | "obraz-skusobny" => Some(Ciel::Skusobny),
             "stabilny" | "stabilný" => Some(Ciel::Stabilny),
             z if z.starts_with("obraz-")
                 && z.len() <= 64
@@ -133,8 +141,27 @@ fn rovnaky_obraz(ciel: &Path, p: &PopisObrazu) -> bool {
     popis.is_some_and(|q| q.verzia == p.verzia && q.sha256 == p.sha256) && velkost == Some(p.velkost)
 }
 
-/// Zápis obrazu: dočasný súbor → premenovanie (vo Windows najprv odstráni starý), potom `popis.txt`.
-fn uloz(ciel: &Path, p: &PopisObrazu, zip: &[u8], popis: &str, teraz_s: u64) -> Result<(), String> {
+/// Uloží podpis k obrazu v priečinku `ciel` (`None` = obraz ho nemá, starý zmizne).
+fn uloz_podpis(ciel: &Path, podpis: Option<&[u8]>) -> Result<(), String> {
+    let cesta = ciel.join(NA_PC[1]);
+    match podpis {
+        Some(p) if fs::read(&cesta).is_ok_and(|b| b == p) => Ok(()),
+        Some(p) => fs::write(&cesta, p).map_err(|e| format!("{}: {e}", NA_PC[1])),
+        None => {
+            let _ = fs::remove_file(&cesta);
+            Ok(())
+        }
+    }
+}
+
+/// Zápis obrazu: dočasný súbor → premenovanie (vo Windows najprv odstráni starý), potom podpis a `popis.txt`.
+fn uloz(
+    ciel: &Path,
+    p: &PopisObrazu,
+    zip: &[u8],
+    (popis, podpis): (&str, Option<&[u8]>),
+    teraz_s: u64,
+) -> Result<(), String> {
     fs::create_dir_all(ciel).map_err(|e| format!("priečinok {}: {e}", ciel.display()))?;
     let docasny = ciel.join(format!(".stahuje-{}", p.subor));
     fs::write(&docasny, zip).map_err(|e| format!("zápis: {e}"))?;
@@ -142,6 +169,7 @@ fn uloz(ciel: &Path, p: &PopisObrazu, zip: &[u8], popis: &str, teraz_s: u64) -> 
     let _ = fs::remove_file(ciel.join("popis.txt"));
     let _ = fs::remove_file(&konecny);
     fs::rename(&docasny, &konecny).map_err(|e| format!("premenovanie: {e}"))?;
+    uloz_podpis(ciel, podpis)?;
     let c = crate::prehlad::miestny(teraz_s);
     let text =
         format!("{}\nstiahnute={:04}-{:02}-{:02} {:02}:{:02}\n", popis.trim_end(), c.0, c.1, c.2, c.3, c.4);
@@ -190,25 +218,87 @@ pub fn zapis_prehlad(obrazy: &Path) {
              V obrazoch nie sú osobné údaje (API kľúče, Wi-Fi, prihlásenia) – na kartu ich dá Zapisovač\r\n\
              („Nastavenie krabičky“, „Zachovať nastavenia“).\r\n\
              popis.txt: verzia, čas, veľkosť a odtlačok SHA-256 (overený pri stiahnutí).\r\n\
+             popis.podpis: podpis vydavateľa – Zapisovač ho overí pred zápisom.\r\n\
              NAJNOVSIE.TXT: kde je najnovší obraz.\r\n",
         );
     }
 }
 
+/// Podpis obrazov na tomto PC: kľúče vydavateľa a priečinok so stavom (`_aktualizacia`).
+#[derive(Debug, Clone, Copy)]
+pub struct Podpisy<'a> {
+    pub kluce: &'a VerejneKluce<'a>,
+    pub akt: &'a Path,
+}
+
+/// Druh obrazu v [`Stav`] (spolu s kanálom) – najvyšší prijatý čas.
+const DRUH_V_STAVE: &str = "obraz";
+
+/// Posúdi podpis obrazu `p` z vydania `ciel`. `Ok(None)` = platí; `Ok(Some(dôvod))` = neplatí alebo chýba a toto PC ho ešte
+/// nevyžaduje; chyba = obraz sa neprijme.
+fn posud_podpis(
+    ciel: &Ciel,
+    p: &PopisObrazu,
+    popis: &str,
+    podpis: Option<&[u8]>,
+    podpisy: &Podpisy<'_>,
+) -> Result<Option<String>, String> {
+    let stav = Stav::citaj(podpisy.akt);
+    let overeny = podpis.ok_or_else(|| podpis_obrazu::CHYBA_BEZ_PODPISU.to_string()).and_then(|podpis| {
+        podpis_obrazu::over(popis.as_bytes(), podpis, podpisy.kluce)?;
+        // podpísaný obraz, ale iný, než sa žiadalo
+        let sedi = match ciel {
+            Ciel::Znacka(z) => z.ends_with(&format!("-{}", p.verzia)),
+            Ciel::Skusobny | Ciel::Stabilny => p.cas_s >= stav.najvyssi(DRUH_V_STAVE, &p.kanal),
+        };
+        if sedi { Ok(()) } else { Err(format!("verzia {} je iná alebo staršia, než sa čaká", p.verzia)) }
+    });
+    match overeny {
+        Ok(()) => Ok(None),
+        Err(e) if stav.povinny => Err(format!("{e} – neuložené")),
+        Err(e) => Ok(Some(e)),
+    }
+}
+
 /// Stiahne a uloží jeden obraz podľa pokynu. Vráti text výsledku (aj do denníka).
-fn vybav(obrazy: &Path, ciel: &Ciel, zdroj: &mut dyn ZdrojObrazov, teraz_s: u64) -> Result<String, String> {
+fn vybav(
+    obrazy: &Path,
+    ciel: &Ciel,
+    zdroj: &mut dyn ZdrojObrazov,
+    teraz_s: u64,
+    podpisy: &Podpisy<'_>,
+) -> Result<String, String> {
     let popis = zdroj
-        .stiahni(&ciel.adresa("popis-obrazu.txt"), NAJVIAC_POPIS)?
+        .stiahni(&ciel.adresa(VO_VYDANI[0]), NAJVIAC_POPIS)?
         .ok_or_else(|| "vydanie (popis-obrazu.txt) na GitHube nie je".to_string())?;
     let popis = String::from_utf8_lossy(&popis).into_owned();
     let p = rozober_popis(&popis)
         .filter(|p| p.druh == DRUH_A)
         .ok_or_else(|| "popis-obrazu.txt nie je obraz druhu A-OFICIALNY-S3".to_string())?;
+    if je_stabilny(&p) == (*ciel == Ciel::Skusobny) {
+        return Err(format!("vydanie nesie {} obraz – neuložené", meno_kanala(&p)));
+    }
+    let podpis = zdroj.stiahni(&ciel.adresa(VO_VYDANI[1]), NAJVIAC_POPIS)?;
+    let bez_podpisu = posud_podpis(ciel, &p, &popis, podpis.as_deref(), podpisy)?;
+    let podpis = podpis.filter(|_| bez_podpisu.is_none());
+    let o_podpise = bez_podpisu
+        .as_ref()
+        .map_or("podpis vydavateľa ✓".to_string(), |e| format!("{e} (H508, zatiaľ nie je povinný)"));
+    let prijmi = || {
+        if podpis.is_some() {
+            crate::podpis::prijmi_cas(podpisy.akt, DRUH_V_STAVE, &p.kanal, p.cas_s);
+        }
+    };
     let ciel_dir = priecinok(obrazy, &p);
     let rel = ciel_dir.strip_prefix(obrazy.parent().unwrap_or(obrazy)).unwrap_or(&ciel_dir);
     let rel = rel.display().to_string().replace('/', "\\");
     if rovnaky_obraz(&ciel_dir, &p) {
-        return Ok(format!("{} obraz {} už je → {rel}", meno_kanala(&p), meno_priecinka(&p)));
+        // obraz stiahnutý pred podpisom: podpis sa len doplní (súbor overí Zapisovač pri zápise)
+        if let Some(d) = &podpis {
+            uloz_podpis(&ciel_dir, Some(d))?;
+        }
+        prijmi();
+        return Ok(format!("{} obraz {} už je · {o_podpise} → {rel}", meno_kanala(&p), meno_priecinka(&p)));
     }
     let zip = zdroj
         .stiahni(&ciel.adresa(&p.subor), NAJVIAC_ZIP)?
@@ -220,9 +310,10 @@ fn vybav(obrazy: &Path, ciel: &Ciel, zdroj: &mut dyn ZdrojObrazov, teraz_s: u64)
     if sha != p.sha256 {
         return Err(format!("odtlačok SHA-256 nesedí ({}… ≠ {}…) – neuložené", &sha[..12], &p.sha256[..12]));
     }
-    uloz(&ciel_dir, &p, &zip, &popis, teraz_s)?;
+    uloz(&ciel_dir, &p, &zip, (&popis, podpis.as_deref()), teraz_s)?;
+    prijmi();
     Ok(format!(
-        "{} obraz {} stiahnutý a overený (SHA-256, {} MB) → {rel}",
+        "{} obraz {} stiahnutý a overený (SHA-256, {} MB) · {o_podpise} → {rel}",
         meno_kanala(&p),
         meno_priecinka(&p),
         zip.len() >> 20
@@ -236,6 +327,7 @@ pub fn kolo(
     zdroj: &mut dyn ZdrojObrazov,
     stav: &mut StavObrazov,
     teraz_s: u64,
+    podpisy: &Podpisy<'_>,
 ) -> Vec<String> {
     let cesta = obrazy.join(POKYN);
     let zmena = fs::metadata(&cesta).and_then(|m| m.modified()).ok();
@@ -257,7 +349,7 @@ pub fn kolo(
             continue;
         };
         let vysledok = match &ciel {
-            Some(c) => vybav(obrazy, c, zdroj, teraz_s),
+            Some(c) => vybav(obrazy, c, zdroj, teraz_s, podpisy),
             None => Err("neznámy pokyn – skusobny, stabilny alebo obraz-RRRR-MM-DD-verzia".to_string()),
         };
         let c = crate::prehlad::miestny(teraz_s);
@@ -284,8 +376,10 @@ pub fn spusti(merania: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>
         let obrazy = priecinok_obrazov(&merania);
         let _ = fs::create_dir_all(&obrazy);
         let mut stav = StavObrazov::default();
+        let akt = merania.join(crate::aktualizacia::PRIECINOK);
+        let podpisy = Podpisy { kluce: sklenik_korene::kanal::VEREJNY_KLUC, akt: &akt };
         loop {
-            for r in kolo(&obrazy, &mut GitHub::default(), &mut stav, crate::unix_s()) {
+            for r in kolo(&obrazy, &mut GitHub::default(), &mut stav, crate::unix_s(), &podpisy) {
                 hlas(&r);
             }
             std::thread::sleep(KAZDYCH);
@@ -318,6 +412,89 @@ mod skusky {
             sha256_hex(zip),
             "0".repeat(64)
         )
+    }
+
+    const AKT: &str = "ZBER_MERANI/_aktualizacia";
+
+    fn podpisy(akt: &Path) -> Podpisy<'_> {
+        Podpisy { kluce: &orchidea_kryptografia::dvojpodpis::SKUSOBNE_KLUCE, akt }
+    }
+
+    fn podpis(popis: &str) -> Vec<u8> {
+        use orchidea_kryptografia::dvojpodpis::{SKUSOBNE_SEMENO, TajneKluce};
+        let t = podpis_obrazu::podpisany_text(popis).unwrap();
+        let k = TajneKluce::z_nahody(&SKUSOBNE_SEMENO);
+        k.podpis(podpis_obrazu::KONTEXT, t.as_bytes(), &[0; 16]).unwrap().into_bytes()
+    }
+
+    /// Pred prvým platným podpisom ako doteraz, s dôvodom; podpis sa doplní k uloženému obrazu a odvtedy je povinný:
+    /// nepodpísaný, zle podpísaný, starší, zmenený a podvrhnutý pod cudziu značku sa neuloží a ostane terajší.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI v CI nemá dočasný priečinok (temp_dir)")]
+    fn h508_obraz_len_s_podpisom() {
+        let d = docasny("podpis");
+        let (obrazy, akt) = (d.join("OBRAZY"), d.join(AKT));
+        let mut z = Falosny { subory: HashMap::new(), ziadosti: Vec::new() };
+        let mut stav = StavObrazov::default();
+        let mut cas = 1_000_000;
+        let mut daj = |c: &Ciel, t: &str, zip: &[u8], p: Option<Vec<u8>>| {
+            z.ziadosti.clear();
+            z.subory.clear();
+            z.subory.insert(c.adresa("popis-obrazu.txt"), t.as_bytes().to_vec());
+            z.subory.insert(c.adresa("sklenik-rpi.zip"), zip.to_vec());
+            p.map(|p| z.subory.insert(c.adresa("popis-obrazu.podpis"), p));
+            let pokyn_t = match c {
+                Ciel::Skusobny => "skusobny".to_string(),
+                Ciel::Stabilny => "stabilny".to_string(),
+                Ciel::Znacka(z) => z.clone(),
+            };
+            pokyn(&obrazy, &format!("stiahni={pokyn_t}\r\n"));
+            cas += 60;
+            // čas zmeny pokynu musí byť v každom kole iný
+            stav = StavObrazov::default();
+            let r = kolo(&obrazy, &mut z, &mut stav, cas, &podpisy(&akt));
+            (r.join("|"), z.ziadosti.iter().any(|a| a.ends_with(".zip")))
+        };
+        let sk = obrazy.join("A-OFICIALNY-S3/SKUSOBNY");
+        let ulozeny = || fs::read(sk.join("sklenik-rpi.zip")).unwrap();
+        let s = Ciel::Skusobny;
+        let (a, b): (&[u8], &[u8]) = (b"PK prvy", b"PK druhy");
+        let ta = popis("aaa1111", "skusobny", a, "2026-12-16T06:00:00Z");
+        let tb = popis("bbb2222", "skusobny", b, "2026-12-17T06:00:00Z");
+        // nezapnuté: nepodpísaný sa uloží s dôvodom
+        let (r, _) = daj(&s, &ta, a, None);
+        assert!(r.contains("stiahnutý a overený") && r.contains("nie je povinný"), "{r}");
+        assert!(!sk.join("popis.podpis").exists() && !Stav::citaj(&akt).povinny);
+        // podpis k tomu istému obrazu: bez sťahovania zipu
+        let (r, zip) = daj(&s, &ta, a, Some(podpis(&ta)));
+        assert!(r.contains("už je") && r.contains("podpis vydavateľa ✓") && !zip, "{r}");
+        assert!(sk.join("popis.podpis").exists() && Stav::citaj(&akt).povinny);
+        // povinný: nič z tohto sa neuloží a zip sa nesťahuje
+        let stary = popis("ccc3333", "skusobny", b, "2026-12-15T06:00:00Z");
+        for (meno, t, p, cast) in [
+            ("bez podpisu", &tb, None, "nemá podpis"),
+            ("podpis iného obrazu", &tb, Some(podpis(&ta)), "neplatí"),
+            ("nie je podpis", &tb, Some(b"<html>".to_vec()), "neplatí"),
+            ("starší", &stary, Some(podpis(&stary)), "staršia"),
+            ("iný kanál", &tb.replace("kanal=skusobny", "kanal=stabilny"), Some(podpis(&tb)), "stabilný"),
+        ] {
+            let (r, zip) = daj(&s, t, b, p);
+            assert!(r.contains("chyba: ") && r.contains(cast) && !zip, "{meno}: {r}");
+            assert!(ulozeny() == a && sk.join("popis.podpis").exists(), "{meno}");
+        }
+        // zmenený zip (rovnaká dĺžka)
+        let (r, _) = daj(&s, &tb, b"PK druhx", Some(podpis(&tb)));
+        assert!(r.contains("SHA-256 nesedí") && ulozeny() == a, "{r}");
+        // podpísaný nový
+        let (r, _) = daj(&s, &tb, b, Some(podpis(&tb)));
+        assert!(r.contains("stiahnutý a overený") && r.contains("✓") && ulozeny() == b, "{r}");
+        // stabilné vydanie: ten istý podpis, pridaný riadok overene=; pod značkou inej verzie nie
+        let st = tb.replace("kanal=skusobny", "kanal=stabilny") + "overene=02\n";
+        let (r, _) = daj(&Ciel::Znacka("obraz-2026-12-18-ddd4444".into()), &st, b, Some(podpis(&tb)));
+        assert!(r.contains("iná alebo staršia"), "{r}");
+        let (r, _) = daj(&Ciel::Znacka("obraz-2026-12-17-bbb2222".into()), &st, b, Some(podpis(&tb)));
+        assert!(r.contains("stabilný obraz") && r.contains("✓"), "{r}");
+        let _ = fs::remove_dir_all(&d);
     }
 
     fn docasny(meno: &str) -> PathBuf {
@@ -372,11 +549,11 @@ mod skusky {
         );
         z.subory.insert(Ciel::Skusobny.adresa("sklenik-rpi.zip"), zip.clone());
         let mut stav = StavObrazov::default();
-        assert!(kolo(&obrazy, &mut z, &mut stav, 1_000_000).is_empty());
+        assert!(kolo(&obrazy, &mut z, &mut stav, 1_000_000, &podpisy(&d.join(AKT))).is_empty());
         assert!(z.ziadosti.is_empty(), "bez POKYN.TXT žiadna sieť");
         assert!(obrazy.join("NAJNOVSIE.TXT").is_file() && obrazy.join("_CITAJ.TXT").is_file());
         pokyn(&obrazy, "# vlákno A\r\nstiahni=skusobny\r\n");
-        let r = kolo(&obrazy, &mut z, &mut stav, 1_000_060);
+        let r = kolo(&obrazy, &mut z, &mut stav, 1_000_060, &podpisy(&d.join(AKT)));
         assert_eq!(r.len(), 1, "{r:?}");
         assert!(r[0].contains("skúšobný obraz 2026-12-16 07-25 c2dd89c stiahnutý a overený"), "{r:?}");
         assert_eq!(fs::read(obrazy.join("A-OFICIALNY-S3/SKUSOBNY/sklenik-rpi.zip")).unwrap(), zip);
@@ -387,11 +564,11 @@ mod skusky {
         assert!(n.contains("skúšobný: 16. 12. 2026 07:25 · verzia c2dd89c"), "{n}");
         // ďalšie kolá bez zmeny súboru – nič
         z.ziadosti.clear();
-        assert!(kolo(&obrazy, &mut z, &mut stav, 1_000_120).is_empty());
+        assert!(kolo(&obrazy, &mut z, &mut stav, 1_000_120, &podpisy(&d.join(AKT))).is_empty());
         assert!(z.ziadosti.is_empty());
         // ten istý obraz znova – len popis, zip nie
         pokyn(&obrazy, "stiahni=skusobny\r\n");
-        let r = kolo(&obrazy, &mut z, &mut stav, 1_000_180);
+        let r = kolo(&obrazy, &mut z, &mut stav, 1_000_180, &podpisy(&d.join(AKT)));
         assert!(r[0].contains("už je"), "{r:?}");
         assert!(!z.ziadosti.iter().any(|a| a.ends_with(".zip")), "{:?}", z.ziadosti);
         let _ = fs::remove_dir_all(&d);
@@ -411,13 +588,13 @@ mod skusky {
         z.subory.insert(znacka.adresa("sklenik-rpi.zip"), b"PK pokazeny!".to_vec());
         let mut stav = StavObrazov::default();
         pokyn(&obrazy, "stiahni=obraz-2026-12-16-c2dd89c\r\nstiahni=nieco\r\n");
-        let r = kolo(&obrazy, &mut z, &mut stav, 1_000_000);
+        let r = kolo(&obrazy, &mut z, &mut stav, 1_000_000, &podpisy(&d.join(AKT)));
         assert!(r[0].contains("chyba: veľkosť"), "{r:?}");
         assert!(r[1].contains("neznámy pokyn"), "{r:?}");
         assert!(!obrazy.join("A-OFICIALNY-S3/STABILNY").exists(), "pokazený súbor sa neuloží");
         z.subory.insert(znacka.adresa("sklenik-rpi.zip"), zip.clone());
         pokyn(&obrazy, "stiahni=obraz-2026-12-16-c2dd89c\r\n");
-        let r = kolo(&obrazy, &mut z, &mut stav, 1_000_600);
+        let r = kolo(&obrazy, &mut z, &mut stav, 1_000_600, &podpisy(&d.join(AKT)));
         assert!(r[0].contains("stabilný obraz 2026-12-16 07-25 c2dd89c stiahnutý"), "{r:?}");
         let ciel = obrazy.join("A-OFICIALNY-S3/STABILNY/2026-12-16 07-25 c2dd89c");
         assert_eq!(fs::read(ciel.join("sklenik-rpi.zip")).unwrap(), zip);

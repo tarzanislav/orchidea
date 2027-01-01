@@ -32,6 +32,8 @@ pub const ALG: &str = "ecdsa-p384-sha384+slh-dsa-sha2-128s";
 pub const KONTEXT_KANAL: &str = "ORCHIDEA kanal pouzivatel v2";
 /// Kontext podpisu popisu balíka zberača.
 pub const KONTEXT_BALIK: &str = "ORCHIDEA balik zberaca v2";
+/// Kontext podpisu obrazu karty.
+pub const KONTEXT_OBRAZ: &str = "ORCHIDEA obraz karty v2";
 /// Kontext podpisu programov pre Windows.
 pub const KONTEXT_WINDOWS: &str = "ORCHIDEA windows v2";
 

@@ -7,7 +7,7 @@ use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania};
 use orchidea_media::r5::{FormatVzoriekHdmi, SchopnostiHdmi};
 use orchidea_media::zvuk::{BlokZvuku, UpravaZvuku, VzorkyZvuku};
 use orchidea_media::{PametovyZdroj, Posun};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Skúšobná úprava: stíši všetko a počíta bloky, rámce a prerušenia.
@@ -18,9 +18,19 @@ struct Ticho {
     preruseni: Arc<AtomicUsize>,
     plavajuce: Arc<Mutex<bool>>,
     replaygain: Arc<Mutex<Option<Option<f32>>>>,
+    /// `true` = úprava nemá čo robiť
+    netreba: Arc<AtomicBool>,
 }
 
 impl UpravaZvuku for Ticho {
+    fn treba(&mut self) -> bool {
+        !self.netreba.load(Ordering::Relaxed)
+    }
+
+    fn oneskorenie_ns(&self) -> i64 {
+        5_000_000
+    }
+
     fn uprav(&mut self, blok: &mut BlokZvuku) {
         self.blokov.fetch_add(1, Ordering::Relaxed);
         self.ramcov.fetch_add(blok.ramcov, Ordering::Relaxed);
@@ -97,4 +107,25 @@ fn uprava_dostane_kazdy_blok_a_blok_ostane_rovnako_dlhy() {
     p.nastav_upravu_zvuku(None);
     let znova = bloky(&mut p, 5);
     assert!(znova.iter().any(|(d, _)| d.iter().any(|&b| b != 0)));
+}
+
+/// Úprava, ktorá nemá čo robiť, blok vôbec nedostane; keď začne, oneskorenie sa odčíta od času bloku.
+#[test]
+fn uprava_bez_prace_a_oneskorenie() {
+    let bloky = |p: &mut Prehravanie, n: usize| -> Vec<(Vec<u8>, i64)> {
+        (0..n).map(|_| p.dalsi_zvuk().unwrap().unwrap()).map(|z| (z.data, z.pts_ns.unwrap())).collect()
+    };
+    let povodne = bloky(&mut otvor(), 4);
+    let t = Ticho::default();
+    t.netreba.store(true, Ordering::Relaxed);
+    let (netreba, blokov) = (t.netreba.clone(), t.blokov.clone());
+    let mut p = otvor();
+    p.nastav_upravu_zvuku(Some(Box::new(t)));
+    assert_eq!(bloky(&mut p, 2), povodne[..2], "zvuk do bajtu rovnaký");
+    assert_eq!(blokov.load(Ordering::Relaxed), 0);
+    netreba.store(false, Ordering::Relaxed);
+    for ((data, cas), (_, povodny)) in bloky(&mut p, 2).iter().zip(&povodne[2..]) {
+        assert!(data.iter().all(|b| *b == 0));
+        assert_eq!(*cas, povodny - 5_000_000);
+    }
 }

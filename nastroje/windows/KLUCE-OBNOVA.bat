@@ -44,7 +44,7 @@ for %%p in ("%DISK%:\" "%DISK%:\ORCHIDEA-ZALOHA\") do for /f "delims=" %%f in ('
 if not defined ZALOHA goto bezzalohy
 
 :obnov
-echo  Záloha: %ZALOHA%
+echo  Záloha: "%ZALOHA%"
 echo.
 "%ZBERAC%" --kluce-obnova "%ZALOHA%" "%KLUCE%"
 set "KOD=%ERRORLEVEL%"

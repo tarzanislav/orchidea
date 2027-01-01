@@ -67,6 +67,8 @@ mod predosly_obraz;
 /// H384: súkromné údaje zo zberača (zoznamy, krajiny, šetriče) do obrazu pre používateľa.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pribalenie;
+// H508: podpis vydavateľa pri obraze karty
+mod podpis_obrazu;
 /// H371: príprava kľúča pred zápisom (atribúty, zväzky, rozloženie) a obnova spojenia počas zápisu.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod priprava;
@@ -975,6 +977,18 @@ mod platforma {
         if presne && !orchidea {
             return Err(Chyba(1, format!("{}: {}", u.obraz, crate::zapis_obrazu::NIE_JE_ORCHIDEA)));
         }
+        // H508: podpis vydavateľa a obsah presne toho súboru, z ktorého sa zapisuje; neplatný = disk sa ani neotvorí
+        let podpis = (u.zapisovat && orchidea)
+            .then(|| {
+                crate::podpis_obrazu::over_subor(std::path::Path::new(u.obraz), &cesta, &mut |h, n| {
+                    priebeh(Faza::Sucet, h, n)
+                })
+            })
+            .transpose()
+            .map_err(|e| Chyba(1, e))?;
+        if let Ok(mut g) = PODPIS_OBRAZU.lock() {
+            *g = podpis;
+        }
         // H340: obraz u používateľa („Pripraviť obraz pre používateľa“) – `rezim=pouzivatel` ostane aj po zápise
         // (SKLENIK.TXT sa prepíše z nastavenia okna) a kľúč domácnosti pre zberač sa nepridá
         crate::obraz_pouzivatela::prenes_rezim(&mut nastavenie, text_obrazu.as_deref());
@@ -1405,6 +1419,9 @@ mod platforma {
 
     /// R278: výsledok druhého oddielu posledného zápisu (pre okno Zapisovača).
     pub static DRUHY_ODDIEL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    /// H508: podpis vydavateľa naposledy zapisovaného obrazu (`None` = nie je to obraz ORCHIDEA OS).
+    pub static PODPIS_OBRAZU: std::sync::Mutex<Option<crate::podpis_obrazu::Podpis>> =
+        std::sync::Mutex::new(None);
     /// H165: riadok o mene a ikone S2/S3 z priečinka meraní posledného zápisu (pre okno) – bez mien a obsahu.
     pub static DOMOV_KARTY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
     /// H182: riadok o nastaveniach z PC (API-TOKENY.TXT) posledného zápisu – len áno/nie, nikdy hodnoty.
@@ -1679,6 +1696,9 @@ mod platforma {
         );
         if let Some(t) = DOMOV_KARTY.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat) {
             println!("{t}");
+        }
+        if let Some(p) = PODPIS_OBRAZU.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat) {
+            println!("{}", p.riadok());
         }
         if let Some(t) = DRUHY_ODDIEL.lock().ok().and_then(|g| g.clone()).filter(|_| zapisovat) {
             println!("{t}");

@@ -41,16 +41,28 @@ pub fn bezpecna(c: &str) -> bool {
         && c.split('/').all(|k| !k.is_empty() && k != "." && k != ".." && !k.chars().any(char::is_control))
 }
 
+/// Programy, rozpísané súbory a priečinok balíkov aktualizácie, ako ich uvidí Windows: nerozlišuje veľkosť písmen, na
+/// konci mena zahodí bodky a medzery a k menu pozná aj krátky tvar (`_AKTUA~1`).
+fn vynechat_vo_windows(cesta: &str) -> bool {
+    let ako_windows = |k: &str| k.trim_end_matches(['.', ' ']).to_lowercase();
+    let meno = ako_windows(cesta.rsplit('/').next().unwrap_or(""));
+    let prvy = cesta.split_once('/').map(|(p, _)| ako_windows(p)).unwrap_or_default();
+    [".exe", ".stary", ".nainstalovane", ".tmp", ".cast"].iter().any(|p| meno.ends_with(p))
+        || prvy == crate::aktualizacia::PRIECINOK
+        || (prvy.starts_with('_') && prvy.contains('~'))
+}
+
 /// Súbory, ktoré sa nesynchronizujú (programy a ich zálohy, rozpísané súbory, balíky aktualizácie, H162: sloty
 /// servera `.domov-od-pc/`). `_domov` tu nie je – ten vynecháva len PC ([`len_na_pc`]).
 ///
 /// **Balíky aktualizácie (`_aktualizacia/`) sa medzi PC a serverom neprenášajú** (28. 11. 2026, 22:25): antivírus
 /// na PC vyhodnotil zberač, ktorý po sieti prijímal programy (`init`, `orchidea-zberac` zo servera), ako škodlivý
 /// a zmazal ho. Server si balíky sťahuje z GitHubu sám, PC ich dostáva ako doteraz (E).
+///
+/// Programy a `_aktualizacia/` spoznáva podľa pravidiel Windows ([`vynechat_vo_windows`]).
 pub(crate) fn vynechat(cesta: &str) -> bool {
     let meno = cesta.rsplit('/').next().unwrap_or("");
-    [".exe", ".stary", ".nainstalovane", ".tmp", ".cast"].iter().any(|p| meno.ends_with(p))
-        || cesta.starts_with("_aktualizacia/")
+    vynechat_vo_windows(cesta)
         // H240: balíky zip šetričov si zostaví každý zberač sám zo svojich obrázkov (veľké prepisované súbory)
         || cesta.starts_with(&format!(
             "{}/{}/",
@@ -743,38 +755,77 @@ fn rovnaky_zaciatok_server_miestny<S: Server>(
 
 // ---------------------------------------------------------------- R272: nový zberač pre Windows zo servera
 
+/// **H505:** čo zberač na PC vie o prevzatí medzi synchronizáciami – odmietnutá verzia sa nesťahuje dokola.
+#[derive(Debug, Default)]
+pub struct Prevzatie {
+    odmietnuta: Option<(String, std::time::Instant)>,
+}
+
+/// Odmietnutá verzia sa skúsi znova najskôr po tomto čase (len popis a podpis, 15 kB) – podpis môže prísť neskôr.
+const ZNOVA_ODMIETNUTA: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Zberač, ktorý si verziu preberá ([`prevezmi_zberac`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Zberac<'a> {
+    pub arch: &'a str,
+    pub verzia: &'a str,
+    pub cas: u64,
+    /// Kľúče vydavateľa (program: `kanal::VEREJNY_KLUC`).
+    pub kluce: &'a orchidea_kryptografia::dvojpodpis::VerejneKluce<'a>,
+}
+
 /// Zberač na PC si zo servera prevezme novšiu verziu zberača (balík `zberac-<arch>` – zberač a Zapisovač), ak ju
-/// server má: popis, potom súbory po kusoch do `_aktualizacia\.nove-zberac-<arch>\`, každý overený BLAKE3 podľa
-/// popisu, nakoniec výmena priečinka naraz (predošlý balík ostane ako `.predosla-…` do ďalšej výmeny). Nič sa
-/// nespúšťa – inštaláciu urobí [`crate::aktualizacia::nainstaluj`]. Vráti verziu, ak sa prevzala nová.
+/// server má: popis a podpis (**H505:** podpis a vek sa overia tu, server nerozhoduje), potom súbory po kusoch do
+/// `_aktualizacia\.nove-zberac-<arch>\`, každý overený BLAKE3 podľa popisu, nakoniec výmena priečinka naraz (predošlý
+/// balík ostane ako `.predosla-…` do ďalšej výmeny). Nič sa nespúšťa – inštaláciu urobí
+/// [`crate::aktualizacia::nainstaluj`]. Vráti verziu, ak sa prevzala nová.
 pub fn prevezmi_zberac<S: Server>(
     sv: &mut S,
     koren: &Path,
-    arch: &str,
-    verzia: &str,
-    cas: u64,
+    z: &Zberac<'_>,
+    stav: &mut Prevzatie,
 ) -> Result<Option<String>, String> {
-    use sklenik_korene::aktualizacia::{Balik, KUS_B, POPIS, odtlacok};
-    let t =
-        sv.text(&ziadost("ponuka-zberaca").s("arch", arch).s("verzia", verzia).s("cas", &cas.to_string()))?;
+    use sklenik_korene::aktualizacia::{KUS_B, NIE_JE_V_BALIKU, POPIS, odtlacok};
+    use sklenik_korene::podpis_balika;
+    let arch = z.arch;
+    let akt = koren.join(crate::aktualizacia::PRIECINOK);
+    let podpisy = podpis_balika::Stav::citaj(&akt);
+    let otazka = ziadost("ponuka-zberaca").s("arch", arch).s("verzia", z.verzia).s("cas", &z.cas.to_string());
+    let t = sv.text(&if podpisy.povinny { otazka.s(podpis_balika::POLE, "1") } else { otazka })?;
     let Some(nova) = t.strip_prefix("ok nova=").map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
-    let akt = koren.join(crate::aktualizacia::PRIECINOK);
+    if stav.odmietnuta.as_ref().is_some_and(|(v, kedy)| v == nova && kedy.elapsed() < ZNOVA_ODMIETNUTA) {
+        return Ok(None);
+    }
     let ciel = akt.join(format!("zberac-{arch}"));
+    let posud = |popis: &[u8], podpis: Option<&[u8]>| {
+        podpis_balika::posud(popis, podpis, podpisy.povinny, z.kluce, "zberac", arch)
+    };
     // rovnaká verzia už je v priečinku (prevzatá skôr, čaká na inštaláciu)
-    if fs::read_to_string(ciel.join(POPIS))
-        .ok()
-        .and_then(|t| Balik::z_textu(&t).ok())
-        .is_some_and(|b| b.verzia == nova)
+    if let Ok(popis) = fs::read(ciel.join(POPIS))
+        && posud(&popis, fs::read(ciel.join(podpis_balika::SUBOR)).ok().as_deref())
+            .is_ok_and(|p| p.balik.verzia == nova)
     {
         return Ok(None);
     }
     let popis = sv.bajty(&ziadost("popis-zberaca").s("arch", arch).s("nova", nova))?;
-    let text = String::from_utf8(popis.clone()).map_err(|_| "popis nie je text")?;
-    let b = Balik::z_textu(&text)?;
-    if b.druh != "zberac" || b.arch != arch || b.verzia != nova {
-        return Err(format!("server poslal iný balík ({}-{} {})", b.druh, b.arch, b.verzia));
+    let kus = ziadost("kus-zberaca").s("arch", arch).s("nova", nova).s("subor", podpis_balika::SUBOR);
+    let podpis = match sv.bajty(&kus.s("od", "0").s("kolko", &KUS_B.to_string())) {
+        Ok(p) => Some(p),
+        // server podpis nemá, alebo ho ešte nepozná
+        Err(e) if e.contains(NIE_JE_V_BALIKU) => None,
+        Err(e) => return Err(e),
+    };
+    let overeny = posud(&popis, podpis.as_deref())
+        .map_err(|e| e.to_string())
+        .and_then(|p| podpis_balika::over_vek(&p.balik, z.cas, podpisy.najvyssi("zberac", arch)).map(|()| p));
+    let podpis_balika::Posudeny { balik: b, bez_podpisu } = overeny.map_err(|e| {
+        stav.odmietnuta = Some((nova.to_string(), std::time::Instant::now()));
+        format!("verzia {nova}: {e} – ostáva terajšia verzia")
+    })?;
+    if b.verzia != nova {
+        return Err(format!("server poslal inú verziu ({}, čakal som {nova})", b.verzia));
     }
     let nove = akt.join(format!(".nove-zberac-{arch}"));
     let _ = fs::remove_dir_all(&nove);
@@ -799,6 +850,7 @@ pub fn prevezmi_zberac<S: Server>(
             d.extend_from_slice(&kus);
         }
         if d.len() as u64 != s.velkost || odtlacok(&d) != s.odtlacok {
+            stav.odmietnuta = Some((nova.to_string(), std::time::Instant::now()));
             return Err(format!("{}: nesedí s popisom", s.cesta));
         }
         let p = s.cesta.split('/').fold(nove.clone(), |p, k| p.join(k));
@@ -806,6 +858,9 @@ pub fn prevezmi_zberac<S: Server>(
             fs::create_dir_all(r).map_err(|e| e.to_string())?;
         }
         fs::write(&p, &d).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    if let Some(p) = podpis.filter(|_| bez_podpisu.is_none()) {
+        fs::write(nove.join(podpis_balika::SUBOR), p).map_err(|e| e.to_string())?;
     }
     fs::write(nove.join(POPIS), &popis).map_err(|e| e.to_string())?;
     let predosla = akt.join(format!(".predosla-zberac-{arch}"));
@@ -817,6 +872,10 @@ pub fn prevezmi_zberac<S: Server>(
         let _ = fs::rename(&predosla, &ciel);
         return Err(format!("výmena balíka: {e}"));
     }
+    if bez_podpisu.is_none() {
+        crate::podpis::prijmi(&akt, &b);
+    }
+    stav.odmietnuta = None;
     Ok(Some(nova.to_string()))
 }
 
@@ -869,6 +928,18 @@ mod skusky {
         assert!(
             vynechat("_aktualizacia/klic-aarch64/popis.txt") && vynechat("_aktualizacia/klic-aarch64/init")
         );
+        // H508: Windows tie isté súbory otvorí aj pod iným zápisom mena
+        for c in [
+            "_AKTUALIZACIA/podpis-stav-1.txt",
+            "_Aktualizacia/zberac-windows-x86_64/orchidea-zberac.EXE",
+            "_aktualizacia./podpis-stav-1.txt",
+            "_aktualizacia /podpis-stav-1.txt",
+            "_AKTUA~1/podpis-stav-1.txt",
+            "_domov/a.Exe",
+            "_domov/a.exe.",
+        ] {
+            assert!(vynechat(c), "{c}");
+        }
         assert!(vynechat("VIDEO-BEZI.TXT") && vynechat("JADRA-SPANOK.TXT") && !vynechat("_prehlad.txt"));
         assert!(vynechat("popis.txt") && vynechat("aktualizacia-zberac-windows.tar.gz"));
         assert!(vynechat("aktualizacia-zberac-windows/zberac-windows-x86_64/popis.txt"));

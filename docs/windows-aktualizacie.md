@@ -125,8 +125,8 @@ ostane na svojej verzii a povie to; po troch pokusoch to sám prestane skúšať
 **Nedá sa bez certifikátu Authenticode:** odstrániť „Neznámy vydavateľ“ a modré okno SmartScreen pri **prvom ručnom** spustení
 stiahnutého inštalátora a zaručiť, že antivírus nový neznámy program nezastaví. Každá verzia je preň nový súbor bez povesti.
 Náš podpis chráni používateľa pred podstrčenou verziou, Windows ani antivírus ho však nepoznajú. Bezplatné
-možnosti: výnimka pre priečinok `%LOCALAPPDATA%\ORCHIDEA`, nahlásenie falošného poplachu výrobcovi antivírusu a žiadosť
-o certifikát z programu pre otvorený softvér (rozhodnutie je na jeho prevádzkovateľovi).
+možnosti: nahlásenie falošného poplachu výrobcovi antivírusu a žiadosť o certifikát z programu pre otvorený softvér
+(rozhodnutie je na jeho prevádzkovateľovi). **Vypnúť antivírus ani vyňať z kontroly celý priečinok programu neradíme.**
 
 ## Pred čím to nechráni
 

@@ -2072,6 +2072,11 @@ jobs:
             [ "$pokus" -eq 4 ] && exit 1
           done
           echo "### ✅ Vydanie obraz-skusobny: ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
+      # H508: popis obrazu aj ako artefakt behu – vlastník ho podpíše (PODPISAT-DOMACE.bat) a podpis pridá k vydaniu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: popis-obrazu
+          path: popis-obrazu.txt
 
   # R264: predbežné vydanie „aktualizacia-klic“ – balík systému v pamäti z behu, ktorý prešiel všetkými skúškami
   # karty (štart v QEMU). Relácia A ho odtiaľ dá do priečinka MERANIA\_aktualizacia (artefakty CI sa bez

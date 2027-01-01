@@ -34,9 +34,14 @@
 //! **H356:** verzia z kanála používateľa má [`NAJVIAC_POKUSOV_BEZ_ZBERACA`] (4) pokusy (`najviac=` v `stav.txt`)
 //! a štart po vypnutí prúdu sa jej neráta ([`odpust_studeny`] – záznamník pádov); krabičky so zberačom bez zmeny.
 //!
+//! **H505:** popis balíka od zberača musí mať platný podpis vydavateľa – odkedy ho táto krabička raz sama overila; verzia
+//! bez podpisu len čaká ([`podpis`]).
+//!
 //! KLÍČ z karty sa nikdy neprepíše – je to vždy poistka. Jadro, popis hardvéru a firmvér táto fáza nemení – tie
 //! (okrem firmvéru) mení po sieti H33 so skúšobným štartom firmvéru, predvolene vypnuté ([`crate::zavadzanie`]),
 //! a na Amlogic (X96, C4) H262 cez náš U-Boot – sada A/B na 2. oddiele ([`crate::jadro_amlogic`]).
+
+pub mod podpis; // H505: podpis vydavateľa na krabičke so zberačom
 
 use crate::linux::hlas;
 use crate::{sys, zaznam};
@@ -103,6 +108,8 @@ static POSLEDNA_OTAZKA: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::ne
 /// H302: režim kontroly z nastavenia (raz pri štarte, keď je známe SKLENIK.TXT).
 pub fn nastav_kontrolu(bezne: bool) {
     BEZNE.store(bezne, Ordering::Relaxed);
+    // H505: stav podpisov z karty ešte pred prvou správou zberaču (chyba karty = skúsi sa pri ponuke)
+    let _ = podpis::stav();
 }
 
 /// H302: perióda otázky na novú verziu podľa režimu.
@@ -1413,6 +1420,8 @@ enum Chyba {
         treba: u64,
         volne: Option<u64>,
     },
+    /// H505: balík nemá povinný podpis, podpis neplatí alebo je balík starší ako už prijatý.
+    Podpis(String),
     Ina(String),
 }
 
@@ -1432,7 +1441,7 @@ impl std::fmt::Display for Chyba {
             Chyba::Miesto { treba, volne: None } => {
                 write!(f, "treba {:.1} MB, karta je plná", mb(*treba))
             }
-            Chyba::Ina(e) => f.write_str(e),
+            Chyba::Podpis(e) | Chyba::Ina(e) => f.write_str(e),
         }
     }
 }
@@ -1487,6 +1496,10 @@ pub fn ponuka(v: &str) {
     if !ponuka_vitana(BEZNE.load(Ordering::Relaxed), od_otazky) {
         return;
     }
+    // H505: verzia čaká na podpis – ticho, Hýfa ani meranie na ňu nečakajú
+    if podpis::caka(v) {
+        return;
+    }
     // H334: ponuku si zapamätať ešte pred meraním – Hýfa podľa nej uvoľní krabičku (nečinnosť pre meranie aj reštart)
     *crate::posledna_sanca::zamkni(&PONUKNUTA) = Some((v.to_string(), Instant::now()));
     if !NECINNA.load(Ordering::Relaxed) {
@@ -1513,7 +1526,7 @@ pub fn ponuka(v: &str) {
     let vlakno = std::thread::Builder::new().name("aktualizacia".into()).spawn(move || {
         let _ = sys::nizka_priorita();
         let t = Instant::now();
-        let r = stiahni_a_uloz(&v);
+        let r = podpis::stiahni_a_uloz(&v);
         crate::zber::prenos_aktualizacie(false);
         STAHUJE.store(false, Ordering::Relaxed);
         match r {
@@ -1550,6 +1563,14 @@ pub fn ponuka(v: &str) {
                     "aktualizácia {v} sa nezmestí na kartu: {e} – napoly zapísané súbory zmazané, znova až po reštarte"
                 ));
             }
+            // H505: nie je to zlyhanie – verzia počká na podpis vlastníka (riadok raz, ďalší pokus o 30 min)
+            Err(Chyba::Podpis(e)) => {
+                *crate::posledna_sanca::zamkni(&PONUKNUTA) = None;
+                if podpis::cakaj(&v, &e) {
+                    hlas(&format!("aktualizácia (H505): verzia {v} čaká na podpis – {e}; ostáva terajšia"));
+                    crate::zber::hlasenie(&format!("verzia {v} čaká na podpis – {e}; ostáva terajšia (H505)"));
+                }
+            }
             Err(e) => {
                 let e = e.to_string();
                 let (po, kedy) =
@@ -1567,28 +1588,6 @@ pub fn ponuka(v: &str) {
         crate::zber::prenos_aktualizacie(false);
         STAHUJE.store(false, Ordering::Relaxed);
     }
-}
-
-/// Stiahne verziu `v` od zberača a uloží ju na kartu ako skúšanú. `Ok(false)` – verzia predtým zlyhala.
-fn stiahni_a_uloz(v: &str) -> Result<bool, Chyba> {
-    stiahni_a_uloz_z(v, &mut || {
-        let mut posledne = 0;
-        balik::stiahni(
-            &mut |s| crate::zber::poziadaj(s),
-            &crate::zber::identita_spravy(),
-            "klic",
-            arch(),
-            v,
-            &mut |h, s| {
-                let p = (h * 100).checked_div(s).unwrap_or(100);
-                if p >= posledne + 25 {
-                    posledne = p - p % 25;
-                    hlas(&format!("aktualizácia (R264): {v} – stiahnuté {p} % ({} kB)", h / 1024));
-                }
-            },
-        )
-        .map_err(Chyba::Ina)
-    })
 }
 
 /// Verziu `v` stiahne `stiahni` (zberač R264 alebo kanál H350) a uloží ju na kartu ako skúšanú. `Ok(false)` – verzia

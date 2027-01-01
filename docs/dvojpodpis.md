@@ -22,7 +22,8 @@ vlastné overenie podľa tohto dokumentu a vzorov.
 | kontext | správa |
 |---|---|
 | `ORCHIDEA kanal pouzivatel v2` | `stav-pouzivatel.txt` (kanál krabičiek u používateľa) |
-| `ORCHIDEA balik zberaca v2` | `popis.txt` balíka (zatiaľ vypnuté) |
+| `ORCHIDEA balik zberaca v2` | `popis.txt` balíka pre domáce krabičky, server zberača a PC (H505) |
+| `ORCHIDEA obraz karty v2` | výťah z `popis-obrazu.txt` (obraz karty, H508) |
 | `ORCHIDEA windows v2` | programy pre Windows (pripravené) |
 
 Iný projekt si zvolí vlastný: `<PROJEKT> <účel> v<číslo>`. **Vlastný projekt = vlastné kľúče**, nie len vlastný kontext.
@@ -85,7 +86,7 @@ pri preklade.
 
 Tajné kľúče sú **len na počítači vlastníka** v priečinku `KLUCE` (vedľa `ZBER_MERANI`), nikdy v repozitári, e-maile ani cloude.
 
-**Skripty:** `KLUCE-VYTVORIT.bat`, `KLUCE-ZALOHA.bat` a `KLUCE-OBNOVA.bat` ukladá do priečinka `KLUCE` sám zberač na PC pri každom
+**Skripty:** `KLUCE-VYTVORIT.bat`, `KLUCE-ZALOHA.bat`, `KLUCE-OBNOVA.bat` a `PODPISAT-DOMACE.bat` ukladá do priečinka `KLUCE` sám zberač na PC pri každom
 štarte (H503) – netreba nič sťahovať. Priečinok `KLUCE` musí už existovať; na novom počítači ho vytvor a zberač spusti znova.
 
 **1. Vytvoriť (raz):** v priečinku `KLUCE` dvakrát klikni na **`KLUCE-VYTVORIT.bat`**. Vzniknú dva súbory:
@@ -115,3 +116,87 @@ AAD = riadky `format=` až `odtlacok=` aj s `0x0A`, `data` = šifra ‖ značka 
 tajný kľúč SLH-DSA>` šestnástkovo; od H503 aj `krabicka-<pseudonym>=` (text kľúča hlásení každej krabičky z `KLUCE\krabicky`)
 a `subor-<meno>=` (`rele.txt`, `rele-citaci.txt`, `rele-registracny.txt`, ak v `KLUCE` sú). Obnova vráti, čo chýba; čo
 v priečinku platné je, ostane. Staršia záloha má len `kanal=` a obnoví sa tiež.
+
+## Domáce krabičky, server a PC (H505)
+
+Balík krabičiek (`klic-aarch64`), zavádzacie súbory (`zavadzanie-aarch64`) a zberač so Zapisovačom pre Windows
+(`zberac-windows-x86_64`) majú podpísaný `popis.txt`. Popis nesie druh, procesor, verziu, čas zostavenia a odtlačok BLAKE3
+každého súboru, takže podpis popisu kryje celý balík. Kód: `sklenik/korene/src/podpis_balika.rs`.
+
+### Čo sa zmení vlastníkovi
+
+**Jeden dvojklik pri každej novej verzii:** keď vlákno A povie, že verzia je hotová, v priečinku `KLUCE` dvakrát klikni na
+**`PODPISAT-DOMACE.bat`** a počkaj na **HOTOVO**. Nič iné. Server si verziu vezme do pár minút, potom PC a krabičky.
+Kým neklikneš, všetko beží ďalej na terajšej verzii.
+
+Commit je v súbore `VYDANIE.TXT` (riadok `commit=…`; vydania bývajú z rôznych commitov, riadkov preto môže byť viac), píše ho
+vlákno A – vedľa skriptu, alebo do priečinka `VYDANIE` vedľa
+`KLUCE`. Jednorazová príprava na PC je GitHub CLI (`docs/kanal-pouzivatel.md`, *Vydanie jedným dvojklikom*).
+
+Skript stiahne balíky z behov CI **presne toho commitu**, podpíše ich zberačom, ktorý už na PC je, podpis ešte pred nahratím
+skontroluje proti súborom, ktoré sú naozaj vo vydaní, a potom ho k vydaniu pridá. Pri akejkoľvek chybe nenahrá nič. Medzi
+zeleným CI a dvojklikom sa nesmie nič posielať na `main`: nové vydanie nahradí staré a skript to povie. Na konci vypíše každé
+vydanie, ktoré ostalo **bez podpisu**, a z akého commitu je.
+
+### Cesta podpisu
+
+| kto | kedy overuje | čo urobí bez platného podpisu |
+|---|---|---|
+| CI | – (tajné kľúče nemá) | vydá balík nepodpísaný |
+| server zberača | po stiahnutí z GitHubu, pred zápisom na kartu | čaká, balík nesťahuje; riadok v denníku raz a pripomienka po 6 h |
+| zberač na PC | pri prevzatí zo servera a znova pred výmenou seba a Zapisovača (aj ručne vložený balík) | ostáva terajší program |
+| krabička | po popise, pred stiahnutím prvého súboru | verzia čaká, beží terajšia |
+
+Podpisy sú samostatné súbory vydaní: `aktualizacia-klic-aarch64.podpis`, `aktualizacia-zavadzanie-aarch64.podpis` (vydanie
+`aktualizacia-klic`) a `aktualizacia-zberac-windows.podpis` (vydanie `aktualizacia-zberac`). V priečinku balíka je podpis
+`popis.podpis` a krabička aj PC si ho od servera pýtajú ako súbor balíka.
+
+**Odmietnutie** (podpis nesedí, patrí inému balíku, balík je starší, súbor je zmenený) je **jeden riadok** v denníku. Server
+si zapamätá dvojicu čísel podpis + balík a nesťahuje ju znova; nový podpis alebo nové vydanie skúsi hneď. Krabička a PC sa na
+čakajúcu verziu spýtajú znova o 30 min, len na popis a podpis. Verzia, ktorá čaká, nie je medzi zlyhanými.
+
+### Obraz karty (H508)
+
+Vydanie `obraz-skusobny` má aj `popis-obrazu.podpis`; pridá ho ten istý dvojklik. Podpisuje sa výťah z `popis-obrazu.txt`:
+riadky `druh`, `verzia`, `commit`, `cas_commitu`, `subor` a `obraz` (veľkosť a SHA-256 zipu aj obrazu) v tomto poradí, každý
+`kľúč=hodnota` ukončený `0x0A`. Riadky `kanal`, `beh` a `overene` podpis nekryje, preto ten istý podpis platí aj pre stabilné
+vydanie – postup *Stabilný obraz* ho len skopíruje a bez neho sa nespustí. Kód: `sklenik/korene/src/podpis_obrazu.rs`.
+
+- **Zberač na PC** overí podpis pred sťahovaním zipu a uloží ho vedľa popisu (`popis.podpis`). Keď je podpis na tomto PC už
+  povinný, obraz bez neho neuloží. **Pokyn na stiahnutie preto patrí až po podpise.**
+- **Zapisovač** pred zápisom ukáže `Podpis vydavateľa: platný / chýba / neplatný`. Overuje obsah presne toho obrazu,
+  z ktorého zapisuje. Neplatný nezapíše, pri chýbajúcom len upozorní.
+- **Obraz upravený na PC** (pre používateľa, so S2, bez S2) je iný súbor a podpis nemá. Overí sa pôvodný obraz pri príprave.
+
+### Odkedy je podpis povinný
+
+Každé zariadenie vyžaduje podpis **natrvalo od chvíle, keď samo raz overilo platný podpis**. Dovtedy berie balíky ako
+predtým a do denníka píše `podpis aktualizácií (H505): čakám na prvý platný podpis …`, potom `… povinný`. Nikto sa tak
+neodreže od opráv, ani krabička s novou kartou pri staršom serveri. Značka (`podpis-stav-1.txt`, `podpis-stav-2.txt`) je
+v priečinku aktualizácie na karte krabičky a v `_aktualizacia` na serveri a PC; stačí jedna kópia a poškodená platí ako
+povinný podpis.
+
+### Staršia verzia a návrat
+
+V značke je aj najvyšší čas zostavenia prijatý z podpísaného balíka. Starší balík sa neprijme, hoci podpis má. **K staršiemu
+kódu sa preto vracia novým commitom**, nie starým balíkom. Nástroj nepodpíše balík s časom v budúcnosti.
+
+Návrat krabičky po zlyhaní sa nemení: štartér podpis ani čas neposudzuje, spustí poslednú potvrdenú verziu alebo KLÍČ
+z karty.
+
+### Postup prechodu
+
+1. Do repozitára pridať vzorku skutočného podpisu: `sklenik/korene/tests/vzory/podpis-vydavatela/popis.txt` a `popis.podpis`.
+   Vyrobí ju `start /wait "" orchidea-zberac.exe --podpis-vzorky "<KLUCE>" "<priečinok>"` (podpíše pevný text, ktorý nie je
+   balíkom). Poslúži aj `popis.txt` podpísaného balíka a jeho `.podpis` z vydania. Skúška `h505_skutocny_podpis_vydavatela`
+   vzorku overí kľúčmi v programe; kým vzorka nie je, skúška je vynechaná.
+2. Vydať prvú verziu s H505. K zariadeniam príde doterajšou cestou.
+3. Počkať, kým ju hlási PC, server aj krabičky.
+4. Dvojklik `PODPISAT-DOMACE.bat`: server podpis doplní k balíku, ktorý už má, a odvtedy ho vyžaduje.
+5. Vydať malú ďalšiu verziu a podpísať ju. Keď prejde cez server, PC a krabičky, podpis je povinný všade.
+
+Zmiešané verzie spolu fungujú: zariadenie, ktoré podpis vyžaduje, pošle `podpis=1` a server mu ponúkne len podpísaný balík;
+ostatné dostanú to, čo doteraz.
+
+**Nástroje** (skript ich volá sám): `--domace-podpis <KLUCE> <commit> <priečinok s balíkmi> <výstup>` podpíše všetky balíky
+v priečinku alebo žiadny; `--domace-over <priečinok>` posúdi stiahnuté súbory vydania ako server.

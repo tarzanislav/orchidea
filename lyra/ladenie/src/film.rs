@@ -34,6 +34,11 @@ const RYCHLO_DB_S: f64 = 80.0;
 const PO_VYBUCHU_DB_S: f64 = 12.0;
 /// Po výbuchu trojsekundová hlasitosť ešte dlho klame; platí najviac o toľko viac než za 0,4 s.
 const STICHLO_LU: f64 = 6.0;
+/// Zapnutie uprostred filmu: kým zisk prvý raz nedobehne cieľ, ani nadol nejde rýchlejšie ako takto.
+const NABEH_DB_S: f64 = 12.0;
+/// Vypnutie: na pokyn človeka a potichu samo (poistka tepla).
+const VYPNUTIE_DB_S: f64 = 20.0;
+const TICHE_VYPNUTIE_DB_S: f64 = 3.0;
 const STROP_DBTP: f64 = -1.0;
 /// Zosilnenie nad 100 % najviac o toľko.
 pub const NAJVIAC_ZOSILNIT_DB: f32 = 12.0;
@@ -92,6 +97,9 @@ pub struct UpravaFilmu {
     /// vyrovnanie bez zosilnenia; prežije posun aj zmenu stopy
     vyrovnanie_db: f64,
     zisk_db: f64,
+    /// zapnuté uprostred filmu, zisk ešte nedobehol cieľ
+    nabieha: bool,
+    vypnutie_db_s: f64,
     zosilnene: Vec<f32>,
     vystup: Vec<f32>,
 }
@@ -162,6 +170,8 @@ impl UpravaFilmu {
             retaz: None,
             vyrovnanie_db,
             zisk_db: vyrovnanie_db,
+            nabieha: false,
+            vypnutie_db_s: VYPNUTIE_DB_S,
             zosilnene: Vec::new(),
             vystup: Vec::new(),
         }
@@ -170,6 +180,37 @@ impl UpravaFilmu {
     /// Zisk na konci posledného bloku (dB).
     pub fn zisk_db(&self) -> f64 {
         self.zisk_db
+    }
+
+    /// Ide zvuk cez reťaz (aj keď sa po vypnutí zisk ešte len vracia na nulu)?
+    pub fn bezi(&self) -> bool {
+        self.retaz.is_some()
+    }
+
+    /// Najbližšie zapnutie je uprostred filmu: zisk nabehne plynule, aj keď práve hrá výbuch.
+    pub fn nabehni_plynule(&mut self) {
+        self.nabieha = true;
+    }
+
+    /// Ako rýchlo sa zisk po vypnutí vráti na nulu: `potichu`, keď vypnutie nikto nežiadal.
+    pub fn vypinaj_potichu(&mut self, potichu: bool) {
+        self.vypnutie_db_s = if potichu { TICHE_VYPNUTIE_DB_S } else { VYPNUTIE_DB_S };
+    }
+
+    /// Pokračuje od merania, ktoré doteraz len posudzovalo film ([`crate::vyrovnanie_filmu`]) – cieľ je známy hneď.
+    pub(crate) fn prevezmi(&mut self, rozlozenie: RozlozenieKanalov, fs: u32, merac: MeracHlasitosti) {
+        if self.retaz.is_none() {
+            let mut r = Retaz { merac, ..Retaz::nova(rozlozenie, fs) };
+            r.zmeraj(self.vyrovnanie_db);
+            self.retaz = Some(r);
+        }
+    }
+
+    /// O koľko je zvuk za reťazou neskôr (ns).
+    fn oneskorenie(&self) -> i64 {
+        self.retaz
+            .as_ref()
+            .map_or(0, |r| r.obmedzovac.oneskorenie() as i64 * 1_000_000_000 / i64::from(r.fs.max(1)))
     }
 }
 
@@ -206,13 +247,16 @@ impl UpravaZvuku for UpravaFilmu {
                     r.zmeraj(self.vyrovnanie_db);
                 }
             }
-            let (ciel, rychlost) = if vyrovnat {
-                r.smer.unwrap_or((self.vyrovnanie_db, POMALY_DB_S))
-            } else {
-                (0.0, 5.0 * POMALY_DB_S)
+            let (ciel, rychlost) = match r.smer {
+                _ if !vyrovnat => (0.0, self.vypnutie_db_s),
+                Some((ciel, rychlost)) if self.nabieha => (ciel, rychlost.min(NABEH_DB_S)),
+                smer => smer.unwrap_or((self.vyrovnanie_db, POMALY_DB_S)),
             };
             let krok = rychlost * n as f64 / f64::from(fs);
             self.vyrovnanie_db += (ciel - self.vyrovnanie_db).clamp(-krok, krok);
+            if self.nabieha && vyrovnat && r.smer.is_some() && self.vyrovnanie_db == ciel {
+                self.nabieha = false;
+            }
             let novy = self.vyrovnanie_db + f64::from(zosilnit);
             let (g0, g1) = (nasobok(self.zisk_db), nasobok(novy));
             self.zisk_db = novy;
@@ -241,6 +285,10 @@ impl UpravaZvuku for UpravaFilmu {
         if koniec {
             self.retaz = None;
         }
+    }
+
+    fn oneskorenie_ns(&self) -> i64 {
+        self.oneskorenie()
     }
 
     /// Po posune sa meria odznova, zisk ostáva.

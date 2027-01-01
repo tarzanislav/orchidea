@@ -485,7 +485,12 @@ pub fn priprav(
             .map_err(|e| format!("obraz sa nedá otvoriť ({:?})", e.kind()))?;
         let r = std::fs::File::open(&cesta)
             .map_err(|e| format!("obraz sa nedá otvoriť ({:?})", e.kind()))
-            .and_then(|mut f| over_obraz(&mut f));
+            .and_then(|mut f| over_obraz(&mut f))
+            // H508: nový obraz bude iný (bez podpisu), preto sa overí pôvodný; neplatný podpis = nič sa nepripraví
+            .and_then(|mut riadky| {
+                riadky.push(crate::podpis_obrazu::over_subor(zdroj, &cesta, &mut |_, _| {})?.riadok());
+                Ok(riadky)
+            });
         if docasny {
             let _ = std::fs::remove_file(&cesta);
         }

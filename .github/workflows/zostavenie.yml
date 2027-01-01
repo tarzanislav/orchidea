@@ -625,7 +625,7 @@ jobs:
         run: cargo test --locked --release -p sklenik-zberac -p sklenik-korene -p sklenik-merania -p orchidea-zberac-okno
       # H500: kľúče vydavateľa skutočným skriptom vlastníka (DPAPI, cesta s medzerou a diakritikou, pauza bez klávesnice);
       # druhé spustenie nič neprepíše. Heslo zálohy sa píše do konzoly – to skript v CI nevie, skúša ho cargo test
-      - name: H500 – KLUCE-VYTVORIT.bat, podpis kľúčmi z DPAPI (jednorazové skúšobné kľúče)
+      - name: H500, H505 – KLUCE-VYTVORIT.bat a PODPISAT-DOMACE.bat, kľúče z DPAPI (jednorazové skúšobné kľúče)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -654,13 +654,26 @@ jobs:
           }
           $v = Get-Content -Encoding utf8 (Join-Path $kluce 'VEREJNE-KLUCE.TXT')
           if (-not ($v -match '^p384=04[0-9a-f]{192}$') -or -not ($v -match '^slhdsa=[0-9a-f]{64}$')) { throw 'VEREJNE-KLUCE.TXT nemá oba verejné kľúče' }
-          # podpis balíka kľúčmi z chráneného súboru
-          $balik = Join-Path $rpi 'balik'
-          New-Item -ItemType Directory -Force $balik | Out-Null
-          Copy-Item aktualizacia/zberac-windows-x86_64/popis.txt $balik
-          $r = Start-Process target/release/orchidea-zberac.exe -ArgumentList '--podpis-balika', "`"$balik`"", "`"$kluce`"" -Wait -PassThru
-          if ($r.ExitCode -ne 0 -or -not (Select-String -Quiet 'alg=ecdsa-p384-sha384\+slh-dsa-sha2-128s' (Join-Path $balik 'popis.podpis'))) { throw 'podpis balíka kľúčmi z DPAPI zlyhal' }
-          "### H500: KLUCE-VYTVORIT.bat a podpis kľúčmi z DPAPI vo Windows – v poriadku" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          # H505: PODPISAT-DOMACE.bat s náhradou programu gh (bez siete) – skript prejde kontroly, stiahne balíky a program
+          # nimi podpíše kľúčmi z chráneného súboru. Jednorazové kľúče nie sú vlastníkove, preto ich program so zabudovaným
+          # verejným kľúčom musí odmietnuť a k vydaniu sa nesmie nahrať nič
+          $gh = Join-Path $rpi 'gh'
+          New-Item -ItemType Directory -Force $gh, "$gh/behy/aktualizacia-zberac-windows", "$gh/vydania/aktualizacia-zberac" | Out-Null
+          rustc nastroje/windows/gh_nahrada.rs -o "$gh/gh.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'náhrada gh sa nepreložila' }
+          Copy-Item -Recurse aktualizacia/zberac-windows-x86_64 "$gh/behy/aktualizacia-zberac-windows"
+          [IO.File]::WriteAllText("$gh/commit.txt", $env:GITHUB_SHA)
+          [IO.File]::WriteAllText("$gh/vydania/aktualizacia-zberac/aktualizacia-zberac-windows.tar.gz", 'x')
+          [IO.File]::WriteAllText((Join-Path $kluce 'VYDANIE.TXT'), "commit=$($env:GITHUB_SHA)`r`n")
+          Copy-Item nastroje/windows/PODPISAT-DOMACE.bat $kluce
+          $env:GH_NAHRADA = $gh
+          $env:PATH = "$gh;$env:PATH"
+          $r = Start-Process cmd -ArgumentList "/c PODPISAT-DOMACE.bat < nul > ..\podpis-doma.txt 2>&1" -WorkingDirectory $kluce -Wait -PassThru -NoNewWindow
+          $t = [IO.File]::ReadAllText((Join-Path $rpi 'podpis-doma.txt'))
+          Write-Host $t
+          if ($r.ExitCode -eq 0 -or -not $t.Contains('iný tajný kľúč')) { throw 'PODPISAT-DOMACE.bat: podpis cudzím kľúčom sa neodmietol' }
+          if (@(Get-ChildItem -Recurse -Filter '*.podpis' $rpi).Count -ne 0) { throw 'PODPISAT-DOMACE.bat: po chybe ostal podpis' }
+          "### H500, H505: KLUCE-VYTVORIT.bat a PODPISAT-DOMACE.bat vo Windows – v poriadku" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
       - name: Okno zberača – prvé spustenie, 6 kariet (grafy, server zberača), tmavý a svetlý vzhľad, krížik, spotreba limitu (vymyslené údaje)
         shell: bash
         run: |

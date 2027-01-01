@@ -1083,13 +1083,9 @@ mod beh {
         let r = model.rodina().ok_or("model bez rodiny")?;
         let mut ziadaj = |s: sklenik_korene::zber::Sprava| crate::zber::poziadaj(s);
         let zaklad = crate::zber::identita_spravy();
-        let (b, _) = match balik::stiahni_popis(&mut ziadaj, &zaklad, DRUH, crate::aktualizacia::arch(), v) {
-            Ok(x) => x,
-            // zberač balík nemá (vydanie bez neho, server ho nesťahuje) alebo ponúka inú verziu – ticho, do novej
-            Err(e) if e.contains("balík už nie je") || e.contains("ponúkaná je už") => {
-                return Ok(Some(String::new()));
-            }
-            Err(e) => return Err(format!("popis balíka {DRUH}: {e}")),
+        // zberač balík nemá, ponúka inú verziu alebo balík čaká na podpis (H505) – ticho, skúsi sa neskôr
+        let Some(b) = crate::aktualizacia::podpis::popis_zavadzania(DRUH, v)? else {
+            return Ok(Some(String::new()));
         };
         if !je_pre_model(&b, r) {
             return Ok(Some(format!("balík {v} nemá jadro alebo popis hardvéru (DTB) pre tento model")));

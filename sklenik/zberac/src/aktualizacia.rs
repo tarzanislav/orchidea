@@ -15,8 +15,15 @@
 //!
 //! Zberač pošle len súbory uvedené v popise a len vtedy, keď sedí veľkosť aj odtlačok (overí sa raz pre každú
 //! zmenu súboru). Pokazený alebo neúplne skopírovaný balík sa neponúkne.
+//!
+//! **H505:** kto v správe povie `podpis=1` (krabička a zberač na PC od H505), tomu server ponúkne len balík s platným
+//! podpisom vydavateľa ([`Ponuky::podpisany`]). Staršie programy podpis nepoznajú a dostanú balík ako doteraz – tak sa
+//! k nim dostane prvá verzia, ktorá ho už overuje. Zberač na PC vymení seba aj Zapisovač len za podpísaný balík
+//! ([`Ponuky::na_vymenu`]), aj keď ho do priečinka dal človek ručne – odkedy prvý podpis sám overil ([`crate::podpis`]).
 
+use orchidea_kryptografia::dvojpodpis::VerejneKluce;
 use sklenik_korene::aktualizacia::{self, Balik, KUS_B, POPIS};
+use sklenik_korene::podpis_balika::{self, Stav};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -36,10 +43,20 @@ const CERSTVY: std::time::Duration = std::time::Duration::from_secs(10);
 /// Cesta súboru → (čas zmeny, veľkosť, odtlačok obsahu).
 type Odtlacky = HashMap<PathBuf, (SystemTime, u64, [u8; 32])>;
 
+/// Odtlačok popisu s podpisom → výsledok overenia.
+type Podpisy = Vec<([u8; 32], Result<(), String>)>;
+
+/// Balík na výmenu zberača, jeho priečinok a dôvod, prečo podpis neplatí (`None` = platí; [`Ponuky::na_vymenu`]).
+type NaVymenu = (Balik, PathBuf, Option<String>);
+
 /// Balíky v priečinku `_aktualizacia`.
 #[derive(Debug)]
 pub struct Ponuky {
     koren: PathBuf,
+    /// **H505:** kľúče vydavateľa – v programe vždy `kanal::VEREJNY_KLUC`, v skúškach skúšobný pár.
+    kluce: VerejneKluce<'static>,
+    /// **H505:** posledné overené podpisy: odtlačok popisu a podpisu → výsledok (overuje sa raz, nie pri každej otázke).
+    podpisy: Mutex<Podpisy>,
     /// Prepočítané odtlačky súborov: cesta → (čas zmeny, veľkosť, odtlačok obsahu). Pamätá sa odtlačok, nie
     /// výsledok porovnania – nový popis sa tak porovná s tým istým súborom správne (chyba E 28. 11.: kontrola
     /// medzi zápisom nového programu a nového popisu si zapamätala „nesedí“ a nový popis už nič nezmenil).
@@ -108,8 +125,20 @@ fn platny_kus(t: &str) -> bool {
 
 impl Ponuky {
     pub fn novy(merania: &Path) -> Ponuky {
+        Ponuky::s_klucmi(merania, *sklenik_korene::kanal::VEREJNY_KLUC)
+    }
+
+    /// Ponuky overované skúšobným párom kľúčov (len skúšky).
+    #[cfg(test)]
+    pub fn skusobne(merania: &Path) -> Ponuky {
+        Ponuky::s_klucmi(merania, orchidea_kryptografia::dvojpodpis::SKUSOBNE_KLUCE)
+    }
+
+    fn s_klucmi(merania: &Path, kluce: VerejneKluce<'static>) -> Ponuky {
         Ponuky {
             koren: merania.join(PRIECINOK),
+            kluce,
+            podpisy: Mutex::new(Vec::new()),
             overene: Mutex::new(HashMap::new()),
             ponuknute: Mutex::new(HashSet::new()),
             bez_miesta: Mutex::new(HashMap::new()),
@@ -169,13 +198,29 @@ impl Ponuky {
         odt == s.odtlacok
     }
 
-    /// Balík `druh`-`arch`: `Ok(None)` – žiadny nie je; chyba – popis alebo súbory nesedia (neponúka sa).
+    /// Balík `druh`-`arch`: `Ok(None)` – žiadny nie je; chyba – popis alebo súbory nesedia (neponúka sa). Podpis sa tu
+    /// **neoveruje** – na to je [`Ponuky::podpisany`].
     pub fn balik(&self, druh: &str, arch: &str) -> Result<Option<(Balik, PathBuf)>, String> {
+        self.precitaj(druh, arch, false)
+    }
+
+    /// **H505:** ako [`Ponuky::balik`], ale popis musí mať platný podpis vydavateľa (`popis.podpis` vedľa neho).
+    pub fn podpisany(&self, druh: &str, arch: &str) -> Result<Option<(Balik, PathBuf)>, String> {
+        self.precitaj(druh, arch, true)
+    }
+
+    fn precitaj(&self, druh: &str, arch: &str, podpisany: bool) -> Result<Option<(Balik, PathBuf)>, String> {
         let Some(d) = self.priecinok(druh, arch) else { return Ok(None) };
-        let Ok(text) = std::fs::read_to_string(d.join(POPIS)) else { return Ok(None) };
-        let b = Balik::z_textu(&text).map_err(|e| format!("{druh}-{arch}\\{POPIS}: {e}"))?;
+        let Ok(popis) = std::fs::read(d.join(POPIS)) else { return Ok(None) };
+        let kde = format!("{druh}-{arch}\\{POPIS}");
+        if podpisany {
+            self.over_podpis(&d, &popis, druh, arch).map_err(|e| format!("{kde}: {e}"))?;
+        }
+        // ďalej sa pracuje s presne tými bajtmi, ktoré prešli overením podpisu
+        let text = String::from_utf8(popis).map_err(|_| format!("{kde}: nie je text"))?;
+        let b = Balik::z_textu(&text).map_err(|e| format!("{kde}: {e}"))?;
         if b.druh != druh || b.arch != arch {
-            return Err(format!("{druh}-{arch}\\{POPIS}: balík je pre {}-{}", b.druh, b.arch));
+            return Err(format!("{kde}: balík je pre {}-{}", b.druh, b.arch));
         }
         for s in &b.subory {
             if !self.over(&Self::cesta_suboru(&d, &s.cesta), s) {
@@ -185,11 +230,63 @@ impl Ponuky {
         Ok(Some((b, d)))
     }
 
-    /// Ponuka pre krabičku: verzia balíka, ak je novší ako to, čo krabička práve spúšťa.
-    pub fn ponuka(&self, druh: &str, arch: &str, verzia: &str, cas: u64) -> Option<Balik> {
-        match self.balik(druh, arch) {
+    /// Podpis popisu v priečinku balíka `d`; výsledok sa pamätá, kým sa popis alebo podpis nezmení.
+    fn over_podpis(&self, d: &Path, popis: &[u8], druh: &str, arch: &str) -> Result<(), String> {
+        let podpis = std::fs::read(d.join(podpis_balika::SUBOR))
+            .map_err(|_| podpis_balika::CHYBA_BEZ_PODPISU.to_string())?;
+        let mut oba = aktualizacia::odtlacok(popis).to_vec();
+        oba.extend(aktualizacia::odtlacok(&podpis));
+        oba.extend(format!("{druh}-{arch}").bytes());
+        let o = aktualizacia::odtlacok(&oba);
+        if let Ok(p) = self.podpisy.lock()
+            && let Some((_, r)) = p.iter().find(|(x, _)| *x == o)
+        {
+            return r.clone();
+        }
+        let r = podpis_balika::over_popis(popis, &podpis, &self.kluce, druh, arch).map(|_| ());
+        if let Ok(mut p) = self.podpisy.lock() {
+            if p.len() >= 8 {
+                drop(p.remove(0));
+            }
+            p.push((o, r.clone()));
+        }
+        r
+    }
+
+    /// Ponuka pre krabičku: verzia balíka, ak je novší ako to, čo krabička práve spúšťa. `len_podpisany` – kto sa pýta,
+    /// podpis vyžaduje (`podpis=1`, H505).
+    pub fn ponuka(
+        &self,
+        druh: &str,
+        arch: &str,
+        verzia: &str,
+        cas: u64,
+        len_podpisany: bool,
+    ) -> Option<Balik> {
+        match self.precitaj(druh, arch, len_podpisany) {
             Ok(Some((b, _))) if b.novsi_ako(verzia, cas) => Some(b),
             _ => None,
+        }
+    }
+
+    /// **H505:** balík zberača pre tento systém, ktorým sa smie vymeniť zberač `verzia` z času `cas`: novší, podpísaný
+    /// a nie starší ako už prijatý. Kým toto PC podpis ešte nevyžaduje, aj nepodpísaný – s dôvodom (tretia hodnota).
+    /// `Ok(None)` – nič novšie; chyba – novší balík v priečinku je, ale neprijme sa.
+    fn na_vymenu(&self, arch: &str, verzia: &str, cas: u64) -> Result<Option<NaVymenu>, String> {
+        let b = match self.balik("zberac", arch)? {
+            Some(b) if b.0.novsi_ako(verzia, cas) => b,
+            _ => return Ok(None),
+        };
+        let stav = Stav::citaj(&self.koren);
+        match self.podpisany("zberac", arch) {
+            Ok(None) => Ok(None),
+            Ok(Some((b, d))) => {
+                podpis_balika::over_vek(&b, cas, stav.najvyssi("zberac", arch))?;
+                crate::podpis::prijmi(&self.koren, &b);
+                Ok(Some((b, d, None)))
+            }
+            Err(e) if stav.povinny => Err(e),
+            Err(e) => Ok(Some((b.0, b.1, Some(e)))),
         }
     }
 
@@ -298,7 +395,15 @@ impl Ponuky {
         if b.verzia != verzia {
             return Err(format!("ponúkaná je už verzia {}", b.verzia));
         }
-        let s = b.subor(cesta).ok_or_else(|| format!("súbor {cesta} nie je v balíku"))?;
+        let neni = || format!("súbor {cesta} {}", aktualizacia::NIE_JE_V_BALIKU);
+        // H505: podpis nie je v popise, ale patrí k nemu – pošle sa celý (má 11 kB)
+        if cesta == podpis_balika::SUBOR {
+            return std::fs::read(d.join(cesta))
+                .ok()
+                .filter(|p| od == 0 && p.len() <= KUS_B)
+                .ok_or_else(neni);
+        }
+        let s = b.subor(cesta).ok_or_else(neni)?;
         if od > s.velkost {
             return Err("začiatok za koncom súboru".into());
         }
@@ -327,20 +432,26 @@ pub fn vlastna_arch() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// Tento zberač pre [`crate::synchronizacia::prevezmi_zberac`] (`vlastna` = procesor a verzia).
+pub fn tento_zberac(vlastna: &(String, String)) -> crate::synchronizacia::Zberac<'_> {
+    crate::synchronizacia::Zberac {
+        arch: &vlastna.0,
+        verzia: &vlastna.1,
+        cas: vlastny_cas(),
+        kluce: sklenik_korene::kanal::VEREJNY_KLUC,
+    }
+}
+
 /// F3: ak je v `_aktualizacia\zberac-<systém>-<procesor>` novší zberač, vymení tento program a spustí nový
 /// (s rovnakými argumentmi). Vráti popis, čo sa stalo (`None` – nič nové). Pri úspechu sa proces ukončí.
 /// **Vo Windows len ohlási, že nová verzia je pripravená** (R269) – nainštaluje ju [`nainstaluj`] (R272).
 pub fn vymen_sa(ponuky: &Ponuky, hlas: &dyn Fn(&str)) -> Option<String> {
-    let arch = vlastna_arch();
-    let b = match ponuky.balik("zberac", &arch) {
-        Ok(Some((b, d))) => (b, d),
+    // H505: len balík s podpisom vydavateľa, aj keď ho do priečinka dal človek ručne
+    let (b, d, bez_podpisu) = match ponuky.na_vymenu(&vlastna_arch(), &vlastna_verzia(), vlastny_cas()) {
+        Ok(Some(x)) => x,
         Ok(None) => return None,
-        Err(e) => return Some(format!("aktualizácia zberača: {e}")),
+        Err(e) => return Some(format!("aktualizácia zberača: {e} – ostáva terajšia verzia")),
     };
-    let (b, d) = b;
-    if !b.novsi_ako(&vlastna_verzia(), vlastny_cas()) {
-        return None;
-    }
     // ochrana pred slučkou: nový program po spustení hlási inú verziu, než je v popise
     let znacka = d.join(".nainstalovane");
     if std::fs::read_to_string(&znacka).is_ok_and(|t| t.trim() == b.verzia) {
@@ -361,8 +472,9 @@ pub fn vymen_sa(ponuky: &Ponuky, hlas: &dyn Fn(&str)) -> Option<String> {
     if cfg!(windows) {
         return Some(format!(
             "aktualizácia zberača: nová verzia {} je pripravená – nainštaluje sa sama, keď nebudete pracovať s \
-             počítačom (najneskôr o 6 h), hneď po kliknutí v okne alebo pri ďalšom spustení zberača",
-            b.verzia
+             počítačom (najneskôr o 6 h), hneď po kliknutí v okne alebo pri ďalšom spustení zberača{}",
+            b.verzia,
+            bez_podpisu.map(|e| format!(" · {e} (H505, zatiaľ nie je povinný)")).unwrap_or_default()
         ));
     }
     let exe = std::env::current_exe().ok()?;
@@ -408,19 +520,23 @@ pub fn obnov_pomocne(ponuky: &Ponuky) -> Vec<String> {
     };
     let vlastne =
         std::env::current_exe().ok().and_then(|e| e.file_name().map(|n| n.to_string_lossy().to_string()));
-    obnov_pomocne_v(ponuky, &vlastna_arch(), &priecinok, vlastne.as_deref().unwrap_or(""))
+    let mut zmeny: Vec<String> = crate::podpis::veta_raz(&ponuky.koren).into_iter().collect();
+    zmeny.extend(obnov_pomocne_v(ponuky, &vlastna_arch(), &priecinok, vlastne.as_deref().unwrap_or("")));
+    zmeny
 }
 
 /// Jadro [`obnov_pomocne`]: súbory balíka `zberac-<arch>` v koreni balíka (okrem zberača `vlastne`) skopíruje do
 /// `ciel`, ak tam chýbajú alebo sa líšia od popisu. Bežiaci program sa len premenuje (Windows to dovolí).
 pub fn obnov_pomocne_v(ponuky: &Ponuky, arch: &str, ciel: &Path, vlastne: &str) -> Vec<String> {
-    let Ok(Some((b, d))) = ponuky.balik("zberac", arch) else { return Vec::new() };
+    let mut zmeny = Vec::new();
+    // H505: len z podpísaného balíka, keď je už podpis povinný (dôvod odmietnutia píše vymen_sa)
+    let stav = Stav::citaj(&ponuky.koren);
+    let Ok(Some((b, d))) = ponuky.precitaj("zberac", arch, stav.povinny) else { return zmeny };
     // balík starší ako bežiaci zberač pomocné programy nevracia späť (28. 11. 2026: zberač 95141f8 spustený ručne,
     // v _aktualizacia ostal balík 751d76f → sadic.exe sa vrátil na 751d76f)
-    if b.cas < vlastny_cas() {
-        return Vec::new();
+    if b.cas < vlastny_cas().max(stav.najvyssi("zberac", arch)) {
+        return zmeny;
     }
-    let mut zmeny = Vec::new();
     for s in &b.subory {
         let zberac = s.cesta.starts_with("orchidea-zberac");
         if s.cesta.contains('/') || zberac || s.cesta.eq_ignore_ascii_case(vlastne) {
@@ -434,7 +550,12 @@ pub fn obnov_pomocne_v(ponuky: &Ponuky, arch: &str, ciel: &Path, vlastne: &str) 
         }
         let r = (|| -> std::io::Result<()> {
             let novy = cesta.with_extension("novy");
-            std::fs::copy(Ponuky::cesta_suboru(&d, &s.cesta), &novy)?;
+            // zapíšu sa presne tie bajty, ktoré sedia s podpísaným popisom
+            let data = std::fs::read(Ponuky::cesta_suboru(&d, &s.cesta))?;
+            if aktualizacia::odtlacok(&data) != s.odtlacok {
+                return Err(std::io::Error::other("súbor nesedí s popisom"));
+            }
+            std::fs::write(&novy, data)?;
             if cesta.exists() {
                 let stary = cesta.with_extension("stary");
                 let _ = std::fs::remove_file(&stary);
@@ -458,6 +579,64 @@ mod skusky {
         let zaklad = if cfg!(target_family = "wasm") { PathBuf::from(".") } else { std::env::temp_dir() };
         let n = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         zaklad.join(format!("orchidea-{meno}-{n}"))
+    }
+
+    /// H505: PC si vymení seba aj Zapisovač len za podpísaný, novší a nie starší balík – aj keď ho do priečinka vložil
+    /// človek ručne. Pred prvým platným podpisom ako doteraz, s dôvodom.
+    #[test]
+    fn h505_vymena_len_za_podpisany_balik() {
+        let m = docasny("h505-pc");
+        let ciel = m.join("program");
+        std::fs::create_dir_all(&ciel).unwrap();
+        let p = Ponuky::skusobne(&m);
+        let w = "windows-x86_64";
+        let d = p.priecinok("zberac", w).unwrap();
+        let sadic = || std::fs::read_to_string(ciel.join("sadic.exe")).unwrap_or_default();
+        let vloz = |verzia: &str, cas: u64, podpisat: bool| {
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("orchidea-zberac.exe"), verzia).unwrap();
+            std::fs::write(d.join("sadic.exe"), format!("SADIC {verzia}")).unwrap();
+            aktualizacia::zbal_priecinok(&d, "zberac", w, verzia, cas).unwrap();
+            if podpisat {
+                crate::podpis::skusobny(&d);
+            }
+        };
+        let vymena = || p.na_vymenu(w, "0000000", 1000);
+        let pomocne = || obnov_pomocne_v(&p, w, &ciel, "orchidea-zberac.exe").len();
+        // pred zapnutím: nepodpísaný balík ako doteraz, dôvod ide do denníka
+        vloz("aaa1111", 2000, false);
+        assert!(vymena().unwrap().unwrap().2.unwrap().contains(podpis_balika::CHYBA_BEZ_PODPISU));
+        assert_eq!((pomocne(), sadic().as_str()), (1, "SADIC aaa1111"));
+        // prvý platný podpis
+        vloz("bbb2222", 3000, true);
+        assert_eq!(vymena().unwrap().unwrap().2, None);
+        assert!(Stav::citaj(&m.join(PRIECINOK)).povinny);
+        assert_eq!((pomocne(), sadic().as_str()), (1, "SADIC bbb2222"));
+        // ručne vložený nepodpísaný, podpis iného balíka, starší podpísaný: nič sa nevymení
+        vloz("ccc3333", 4000, false);
+        assert!(vymena().unwrap_err().contains(podpis_balika::CHYBA_BEZ_PODPISU));
+        assert_eq!(pomocne(), 0);
+        let cudzi = {
+            vloz("ddd4444", 5000, true);
+            std::fs::read(d.join(podpis_balika::SUBOR)).unwrap()
+        };
+        vloz("ccc3333", 4000, false);
+        std::fs::write(d.join(podpis_balika::SUBOR), cudzi).unwrap();
+        assert!(vymena().unwrap_err().contains("neplatí"));
+        assert_eq!(pomocne(), 0);
+        vloz("eee5555", 2500, true);
+        assert!(vymena().unwrap_err().contains("staršia ako už prijatá"));
+        assert_eq!(pomocne(), 0);
+        // podpísaný, no súbor sa po podpise zmenil
+        vloz("fff6666", 6000, true);
+        std::fs::write(d.join("sadic.exe"), "SADIC fff6667").unwrap();
+        assert!(vymena().is_err());
+        assert_eq!((pomocne(), sadic().as_str()), (0, "SADIC bbb2222"));
+        // rovnaká alebo staršia verzia ako bežiaca nie je dôvod na riadok, ani keď podpis nemá
+        vloz("0000000", 1000, false);
+        assert_eq!(vymena(), Ok(None));
+        let _ = std::fs::remove_dir_all(&m);
     }
 
     /// R265: Zapisovač z balíka zberača sa skopíruje vedľa zberača; rovnaký sa znova nekopíruje, zmenený áno.
@@ -557,10 +736,10 @@ mod skusky {
         aktualizacia::zbal_priecinok(&d, "klic", "aarch64", "abc1234", 100).unwrap();
         let (b, _) = p.balik("klic", "aarch64").unwrap().unwrap();
         assert_eq!(b.verzia, "abc1234");
-        assert!(p.ponuka("klic", "aarch64", "0000000", 50).is_some());
-        assert!(p.ponuka("klic", "aarch64", "abc1234", 50).is_none(), "tá istá verzia");
-        assert!(p.ponuka("klic", "aarch64", "0000000", 200).is_none(), "krabička má novšiu");
-        assert!(p.ponuka("klic", "armv7", "0000000", 0).is_none(), "iný procesor");
+        assert!(p.ponuka("klic", "aarch64", "0000000", 50, false).is_some());
+        assert!(p.ponuka("klic", "aarch64", "abc1234", 50, false).is_none(), "tá istá verzia");
+        assert!(p.ponuka("klic", "aarch64", "0000000", 200, false).is_none(), "krabička má novšiu");
+        assert!(p.ponuka("klic", "armv7", "0000000", 0, false).is_none(), "iný procesor");
         // kusy: prvý celý, druhý zvyšok; za koncom chyba; iná verzia chyba
         assert_eq!(p.kus("klic", "aarch64", "abc1234", "init", 0, KUS_B * 4).unwrap().len(), KUS_B);
         assert_eq!(p.kus("klic", "aarch64", "abc1234", "init", KUS_B as u64, KUS_B).unwrap().len(), 10);
@@ -572,7 +751,7 @@ mod skusky {
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(d.join("usr").join("bin").join("hevc_meranie"), b"HEVX").unwrap();
         assert!(p.balik("klic", "aarch64").is_err());
-        assert!(p.ponuka("klic", "aarch64", "0000000", 50).is_none());
+        assert!(p.ponuka("klic", "aarch64", "0000000", 50, false).is_none());
         assert!(p.priecinok("..", "x").is_none() && p.priecinok("klic", "a/b").is_none());
         let _ = std::fs::remove_dir_all(&m);
     }
@@ -610,6 +789,9 @@ const TICHO_PRED_VYMENOU: u64 = 30;
 /// Príkazový súbor výmeny vedľa zberača.
 pub const SKRIPT_VYMENY: &str = "orchidea-zberac-vymena.cmd";
 
+/// Overený nový program vedľa zberača, z ktorého ho [`SKRIPT_VYMENY`] skopíruje (a potom zmaže).
+const NOVY_ZBERAC: &str = "orchidea-zberac.novy";
+
 fn teraz_s() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |t| t.as_secs())
 }
@@ -637,12 +819,9 @@ fn bezpecna(synchronizacia: bool, posledna_sprava: u64, teraz: u64) -> bool {
     !synchronizacia && teraz.saturating_sub(posledna_sprava) >= TICHO_PRED_VYMENOU
 }
 
-/// Novší overený zberač pripravený na inštaláciu: (balík, nový program).
+/// Novší overený a podpísaný zberač pripravený na inštaláciu: (balík, nový program).
 fn pripraveny(ponuky: &Ponuky) -> Option<(Balik, PathBuf)> {
-    let (b, d) = ponuky.balik("zberac", &vlastna_arch()).ok()??;
-    if !b.novsi_ako(&vlastna_verzia(), vlastny_cas()) {
-        return None;
-    }
+    let (b, d, _) = ponuky.na_vymenu(&vlastna_arch(), &vlastna_verzia(), vlastny_cas()).ok()??;
     // ochrana pred slučkou (rovnaká ako vo vymen_sa): táto verzia už bola nainštalovaná, a predsa beží iná
     if std::fs::read_to_string(d.join(".nainstalovane")).is_ok_and(|t| t.trim() == b.verzia) {
         return None;
@@ -911,7 +1090,9 @@ pub fn skript_vymeny(pid: u32, exe_meno: &str, novy: &Path, argumenty: &[String]
          goto cakaj\r\n\
          :vymen\r\n\
          copy /y \"{exe_meno}\" \"{stary}\" >nul\r\n\
-         copy /y \"{novy}\" \"{exe_meno}\" >nul || copy /y \"{stary}\" \"{exe_meno}\" >nul\r\n\
+         copy /y \"{novy}\" \"{exe_meno}\" >nul\r\n\
+         if errorlevel 1 copy /y \"{stary}\" \"{exe_meno}\" >nul\r\n\
+         del /q \"{novy}\" >nul 2>nul\r\n\
          start \"\" \"{exe_meno}\"{args}\r\n\
          (goto) 2>nul & del \"%~f0\"\r\n"
     )
@@ -946,7 +1127,10 @@ pub fn nainstaluj(ponuky: &Ponuky, hlas: &dyn Fn(&str), automaticky: Option<&str
     };
     let argumenty = argumenty_noveho(std::env::args().skip(1), okno);
     let skript = priecinok.join(SKRIPT_VYMENY);
-    std::fs::write(&skript, skript_vymeny(std::process::id(), &meno, &novy, &argumenty))
+    // H505: skript kopíruje presne tie bajty, ktoré sa práve overili, nie súbor z priečinka balíka
+    let overeny = priecinok.join(NOVY_ZBERAC);
+    std::fs::write(&overeny, &d).map_err(|e| format!("nový program sa nedá zapísať: {e}"))?;
+    std::fs::write(&skript, skript_vymeny(std::process::id(), &meno, &overeny, &argumenty))
         .map_err(|e| format!("príkazový súbor výmeny sa nedá zapísať: {e}"))?;
     if let Some(dd) = novy.parent() {
         let _ = std::fs::write(dd.join(".nainstalovane"), format!("{}\n", b.verzia));
@@ -1003,8 +1187,12 @@ mod r272 {
         assert!(t.contains("tasklist /FI \"PID eq 4242\" /NH | find \" 4242 \""));
         assert!(t.contains("copy /y \"orchidea-zberac.exe\" \"orchidea-zberac.stary\""));
         assert!(t.contains(
-            r#"copy /y "D:\M\_aktualizacia\zberac-windows-x86_64\orchidea-zberac.exe" "orchidea-zberac.exe" >nul || copy /y "orchidea-zberac.stary" "orchidea-zberac.exe""#
+            r#"copy /y "D:\M\_aktualizacia\zberac-windows-x86_64\orchidea-zberac.exe" "orchidea-zberac.exe" >nul"#
         ));
+        assert!(t.contains(
+            "\r\nif errorlevel 1 copy /y \"orchidea-zberac.stary\" \"orchidea-zberac.exe\" >nul\r\n"
+        ));
+        assert!(!t.contains("||\u{20}copy"), "vetva || závisí od verzie cmd");
         assert!(t.contains("start \"\" \"orchidea-zberac.exe\" \"--priecinok\" \"D:\\M\"\r\n"));
         assert!(!t.contains("timeout"), "timeout bez konzoly nefunguje");
         assert!(t.lines().all(|r| !r.is_empty()));
