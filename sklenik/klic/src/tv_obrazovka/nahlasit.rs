@@ -233,3 +233,20 @@ pub(super) fn relacia_problemu(
         }
     }
 }
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use orchidea_tv::Kluc;
+
+    /// H509 (vlastník 1. 1. 2027 na 02): v kroku Text ovládač krabičky (IR) nepotvrdil ani nepísal, ovládač TV áno.
+    #[test]
+    fn h509_ovladac_krabicky_v_texte() {
+        let mut z = crate::s3::VstupZnakov::default();
+        let mut k = |kod: u16| kluce_vstupu(&Vstup::Klaves(kod, 0), true, Some(&mut z));
+        assert_eq!(k(0x160), vec![Kluc::Ok], "KEY_OK");
+        assert_eq!(k(158), vec![Kluc::Spat], "KEY_BACK");
+        assert_eq!(k(0x202), vec![Kluc::Cislica(2)], "KEY_NUMERIC_2");
+        assert_eq!(k(108), vec![Kluc::Dole], "KEY_DOWN");
+    }
+}
