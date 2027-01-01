@@ -1,0 +1,12 @@
+name: Skúška skriptu na obrázky
+on: push
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./skuska.ps1
+        shell: pwsh
