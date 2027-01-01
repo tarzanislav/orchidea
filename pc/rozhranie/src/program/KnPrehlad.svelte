@@ -24,7 +24,7 @@
   const nic = $derived(!!u && !u.pokracovat.length && !u.dalsie.length && !u.filmy.length && !u.serialy.length)
 </script>
 
-{#snippet obraz(kde: 'pokracovat' | 'dalsie', i: number)}{@const t = u![kde][i]!}{@const o = obrazky.siroky[t.kluc] ?? obrazky.plagat[titulKn(t).kluc]}{#if o}<img src={o} alt="" />{:else}<i class="bez" style:--h={odtien(t.nazov)}></i>{/if}{/snippet}
+{#snippet obraz(kde: 'pokracovat' | 'dalsie', i: number)}{@const t = u![kde][i]!}{@const o = obrazky.daj('siroky', t.kluc) ?? obrazky.daj('plagat', titulKn(t).kluc)}{#if o}<img src={o} alt="" />{:else}<i class="bez" style:--h={odtien(t.nazov)}></i>{/if}{/snippet}
 
 <KnStranka s={prehlad}>{#snippet children(strana, otvor)}
   {#snippet titul(id: string, i: number)}{@const t = u![id as keyof typeof RADY][i]!}<KnKarta {t} sirka={168} prelet={strana.prelet === t.kluc} otvor={() => otvor(t)} />{/snippet}

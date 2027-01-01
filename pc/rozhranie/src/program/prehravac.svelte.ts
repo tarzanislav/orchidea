@@ -56,8 +56,25 @@ export function prehravacProgramu() {
     return z.filter((x): x is [string, string] => !!x[1])
   })
 
+  const vypni = (): ModelPrehravaca['volby'][number] => ({ id: 'vypnut', nazov: vypnut?.zostava_min ? `Vypnúť prehrávanie, o ${trvanie(vypnut.zostava_min)}` : 'Vypnúť prehrávanie', vybrane: !vypnut ? '' : vypnut.po_dieli ? 'diel' : vypnutie, moznosti: [{ id: '', text: 'Nevypínať' }, ...(diel && hra.druh === 'video' ? [{ id: 'diel', text: 'Po tomto diele' }] : []), ...CASY.map(([id, text]) => ({ id, text }))],
+    zmen: (x) => { vypnutie = x; hra.posli('vypnut_o', x === 'diel' ? { po_dieli: true } : { min: x ? +x : null }) } })
+  const spat = (): ModelPrehravaca['spat'] => hra.druha && { nazov: hra.druha.nazov, ikona: hra.druha.co.druh === 'stanica' || hra.druha.co.druh === 'relacia' ? 'ziva' : 'film', urob: hra.prehod }
+  /** Hudba a rádio: to isté ovládanie, bez obrazu a stôp. */
+  const hudba = (s: StavPrehravaca): ModelPrehravaca => {
+    const radio = s.co?.druh === 'radio', nazov = s.nazov || hra.nazov
+    return {
+      nadpis: nazov, pod: s.podnazov ?? '', bezi: hra.bezi, prepni: hra.prepni, stav: s.stav === 'nacitava' ? 'nacitava' : s.stav === 'chyba' ? 'chyba' : 'hra', caka: radio ? (s.pokus > 1 ? `Spojenie vypadlo, skúšam to znova (${s.pokus}. pokus) …` : 'Pripájam sa na rádio …') : 'Pripravujem skladbu …',
+      chyba: chyba && { nadpis: radio ? `${nazov} nehrá` : 'Skladba sa nedá prehrať', text: chyba.text, kresba: chyba.znova && radio ? 'bez-internetu' : undefined, znova: chyba.znova ? () => hra.posli('pokracovat') : undefined, dalsia: s.dalsi ? { text: radio ? 'Ďalšie rádio' : 'Ďalšia skladba', urob: () => hra.posli('dalsi') } : { text: 'Zavrieť', urob: hra.zavri } },
+      os: radio ? undefined : os, nazivo: radio ? { text: 'Naživo', je: !chyba } : undefined,
+      predosly: s.predosly || !radio ? { text: 'Predchádzajúca', urob: () => hra.posli('predosly') } : undefined, dalsi: s.dalsi ? { text: 'Ďalšia', urob: () => hra.posli('dalsi') } : undefined,
+      hlasitost: s.hlasitost, ticho: s.stlmene || !s.hlasitost, zmenHlasitost: (n) => hra.hlasitost(n), stis: hra.stis, zvuky: [], titulky: [], kroky: [], volby: [vypni()], titulok: [], velkostTitulkov: 100,
+      zoznam: radio ? undefined : { nadpis: 'Rad skladieb', tlacidlo: 'Rad skladieb' }, spat: spat(), zmensi: hra.zmensi,
+    }
+  }
+
   const m = $derived.by((): ModelPrehravaca | null => {
     if (!s?.co || !hra.je) return null
+    if (hra.druh === 'hudba') return hudba(s)
     const nadpis = v ? v.nazov || menoStanice : s.nazov || (tv ? menoStanice : hra.nazov), nacitava = tv ? `Pripájam sa na stanicu ${menoStanice} …` : 'Pripravujem prehrávanie …'
     return {
       nadpis, pod: v ? (v.od !== null ? `${menoStanice} · ${cas(v.od)} – ${cas(v.do!)}` : nadpis === menoStanice ? '' : menoStanice) : s.co.druh === 'relacia' ? `Z archívu, ${menoStanice}` : (s.podnazov ?? ''), podKratko: v ? (nadpis === menoStanice ? '' : menoStanice) : undefined,
@@ -78,12 +95,11 @@ export function prehravacProgramu() {
       prepinace: [{ id: 'vyrovnat', nazov: 'Vyrovnať hlasitosť', opis: 'Tiché dialógy hlasnejšie, výbuchy tichšie', je: s.vyrovnanie, zmen: (ano) => hra.posli('vyrovnanie', { ano }), kde: 'zvuk' }],
       volby: [
         { id: 'pomer', nazov: 'Obraz', moznosti: POMERY, vybrane: s.pomer, zmen: (x) => hra.posli('pomer', { hodnota: x }) },
-        { id: 'vypnut', nazov: vypnut?.zostava_min ? `Vypnúť prehrávanie, o ${trvanie(vypnut.zostava_min)}` : 'Vypnúť prehrávanie', vybrane: !vypnut ? '' : vypnut.po_dieli ? 'diel' : vypnutie, moznosti: [{ id: '', text: 'Nevypínať' }, ...(diel ? [{ id: 'diel', text: 'Po tomto diele' }] : []), ...CASY.map(([id, text]) => ({ id, text }))],
-          zmen: (x) => { vypnutie = x; hra.posli('vypnut_o', x === 'diel' ? { po_dieli: true } : { min: x ? +x : null }) } },
+        vypni(),
       ],
       titulok: s.titulky.filter((x) => vyraz >= x.od_ms && vyraz < x.do_ms).map((x) => ({ text: x.text, hore: x.poloha === 'hore', kurziva: x.kurziva })), velkostTitulkov: app.stav?.titulky_velkost ?? 100,
       zoznam: tv ? { nadpis: 'Stanice', tlacidlo: 'Stanice' } : s.co.druh === 'diel' || s.co.druh === 'kn_diel' ? { nadpis: 'Diely', tlacidlo: 'Diely' } : undefined, udaje: { riadky: udaje, otvor: () => void hra.nacitajUdaje() },
-      spat: hra.druha ? { nazov: hra.druha.nazov, ikona: tv ? 'film' : 'ziva', urob: hra.prehod } : undefined,
+      spat: spat(),
       cela: { je: s.cela_obrazovka, prepni: () => hra.posli('cela_obrazovka', { ano: !s.cela_obrazovka }) }, zmensi: hra.zmensi,
     }
   })

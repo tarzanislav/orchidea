@@ -1,11 +1,13 @@
 <script lang="ts">
   import Ikona, { type MenoIkony } from '../komponenty/Ikona.svelte'
   import Casti from '../komponenty/nastavenia/Casti.svelte'
+  import { ponuka } from '../lib/ukony.svelte'
   import Vzhlad from '../komponenty/nastavenia/Vzhlad.svelte'
   import { onMount } from 'svelte'
   import InePocitace from './InePocitace.svelte'
-  import { prikaz, type Kinovna, type Nastavenia } from './most'
+  import { prikaz, type Kinovna, type LyPriecinok, type Nastavenia } from './most'
   import { kn } from './kn.svelte'
+  import { albumov, ly, skladieb } from './ly.svelte'
   import { app, chod, obnov, oznam, testovaciRezim, urob, vzhlad } from './stav.svelte'
   const JAZYKY: Record<string, string> = { slk: 'Slovenčina', ces: 'Čeština', eng: 'Angličtina', deu: 'Nemčina', hun: 'Maďarčina', pol: 'Poľština', fra: 'Francúzština', spa: 'Španielčina', ita: 'Taliančina', sk: 'Slovenčina', cs: 'Čeština', en: 'Angličtina', de: 'Nemčina', hu: 'Maďarčina', pl: 'Poľština' }
   let n = $state<Nastavenia | null>(null)
@@ -17,6 +19,10 @@
   /* Okno zberača meraní sa ponúka len na počítači, kde je zberač nastavený. */
   let zberac = $state(false)
   onMount(() => { void nacitaj(); prikaz<boolean>('zberac').then((je) => (zberac = je), () => {}) })
+  /* Priečinky s hudbou a zvuk; kým je stránka otvorená, čítanie vidno priebežne. */
+  async function nacitajHudbu() { if (test) return; await ly.nacitaj(); if (!ly.zvuk) await ly.nacitajZvuk() }
+  $effect(() => { void app.stahovanie; void nacitajHudbu().catch(() => {}) })
+  function odoberPriecinok(p: LyPriecinok) { ponuka.otazka = { nadpis: `Odobrať priečinok ${p.nazov}?`, text: 'Súbory v počítači ostanú. Obľúbené a zoznamy si program pamätá 90 dní, vrátia sa, keď priečinok znova pridáš.', ano: 'Odobrať', urob: () => void urob('ly_priecinok', { urob: 'odober', id: p.id }) } }
   /* Priečinok z dialógu Windows a overenie kľúča prídu ako udalosť. */
   $effect(() => { void app.stahovanie?.priecinok; void app.stav; void nacitaj() })
   async function nastav(kluc: string, hodnota: string | number | boolean) {
@@ -32,7 +38,7 @@
   let velkost = $state<number | null>(null)
   const titulky = $derived(velkost ?? n?.titulky_velkost ?? 100)
   async function ulozVelkost() { if (velkost === null) return; await nastav('titulky_velkost', velkost); velkost = null; await obnov() }
-  const casti = $derived(([['vzhlad', 'Vzhľad', 'paleta'], ...(test ? [] : [['prehravanie', 'Prehrávanie', 'hrat'], ['stahovanie', 'Sťahovanie', 'stiahnut'], ['ucty', 'Účty', 'osoba']]), ['program', 'TV program', 'program'], ...(n?.vymena ? [['pocitace', 'Iné počítače', 'opakovat']] : []), ...(zberac && !test ? [['zberac', 'Zberač meraní', 'okno']] : []), ['skusanie', 'Testovací režim', 'oko']] as [string, string, MenoIkony][]).map(([id, text, ikona]) => ({ id, text, ikona })))
+  const casti = $derived(([['vzhlad', 'Vzhľad', 'paleta'], ...(test ? [] : [['prehravanie', 'Prehrávanie', 'hrat'], ['hudba', 'Hudba', 'hudba'], ['stahovanie', 'Sťahovanie', 'stiahnut'], ['ucty', 'Účty', 'osoba']]), ['program', 'TV program', 'program'], ...(n?.vymena ? [['pocitace', 'Iné počítače', 'opakovat']] : []), ...(zberac && !test ? [['zberac', 'Zberač meraní', 'okno']] : []), ['skusanie', 'Testovací režim', 'oko']] as [string, string, MenoIkony][]).map(([id, text, ikona]) => ({ id, text, ikona })))
 </script>
 
 {#snippet minuty(id: 'predstih_min' | 'presah_min', nazov: string, opis: string)}
@@ -69,6 +75,14 @@
     <div class="riadok"><span><b>Titulky</b><small>{{ auto: 'K cudziemu zvuku podľa poradia jazykov', vzdy: 'Zapnú sa pri každom filme, ktorý ich má', nikdy: 'Zapneš si ich pri prehrávaní' }[n.titulky_kedy]}</small></span><div class="segment" role="group" aria-label="Titulky">{#each [['auto', 'Keď treba'], ['vzdy', 'Vždy'], ['nikdy', 'Nikdy']] as [h, m] (h)}<button aria-pressed={n.titulky_kedy === h} onclick={() => nastav('titulky_kedy', h!)}>{m}</button>{/each}</div></div>
     <div class="riadok"><span><b>Veľkosť titulkov</b><small class="vzorka" style:font-size={`${(titulky / 100) * 16}px`}>Takto budú vyzerať.</small></span><div class="pos"><input id="velkost-titulkov" type="range" class="vzdy" min="70" max="160" step="5" value={titulky} oninput={(e) => (velkost = +e.currentTarget.value)} onchange={ulozVelkost} style:--p={`${((titulky - 70) / 90) * 100}%`} aria-label="Veľkosť titulkov" /><output class="cisla">{titulky} %</output></div></div>
     {@render prepinac('dalsi_sam', 'Ďalší diel pustiť sám', 'Po titulkoch na konci, s možnosťou zrušiť')}
+  </section>
+  <section id="hudba"><h2>Hudba</h2>
+    {#each ly.kniznica?.priecinky ?? [] as p (p.id)}<div class="riadok" title={p.cesta}><span><b>{p.nazov}</b><small class:chyba={p.stav === 'chyba'}>{p.stav === 'chyba' ? 'Priečinok teraz nie je pripojený, skladby sa vrátia, keď bude' : p.stav === 'cita' ? `Číta sa …${p.skladieb ? ` zatiaľ ${skladieb(p.skladieb)}` : ''}` : `${albumov(p.albumov)}, ${skladieb(p.skladieb)}`}</small></span><button class="tl tiche" onclick={() => odoberPriecinok(p)}>Odobrať</button></div>{/each}
+    <div class="riadok"><span><b>Priečinky s hudbou</b><small>Súbory ostávajú na mieste. Čo do priečinka pribudne, ukáže sa samo.</small>{#if ly.kniznica?.preskocenych}<small class="cisla">Súbory, ktoré sa nedali prečítať: {ly.kniznica.preskocenych.toLocaleString('sk')}</small>{/if}</span><button class="tl" onclick={() => urob('ly_priecinok', { urob: 'vyber' })}><Ikona meno="plus" v={18} />Pridať priečinok</button></div>
+    {#if ly.zvuk}
+    <label class="riadok"><span><b>Vyrovnať hlasitosť</b><small>Skladby aj rádiá znejú rovnako nahlas</small></span><input type="checkbox" role="switch" id="n-hudba-vyrovnat" checked={ly.zvuk.vyrovnat} onchange={(e) => ly.nacitajZvuk({ vyrovnat: e.currentTarget.checked })} /></label>
+    <label class="riadok"><span><b>Ladenie 432 Hz</b><small>Všetko znie o kúsok nižšie, tempo ostane rovnaké</small></span><input type="checkbox" role="switch" id="n-hudba-ladenie" checked={ly.zvuk.ladenie} onchange={(e) => ly.nacitajZvuk({ ladenie: e.currentTarget.checked })} /></label>
+    {/if}
   </section>
   <section id="stahovanie"><h2>Sťahovanie</h2>
     <div class="riadok"><span><b>Priečinok</b><small class="cesta">{n.priecinok}</small></span><button class="tl" onclick={() => urob('vyber_priecinok')}><Ikona meno="priecinok" v={18} />Zmeniť</button></div>

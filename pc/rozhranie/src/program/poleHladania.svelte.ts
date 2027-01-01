@@ -9,13 +9,14 @@ export abstract class PoleHladania {
   posun = 0
   #odkial: Stranka
   #cakaj: ReturnType<typeof setTimeout> | undefined
-  constructor(readonly cast: 'tv' | 'kinovna', readonly stranka: Stranka, odkial: Stranka) { this.#odkial = odkial }
+  constructor(readonly cast: 'tv' | 'kinovna' | 'lyra', readonly stranka: Stranka, odkial: Stranka) { this.#odkial = odkial }
   protected abstract spytaj(text: string): Promise<unknown>
   zmen = (t: string) => {
     clearTimeout(this.#cakaj)
     if (!t.trim()) { app.hladane[this.cast] = t; if (app.stranka === this.stranka) chod(this.#odkial); return }
     if (app.stranka !== this.stranka) { this.#odkial = app.stranka; this.hotove = ''; chod(this.stranka) }
     app.titul = null
+    app.lyra = null
     app.hladane[this.cast] = t
     this.#cakaj = setTimeout(this.potvrd, POCKAJ)
   }

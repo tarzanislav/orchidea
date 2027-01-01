@@ -15,12 +15,16 @@ export const CASTI = [
     ['prehlad', 'Prehľad', 'mriezka', ''], ['knfilmy', 'Filmy', 'film', ''], ['knserialy', 'Seriály', 'serial', ''], ['knnahodny', 'Náhodný výber', 'kocka', ''],
     ['knrozpozerane', 'Rozpozerané', 'archiv', 'Moje'], ['knoblubene', 'Obľúbené', 'hviezda', 'Moje'], ['knchcem', 'Chcem vidieť', 'zalozka', 'Moje'], ['knzoznamy', 'Moje zoznamy', 'zoznam', 'Moje'],
   ] },
+  { id: 'lyra', text: 'LÝRA', ikona: 'hudba', stranky: [
+    ['lyalbumy', 'Albumy', 'album', ''], ['lyinterpreti', 'Interpreti', 'osoba', ''], ['lyskladby', 'Skladby', 'hudba', ''], ['lyradia', 'Rádiá', 'radio', ''],
+    ['lyoblubene', 'Obľúbené', 'hviezda', 'Moje'], ['lynaposledy', 'Naposledy hrané', 'archiv', 'Moje'], ['lyzoznamy', 'Zoznamy skladieb', 'zoznam', 'Moje'],
+  ] },
 ] as const
 type Cast = (typeof CASTI)[number]
-export type Stranka = Cast['stranky'][number][0] | 'mojprogram' | 'hladat' | 'knhladat' | 'stahovanie' | 'nastavenia'
-export const castStranky = (s: Stranka) => CASTI.find((c) => c.stranky.some(([id]) => id === s) || (c.id === 'tv' ? s === 'mojprogram' || s === 'hladat' : s === 'knhladat'))
-/** Karty navrchu. V testovacom režime sa na Kinovnu nedá pripojiť, preto tam jej karta nie je. */
-export const casti = () => (app.stav?.testovaci ? CASTI.filter((c) => c.id !== 'kinovna') : [...CASTI])
+export type Stranka = Cast['stranky'][number][0] | 'mojprogram' | 'hladat' | 'knhladat' | 'lyhladat' | 'stahovanie' | 'nastavenia'
+export const castStranky = (s: Stranka) => CASTI.find((c) => c.stranky.some(([id]) => id === s) || (c.id === 'tv' ? s === 'mojprogram' || s === 'hladat' : s === (c.id === 'kinovna' ? 'knhladat' : 'lyhladat')))
+/** Karty navrchu. V testovacom režime sa Kinovna ani hudba pripojiť nedajú, preto tam ich karty nie sú. */
+export const casti = () => (app.stav?.testovaci ? CASTI.filter((c) => c.id === 'tv') : [...CASTI])
 export type Rezim = 'auto' | 'den' | 'noc'
 export const pamat = { citaj(k: string) { try { return localStorage.getItem(k) } catch { return null } }, pis(k: string, h: string) { try { localStorage.setItem(k, h) } catch { /* bez pamäte platí do zatvorenia */ } } }
 
@@ -40,7 +44,7 @@ export const app = $state({
   viditelne: [] as string[],
   skupina: null as string | null,
   /** text hľadania v ponuke vľavo, každá časť má svoj */
-  hladane: { tv: '', kinovna: '' },
+  hladane: { tv: '', kinovna: '', lyra: '' },
   /** Stĺpce, Témy, Zoznam alebo Tipy */
   zobrazenie: pamat.citaj('zobrazenie') ?? 'stlpce',
   sprava: '',
@@ -51,6 +55,10 @@ export const app = $state({
   titul: null as VodTitul | KnTitul | null,
   /** otvorený zoznam v Mojich zoznamoch Kinovny */
   knZoznam: null as { id: string; nazov: string } | null,
+  /** otvorený album, interpret alebo zoznam skladieb v LÝRE */
+  lyra: null as { druh: 'album' | 'interpret' | 'zoznam'; kluc: string } | null,
+  /** rad skladieb nad lištou dole */
+  radVidno: false,
   /** divák bez IPTV si otvoril prihlásenie */
   prihlasenie: false,
   rezim: (pamat.citaj('rezim') ?? 'den') as Rezim,
@@ -177,9 +185,9 @@ const naposledy: Partial<Record<Cast['id'], Stranka>> = {}
 /** Iná stránka tej istej časti hľadanie zmaže; zo Sťahovania a Nastavení sa dá k výsledkom vrátiť. */
 export function chod(s: Stranka) {
   const c = castStranky(app.stranka), nova = castStranky(s)
-  if (s !== 'hladat' && s !== 'knhladat' && nova) app.hladane[nova.id] = ''
+  if (s !== 'hladat' && s !== 'knhladat' && s !== 'lyhladat' && nova) app.hladane[nova.id] = ''
   if (c) naposledy[c.id] = app.stranka
-  Object.assign(app, { stranka: s, titul: null, knZoznam: null, velky: false })
+  Object.assign(app, { stranka: s, titul: null, knZoznam: null, lyra: null, velky: false })
   void obnov()
 }
 /** Karta navrchu; druhý klik na otvorenú kartu ide na jej začiatok. */

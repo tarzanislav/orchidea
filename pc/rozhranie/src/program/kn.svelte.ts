@@ -1,4 +1,5 @@
 import { Odlozene } from './odlozene.svelte'
+import { SkladObrazkov } from './sklad.svelte'
 import { hra } from './hra.svelte'
 import { prikaz, type KnTitul, type Kinovna } from './most'
 import { app, chod, obnov, obnovVzdy, oznam } from './stav.svelte'
@@ -46,49 +47,7 @@ export const poOdpojeni: (() => void)[] = []
 export const kn = new Pripojenie()
 
 /* ---- obrázky ---- */
-type Tvar = 'plagat' | 'siroky'
-const TVARY: Tvar[] = ['siroky', 'plagat'], NAJVIAC = 600
-/** Len to, čo je práve vidieť. Nový zoznam v programe nahrádza predošlý, preto sa pri oboch tvaroch striedajú. */
-class Obrazky {
-  plagat = $state<Record<string, string>>({})
-  siroky = $state<Record<string, string>>({})
-  #vidno: Record<Tvar, string[]> = { plagat: [], siroky: [] }
-  #caka = false
-  #bezi = false
-  #znova = false
-  #casovac: ReturnType<typeof setTimeout> | undefined
-  ukaz(z: Partial<Record<Tvar, string[]>>) {
-    this.#vidno = { plagat: [...new Set(z.plagat)], siroky: [...new Set(z.siroky)] }
-    clearTimeout(this.#casovac)
-    this.#casovac = setTimeout(() => void this.obnov(), 120)
-  }
-  #chyba(t: Tvar) { return this.#vidno[t].filter((k) => !this[t][k]) }
-  async obnov(pokus = 0) {
-    if (this.#bezi) { this.#znova = true; return }
-    this.#bezi = true
-    try {
-      do {
-        this.#znova = false
-        const z = TVARY.filter((t) => this.#chyba(t).length)
-        // predošlá stránka ešte niečo sťahovala a táto už všetko má
-        if (!z.length && this.#caka) z.push('plagat')
-        let nove = 0
-        for (const t of z) {
-          const kluce = this.#vidno[t].slice(0, 200), o = await prikaz<Record<string, string>>('kn_plagaty', { kluce, tvar: t, mam: kluce.filter((k) => this[t][k]) })
-          nove += Object.keys(o).length
-          Object.assign(this[t], o)
-          const v = Object.keys(this[t])
-          for (const k of v.slice(0, Math.max(0, v.length - NAJVIAC))) if (!this.#vidno[t].includes(k)) delete this[t][k]
-        }
-        const chyba = TVARY.filter((t) => this.#chyba(t).length)
-        this.#caka = !!chyba.length
-        if (chyba.length > 1) { TVARY.reverse(); if (nove || pokus < 2) { clearTimeout(this.#casovac); this.#casovac = setTimeout(() => void this.obnov(nove ? 0 : pokus + 1), 3000) } }
-      } while (this.#znova)
-    } catch { /* bez obrázka ostane farebná karta s názvom */ } finally { this.#bezi = false }
-  }
-  zabudni = () => { Object.assign(this, { plagat: {}, siroky: {} }); this.#vidno = { plagat: [], siroky: [] } }
-}
-export const obrazky = new Obrazky()
+export const obrazky = new SkladObrazkov('kn_plagaty', ['siroky', 'plagat'])
 poOdpojeni.push(obrazky.zabudni)
 /* Po každej udalosti programu sa spýta na to, čo ešte chýba; keď nechýba nič, nepýta sa. */
 obnovVzdy.push(async () => void obrazky.obnov())

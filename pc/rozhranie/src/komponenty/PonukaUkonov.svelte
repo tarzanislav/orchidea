@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ponuka } from '../lib/ponuka.svelte'
+  import { ponuka } from '../lib/ukony.svelte'
   import Ikona from './Ikona.svelte'
   /** Ponuka úkonov (pravé tlačidlo, tri bodky) a otázka pred nevratným úkonom. */
   let vratit: HTMLElement | null = null

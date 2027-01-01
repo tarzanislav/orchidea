@@ -13,6 +13,7 @@
   import { karty } from './kostra.svelte'
   import { prikaz, type KnDetail, type KnSeria, type VodDetail, type VodDiel } from './most'
   import { obrazky } from './kn.svelte'
+  import PrehravanieHudby from './PrehravanieHudby.svelte'
   import { obraz } from './obraz.svelte'
   import { okno } from './okno.svelte'
   import { prehravacProgramu } from './prehravac.svelte'
@@ -120,10 +121,11 @@
   {:else if b === 'zoznam' && seria}<DielyPanel diely={seria.diely.filter((d) => d.dostupny !== false).map((d) => ({ id: d.kluc, cislo: d.cislo, nazov: d.nazov ?? 'diel', udaj: [d.dlzka_s ? trvanie(Math.max(1, Math.round(d.dlzka_s / 60))) : '', d.rozpozerane ? 'rozpozerané' : d.pozrete ? 'pozreté' : ''].filter(Boolean).join(', ') }))} je={dielKluc} vyber={(k) => hra.pust({ druh: knDiel ? 'kn_diel' : 'diel', kluc: k }, { panel: true })} obraz={nahlad} />
   {:else}<p class="caka">Načítavam …</p>{/if}
 {/snippet}
-{#snippet nahlad(k: string)}{@const o = knDiel ? obrazky.siroky[k] : vod.plagaty[k]}{#if o}<img src={o} alt="" />{/if}{/snippet}
+{#snippet nahlad(k: string)}{@const o = knDiel ? obrazky.daj('siroky', k) : vod.plagaty[k]}{#if o}<img src={o} alt="" />{/if}{/snippet}
 {#snippet obal()}{#if p.stanica}<LogoStanice s={p.stanica} v={56} p={19} r={10} />{:else}<i class="film" style:--h={odtien(p.m?.nadpis ?? '')}><Ikona meno="film" v={24} /></i>{/if}{/snippet}
 
-{#if p.m && lista}{#if !app.velky}<ListaPrehravaca m={p.m} {obal} zvacsi={hra.zvacsi} zavri={hra.zavri} roh={obraz.vPaneli ? undefined : { je: app.okienko, prepni: () => (app.okienko = !app.okienko) }} />{/if}
+{#if p.m && hra.druh === 'hudba'}<PrehravanieHudby m={p.m} {lista} bind:kluda />
+{:else if p.m && lista}{#if !app.velky}<ListaPrehravaca m={p.m} {obal} zvacsi={hra.zvacsi} zavri={hra.zavri} roh={obraz.vPaneli ? undefined : { je: app.okienko, prepni: () => (app.okienko = !app.okienko) }} />{/if}
 {:else if p.m}
   {#if app.velky}<Ovladanie m={p.m} bind:bocne={hra.bocne} bind:kluda karty={karty()} {okno} bezObrazu={!hra.obraz} {panel} />
   {:else if obraz.vRohu}<Roh {popis} zvacsi={hra.zvacsi} skry={() => (app.okienko = false)} bezObrazu={!hra.obraz} miesto={obraz.roh} />{/if}

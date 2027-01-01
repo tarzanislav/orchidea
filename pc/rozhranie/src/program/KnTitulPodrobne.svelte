@@ -78,7 +78,7 @@
   const prepniZoznam = (id: string) => vZozname.prepni(id, je(id), async (ano) => { await zoznamy.uprav(ano ? 'pridaj' : 'odober', { id, kluc: t.kluc }); await nacitaj() })
   $effect(() => { void app.stahovanie; untrack(() => { if (zoznamy.nacitava) void zoznamy.nacitaj() }) })
 
-  const plagat = $derived(obrazky.plagat[t.kluc])
+  const plagat = $derived(obrazky.daj('plagat', t.kluc))
   const udaje = $derived([t.rok ? String(t.rok) : null, p?.dlzka_s && !serial ? minuty(p.dlzka_s) : null, serial && p?.serie.length ? serii(p.serie.filter((s) => s.cislo > 0).length || p.serie.length) : null, p?.zanre.length ? p.zanre.join(', ') : t.zaner, p?.krajina, p?.vek].filter(Boolean) as string[])
   const herci = $derived(!p ? [] : p.obsadenie.length ? p.obsadenie.slice(0, 12).map((o) => ({ meno: o.meno, postava: o.postava ?? undefined })) : p.herci.slice(0, 12).map((meno) => ({ meno })))
   const ludia = $derived(([['Réžia', p?.rezia], ['Scenár', p?.scenar], ['Hudba', p?.hudba], ['Kamera', p?.kamera]] as [string, string | null | undefined][]).filter((x): x is [string, string] => !!x[1]))
@@ -110,7 +110,7 @@
   </div>
   {:else if serial && p}<p class="male tlmene">Zvuk a titulky vyberá program sám, zmeníš ich pri prehrávaní.</p>{/if}
 {/snippet}
-{#snippet ukazka(d: Diel)}{#if obrazky.siroky[d.id]}<img src={obrazky.siroky[d.id]} alt="" />{:else}<span class="cislo cisla">{d.cislo}</span>{/if}{/snippet}
+{#snippet ukazka(d: Diel)}{#if obrazky.daj('siroky', d.id)}<img src={obrazky.daj('siroky', d.id)} alt="" />{:else}<span class="cislo cisla">{d.cislo}</span>{/if}{/snippet}
 {#snippet stavSerie()}{#if chybaSerie}<p class="zle" role="alert">{chybaSerie} <button class="odkaz" onclick={() => nacitajSeriu(seria!.kluc, true)}>Skúsiť znova</button></p>{:else if !seria!.nacitane}<p class="bezi">Načítavam diely …</p>{/if}{/snippet}
 
 <DetailTitulu {obraz} plagat={pozadie || p?.pozadie !== false ? undefined : plagat} prelet {spat} nazov={t.nazov} povodny={p?.povodny} hodnotenie={t.hodnotenie} {udaje} {popis} {akcie} {volby}>

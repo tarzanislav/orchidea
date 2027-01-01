@@ -1,6 +1,7 @@
 <script lang="ts">
   import AlbumKarta from '../komponenty/AlbumKarta.svelte'
   import Ikona from '../komponenty/Ikona.svelte'
+  import InterpretK from '../komponenty/lyra/InterpretK.svelte'
   import Obraz from '../komponenty/Obraz.svelte'
   import Skladby from '../komponenty/Skladby.svelte'
   import { S, trvanie } from '../lib/slovnik'
@@ -23,12 +24,11 @@
 {:else}
   <div class="stranka">
     <div class="hlava"><h1>Interpreti</h1><span class="tlmene cisla">{interpreti.length}</span></div>
-    <div class="ludia">{#each interpreti as x (x.nazov)}<button onclick={() => otvorInterpreta(x.nazov)}><span class="kopa">{#each x.albumy.slice(0, 2) as a (a.id)}<span><Obraz scena={a.scena} paleta={a.paleta} /></span>{/each}</span><span><b>{x.nazov}</b><small>{pocetAlbumov(x.albumy.length)}</small></span></button>{/each}</div>
+    <div class="ludia">{#each interpreti as x (x.nazov)}<InterpretK nazov={x.nazov} pod={pocetAlbumov(x.albumy.length)} obalov={x.albumy.length} otvor={() => otvorInterpreta(x.nazov)}>{#snippet obal(i)}<Obraz scena={x.albumy[i]!.scena} paleta={x.albumy[i]!.paleta} />{/snippet}</InterpretK>{/each}</div>
   </div>
 {/if}
 
 <style>
   .spat { margin-bottom: 16px; } section + section { margin-top: 32px; } h2 { margin-bottom: 12px; } .mriezka { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 26px 20px; }
-  .ludia { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; } .ludia button { display: flex; align-items: center; gap: 16px; padding: 12px 16px 12px 12px; border-radius: 16px; background: var(--plocha); } .ludia button:hover { background: var(--plocha-2); }
-  .kopa { position: relative; flex: none; width: 76px; height: 60px; } .kopa span { position: absolute; left: 0; top: 0; z-index: 1; width: 60px; height: 60px; border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 3px var(--plocha); } .kopa span + span { left: 16px; z-index: 0; opacity: 0.75; transform: scale(0.88); } b, small { display: block; } b { font: 720 16px/1.25 var(--pismo-titul); } small { margin-top: 2px; font-size: 13.5px; color: var(--text-2); }
+  .ludia { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
 </style>

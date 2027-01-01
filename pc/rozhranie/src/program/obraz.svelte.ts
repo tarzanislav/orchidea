@@ -9,7 +9,7 @@ class Obraz {
   siroke = $state(siroke.matches)
   /** V Živej TV hrá stanica v obdĺžniku vpravo, malý obraz v rohu by bol navyše. */
   vPaneli = $derived(app.stranka === 'ziva' && !app.velky && hra.je && hra.druh === 'tv' && this.siroke)
-  vRohu = $derived(hra.je && !app.velky && !this.vPaneli && app.okienko)
+  vRohu = $derived(hra.je && hra.druh !== 'hudba' && !app.velky && !this.vPaneli && app.okienko)
   vyrez = $state.raw<Vyrez | null>(null)
   #panel = $state<HTMLElement | null>(null)
   #roh = $state<HTMLElement | null>(null)
@@ -35,7 +35,7 @@ class Obraz {
   umiestni() {
     void [this.#zmena, app.stav?.testovaci]
     const prvok = hra.strih ? this.#strih : this.vPaneli ? this.#panel : this.vRohu ? this.#roh : null, W = innerWidth, H = innerHeight
-    if (!hra.je && !hra.strih) return this.#ukaz(null, '', false)
+    if ((!hra.je || hra.druh === 'hudba') && !hra.strih) return this.#ukaz(null, '', false)
     if (app.velky && !hra.strih) return this.#ukaz({ x: 0, y: 0, w: W, h: H, r: 0 }, 'okno', true)
     if (!prvok) return this.#ukaz(null, 'skryty', false)
     const b = prvok.getBoundingClientRect()
