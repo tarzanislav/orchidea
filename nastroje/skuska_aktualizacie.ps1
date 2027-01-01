@@ -39,11 +39,20 @@ function Nainstaluj([string]$Co) {
   $p = Start-Process -FilePath $Co -ArgumentList '/S' -PassThru -Wait
   if ($p.ExitCode -ne 0) { throw "inštalátor skončil kódom $($p.ExitCode)" }
 }
-function Okno {
-  Cakaj 'okno programu' { @(Get-Process ORCHIDEA -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }).Count -eq 1 }
-  Get-Process ORCHIDEA | Where-Object { $_.MainWindowHandle -ne 0 }
+function Okna { @(Get-Process ORCHIDEA -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }) }
+# Zavrie okno ako človek a vráti sa hneď, ako zmizne. Okno, ktoré sa ešte len otvára, povel na zavretie zrejme stratí (beh
+# 53147730099), človek by naň klikol až na hotové; preto má program najprv niekoľko sekúnd a povel sa smie zopakovať.
+function Zavri {
+  Cakaj 'okno programu' { (Okna).Count -eq 1 -and ((Get-Date) - (Okna)[0].StartTime).TotalSeconds -gt 6 }
+  for ($i = 1; $i -le 3; $i++) {
+    Okna | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+    for ($k = 0; $k -lt 50; $k++) {
+      if ((Okna).Count -eq 0) { Write-Host "  okno sa zavrelo na $i. pokus"; return }
+      Start-Sleep -Milliseconds 100
+    }
+  }
+  Cakaj 'okno sa zavrelo' { (Okna).Count -eq 0 } 5
 }
-function Zavri { (Okno).CloseMainWindow() | Out-Null }
 function Cisto {
   Cakaj 'nič nebeží' { (Bezi) -eq 0 }
   Remove-Item -Recurse -Force $akt, $kopia -ErrorAction SilentlyContinue
@@ -104,7 +113,6 @@ try {
   Start-Process $exe
   Cakaj 'nová verzia je pripravená' { Zaznam 'faza=pripravene' }
   Zavri
-  Start-Sleep -Milliseconds 400
   Start-Process $exe
   Cakaj 'nová verzia sa nainštalovala a otvorila' { (Zaznam 'vysledok=aktualizovane') -and (Zaznam 'faza=ziadna') } 300
   if ((Odtlacok) -eq $staryOdtlacok) { throw 'program sa nevymenil' }
