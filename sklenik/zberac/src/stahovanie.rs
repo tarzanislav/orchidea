@@ -1081,6 +1081,12 @@ pub(crate) mod skusky {
                     println!("{}: {}", v.znacka, podpis.as_deref().unwrap_or("podpis vydavateľa ✓"));
                     verzia
                 }
+                // vydanie z `main`, ktoré vlastník ešte nepodpísal: podpis je povinný, zberač naň čaká (2. 1. 2027 na
+                // tom spadlo zostavenie karty – vydanie zberača vyšlo skôr než balík krabičky)
+                Kontrola::Caka(_) => {
+                    println!("{}: čaká na podpis vydavateľa", v.znacka);
+                    continue;
+                }
                 k => panic!("prvé stiahnutie: {k:?}"),
             };
             assert_eq!(verzia.len(), 7);
